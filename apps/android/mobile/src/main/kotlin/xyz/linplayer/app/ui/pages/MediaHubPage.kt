@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,6 +80,14 @@ fun MediaHubPage(nav: NavController) {
             )
     }
 
+    val screenW = LocalConfiguration.current.screenWidthDp
+    val viewCols = when {
+        screenW >= 900 -> 4
+        screenW >= 600 -> 3
+        else -> 2
+    }
+    val hPad = if (screenW >= 840) 24.dp else Sp.x16
+    val cardGap = if (screenW >= 840) 14.dp else 12.dp
     val bottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
         LocalTabClearance.current + Sp.x16
 
@@ -92,7 +101,7 @@ fun MediaHubPage(nav: NavController) {
                 Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
             }
             item("header") {
-                Column(Modifier.fillMaxWidth().padding(horizontal = Sp.x16, vertical = Sp.x12)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = hPad, vertical = Sp.x12)) {
                     Text(
                         "媒体库",
                         color = c.fg,
@@ -121,7 +130,7 @@ fun MediaHubPage(nav: NavController) {
             item("views-title") {
                 Text(
                     "我的媒体库",
-                    Modifier.padding(start = Sp.x20, end = Sp.x16, top = Sp.x12, bottom = Sp.x10),
+                    Modifier.padding(start = hPad + 4.dp, end = hPad, top = Sp.x12, bottom = Sp.x10),
                     color = c.fg2,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -132,11 +141,12 @@ fun MediaHubPage(nav: NavController) {
                 when (val v = views) {
                     is Block.Loading -> {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = Sp.x16),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = hPad),
+                            horizontalArrangement = Arrangement.spacedBy(cardGap),
                         ) {
-                            Skeleton(Modifier.weight(1f).aspectRatio(16f / 10f), R.md)
-                            Skeleton(Modifier.weight(1f).aspectRatio(16f / 10f), R.md)
+                            repeat(viewCols) {
+                                Skeleton(Modifier.weight(1f).aspectRatio(16f / 10f), R.md)
+                            }
                         }
                     }
                     is Block.Ok -> {
@@ -144,20 +154,20 @@ fun MediaHubPage(nav: NavController) {
                             EmptyState("暂无媒体库", "请确认当前 Emby 服务器已配置媒体库")
                         } else {
                             Column(
-                                Modifier.fillMaxWidth().padding(horizontal = Sp.x16),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                Modifier.fillMaxWidth().padding(horizontal = hPad),
+                                verticalArrangement = Arrangement.spacedBy(cardGap),
                             ) {
-                                v.value.chunked(2).forEach { pair ->
+                                v.value.chunked(viewCols).forEach { row ->
                                     Row(
                                         Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(cardGap),
                                     ) {
-                                        pair.forEach { view ->
+                                        row.forEach { view ->
                                             MediaViewCard(view, Modifier.weight(1f)) {
                                                 nav.navigate(Route.Library(view.id, view.name))
                                             }
                                         }
-                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                        repeat(viewCols - row.size) { Spacer(Modifier.weight(1f)) }
                                     }
                                 }
                             }
@@ -170,7 +180,7 @@ fun MediaHubPage(nav: NavController) {
             item("tools-title") {
                 Text(
                     "发现与工具",
-                    Modifier.padding(start = Sp.x20, end = Sp.x16, top = 24.dp, bottom = Sp.x10),
+                    Modifier.padding(start = hPad + 4.dp, end = hPad, top = 24.dp, bottom = Sp.x10),
                     color = c.fg2,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -178,7 +188,7 @@ fun MediaHubPage(nav: NavController) {
             }
 
             item("tools-panel") {
-                Panel(Modifier.padding(horizontal = Sp.x16)) {
+                Panel(Modifier.padding(horizontal = hPad)) {
                     LpCell("排行榜", icon = LpIcons.trophy, iconBg = Color(0xFFFF9F0A)) {
                         nav.navigate(Route.Ranking)
                     }
@@ -216,7 +226,7 @@ private fun MediaViewCard(view: View, m: Modifier = Modifier, onClick: () -> Uni
             .border(Dim.hairline, c.line, shape)
             .pressable(onClick),
     ) {
-        NetImage(app.viewImageUrl(view, 300), view.name, Modifier.fillMaxSize(), corner = 14.dp)
+        NetImage(app.viewImageUrl(view, 720), view.name, Modifier.fillMaxSize(), corner = 14.dp)
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(

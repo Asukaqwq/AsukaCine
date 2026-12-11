@@ -660,7 +660,7 @@ private fun ViewsRow(views: List<View>, nav: NavController) {
                         // 垫一层图标:图没到 / 这个库压根没封面时,看到的是它而不是一块空
                         Icon(iconFor(v.collectionType), null, Modifier.size(26.dp), tint = c.fg3)
                         NetImage(
-                            app.imageUrl(v.id, "Primary", 260), v.name,
+                            app.imageUrl(v.id, "Primary", 480), v.name,
                             Modifier.fillMaxSize(), R.md, ContentScale.Fit,
                         )
                     }

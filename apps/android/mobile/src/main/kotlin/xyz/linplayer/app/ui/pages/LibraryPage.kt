@@ -8,12 +8,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -194,11 +197,17 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
         }
     }
 
+    val cols = posterColumns()
+    val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val hPad = if (screenW >= 840) 24.dp else Sp.x16
+    val gridGapX = if (screenW >= 840) 14.dp else Sp.x10
+    val gridGapY = if (screenW >= 840) 16.dp else Sp.x12
+
     // 分页触发:**不用 Paging 3**(分页在核心层)。看 layoutInfo + 一个防重入的闩
-    val needMore by remember {
+    val needMore by remember(cols) {
         derivedStateOf {
             val last = grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            items.isNotEmpty() && last >= items.size - 6
+            items.isNotEmpty() && last >= items.size - (cols * 2).coerceAtLeast(6)
         }
     }
     LaunchedEffect(Unit) {
@@ -233,16 +242,16 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
                         onAction = if (hasFilter) ({ genre = null; minRating = RATINGS[0] }) else null,
                     )
                 } else LazyVerticalGrid(
-                    GridCells.Fixed(posterColumns()), Modifier.fillMaxSize(), grid,
+                    GridCells.Fixed(cols), Modifier.fillMaxSize(), grid,
                     contentPadding = PaddingValues(
-                        start = Sp.x16, end = Sp.x16, bottom = pad.calculateBottomPadding()),
-                    horizontalArrangement = Arrangement.spacedBy(Sp.x10),
-                    verticalArrangement = Arrangement.spacedBy(Sp.x12),
+                        start = hPad, end = hPad, bottom = pad.calculateBottomPadding()),
+                    horizontalArrangement = Arrangement.spacedBy(gridGapX),
+                    verticalArrangement = Arrangement.spacedBy(gridGapY),
                 ) {
-                    // ★ 库头要**铺到屏幕两边**,所以得钻出网格的 16dp 内边距
+                    // ★ 库头要**铺到屏幕两边**,所以得钻出网格的水平内边距
                     item("head", span = { GridItemSpan(maxLineSpan) }) {
-                        Box(Modifier.bleed(Sp.x16)) {
-                            LibraryHead(app, route.title, face, total, grid)
+                        Box(Modifier.bleed(hPad)) {
+                            LibraryHead(app, route.title, face, total, grid, hPad)
                         }
                     }
                     item("chips", span = { GridItemSpan(maxLineSpan) }) {
@@ -255,7 +264,7 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
                     }
                     items(items, key = { it.id }, contentType = { "poster" }) { it2 ->
                         MediaCard(
-                            it2, app.imageUrl(it2.id, "Primary", 330),
+                            it2, app.imageUrl(it2.id, "Primary", 480),
                             { nav.navigate(Route.Detail(it2.id, it2.type)) },
                             Modifier.fillMaxWidth(),
                             menu = cardActions(app, scope, it2),
@@ -307,9 +316,12 @@ private fun LibraryHead(
     face: Item?,
     total: Long?,
     grid: androidx.compose.foundation.lazy.grid.LazyGridState,
+    hPad: androidx.compose.ui.unit.Dp = Sp.x16,
 ) {
     val c = Lp.colors
-    val h = Dim.coverLib
+    // 为顶部状态栏 + 悬浮返回按钮留足安全高度，避免平板上「媒体库」眉标与返回按钮重叠
+    val topClear = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp
+    val h = maxOf(Dim.coverLib, topClear + 108.dp)
     Box(Modifier.fillMaxWidth().height(h)) {
         Box(
             Modifier.fillMaxSize()
@@ -321,7 +333,7 @@ private fun LibraryHead(
                 }
                 .dissolve(0.52f, 0.99f)
         ) {
-            NetImage(app.imageUrl(face?.id, "Backdrop", 720), null, Modifier.fillMaxSize(), 0.dp)
+            NetImage(app.imageUrl(face?.id, "Backdrop", 1080), null, Modifier.fillMaxSize(), 0.dp)
             Box(
                 Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
@@ -334,7 +346,7 @@ private fun LibraryHead(
         }
         Column(
             Modifier.align(Alignment.BottomStart)
-                .padding(start = Sp.x16, end = Sp.x16, bottom = Sp.x12)
+                .padding(start = hPad, end = hPad, top = topClear, bottom = Sp.x12)
         ) {
             Kicker("媒体库", color = c.fg2)
             Spacer(Modifier.height(Sp.x4))
@@ -379,14 +391,19 @@ private fun SectionLabel(t: String) =
 
 @Composable
 private fun GridSkeleton(pad: PaddingValues) {
+    val cols = posterColumns()
+    val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val hPad = if (screenW >= 840) 24.dp else Sp.x16
+    val gridGapX = if (screenW >= 840) 14.dp else Sp.x10
+    val gridGapY = if (screenW >= 840) 16.dp else Sp.x12
     LazyVerticalGrid(
-        GridCells.Fixed(posterColumns()), Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = Sp.x16, end = Sp.x16, top = Dim.coverLib,
+        GridCells.Fixed(cols), Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = hPad, end = hPad, top = Dim.coverLib,
             bottom = pad.calculateBottomPadding()),
-        horizontalArrangement = Arrangement.spacedBy(Sp.x10),
-        verticalArrangement = Arrangement.spacedBy(Sp.x12),
+        horizontalArrangement = Arrangement.spacedBy(gridGapX),
+        verticalArrangement = Arrangement.spacedBy(gridGapY),
     ) {
-        items(List(12) { it }) {
+        items(List(cols * 3) { it }) {
             Column {
                 Skeleton(Modifier.fillMaxWidth().aspectRatio(2f / 3f))
                 Spacer(Modifier.height(Sp.x6))
@@ -396,7 +413,16 @@ private fun GridSkeleton(pad: PaddingValues) {
     }
 }
 
-/** 海报列数。插件主题的 `layout.posterColumns` 覆盖官方的 3(SPEC 11.4)。 */
+/** 海报列数：按屏幕宽度响应式适配手机/折叠屏/横屏平板，同时保留插件主题 `layout.posterColumns` 覆盖能力。 */
 @Composable
-private fun posterColumns(): Int = xyz.linplayer.app.ui.theme.PluginTheme.posterColumns(
-    androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp, 3)
+private fun posterColumns(): Int {
+    val w = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val official = when {
+        w >= 1120 -> 7
+        w >= 900 -> 6
+        w >= 700 -> 5
+        w >= 540 -> 4
+        else -> 3
+    }
+    return xyz.linplayer.app.ui.theme.PluginTheme.posterColumns(w, official)
+}

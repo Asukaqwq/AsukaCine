@@ -249,16 +249,26 @@ private inline fun remember0(list: List<String>, set: (List<String>) -> Unit) = 
 @Composable
 private fun LazyVerticalGridInline(items: List<Item>, onOpen: (Item) -> Unit) {
     val app = LocalApp.current
-    val rows = (items.size + 2) / 3
-    Column(Modifier.fillMaxWidth().padding(horizontal = Sp.x16),
+    val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val cols = when {
+        screenW >= 1120 -> 7
+        screenW >= 900 -> 6
+        screenW >= 700 -> 5
+        screenW >= 540 -> 4
+        else -> 3
+    }
+    val hPad = if (screenW >= 840) 24.dp else Sp.x16
+    val gapX = if (screenW >= 840) 14.dp else Sp.x10
+    val rows = (items.size + cols - 1) / cols
+    Column(Modifier.fillMaxWidth().padding(horizontal = hPad),
         verticalArrangement = Arrangement.spacedBy(Sp.x16)) {
         repeat(rows) { r ->
-            Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
-                (0 until 3).forEach { cIdx ->
-                    val i = r * 3 + cIdx
+            Row(horizontalArrangement = Arrangement.spacedBy(gapX)) {
+                (0 until cols).forEach { cIdx ->
+                    val i = r * cols + cIdx
                     if (i < items.size) {
                         val it2 = items[i]
-                        MediaCard(it2, app.imageUrl(it2.id, "Primary", 330), { onOpen(it2) },
+                        MediaCard(it2, app.imageUrl(it2.id, "Primary", 480), { onOpen(it2) },
                             Modifier.weight(1f), menu = null)
                     } else Spacer(Modifier.weight(1f))
                 }
