@@ -1011,7 +1011,7 @@ private fun VidHubEpisodeSection(
         if (episodes.isNotEmpty()) {
             Spacer(Modifier.height(Sp.x6))
             val h = with(androidx.compose.ui.platform.LocalDensity.current) {
-                EpCardW * 9 / 16 + Sp.x6 + 18.sp.toDp() + 15.sp.toDp() + Sp.x8
+                EpCardW * 9 / 16 + Sp.x6 + 18.sp.toDp() + 32.sp.toDp() + Sp.x8
             }
             LazyRow(
                 state = epListState,
@@ -1299,6 +1299,18 @@ private fun EpCard(
                 ),
         ) {
             NetImage(app.imageUrl(ep.id, "Primary", 330), null, Modifier.fillMaxSize(), 12.dp)
+            val durLabel = if (ep.progress > 0f && ep.runtimeSecs > 0)
+                "剩 ${fmtDur(ep.runtimeSecs - ep.resumeSecs)}"
+            else fmtDur(ep.runtimeSecs)
+            if (durLabel.isNotBlank()) Box(
+                Modifier.align(Alignment.BottomEnd)
+                    .padding(end = 6.dp, bottom = if (ep.progress > 0f) 7.dp else 6.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.68f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(durLabel, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            }
             if (ep.progress > 0f) Box(
                 Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp)
                     .background(Color.Black.copy(alpha = 0.45f)),
@@ -1319,12 +1331,19 @@ private fun EpCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(
-            if (ep.progress > 0f && ep.runtimeSecs > 0)
-                "还剩 ${fmtDur(ep.runtimeSecs - ep.resumeSecs)}"
-            else fmtDur(ep.runtimeSecs),
-            color = c.fg3, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1,
-        )
+        val sub = ep.overview?.takeIf { it.isNotBlank() }
+            ?: if (ep.progress > 0f && ep.runtimeSecs > 0) "还剩 ${fmtDur(ep.runtimeSecs - ep.resumeSecs)}" else fmtDur(ep.runtimeSecs)
+        if (sub.isNotBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                sub,
+                color = c.fg3,
+                fontSize = 11.5.sp,
+                lineHeight = 15.5.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

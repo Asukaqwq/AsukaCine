@@ -32,6 +32,7 @@ type Item struct {
 	ID          string  `json:"id"`
 	Name        string  `json:"name"`
 	Type        string  `json:"type_"`
+	Overview    string  `json:"overview,omitempty"`
 	IsFolder    bool    `json:"is_folder"`
 	HasPrimary  bool    `json:"has_primary"`
 	RuntimeSecs float64 `json:"runtime_secs"`
@@ -103,6 +104,7 @@ type rawItem struct {
 	ID             string         `json:"Id"`
 	Name           *string        `json:"Name"`
 	Type           *string        `json:"Type"`
+	Overview       *string        `json:"Overview"`
 	IsFolder       *bool          `json:"IsFolder"`
 	CollectionType *string        `json:"CollectionType"`
 	ImageTags      map[string]any `json:"ImageTags"`
@@ -303,6 +305,7 @@ func fromRaw(r rawItem) Item {
 		ID:                    r.ID,
 		Name:                  str(r.Name),
 		Type:                  str(r.Type),
+		Overview:              strings.TrimSpace(str(r.Overview)),
 		IsFolder:              isFolder,
 		HasPrimary:            hasPrimary,
 		RuntimeSecs:           float64(i64(r.RunTimeTicks)) / 1e7,

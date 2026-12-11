@@ -186,6 +186,13 @@ func (c *Client) Detail(ctx context.Context, s *Session, itemID string, withChil
 	}
 
 	typ := jstr(j, "Type")
+	id := jstr(j, "Id")
+	if id == "" {
+		id = itemID
+	}
+	if typ == "Series" {
+		cacheProvidersFromDetail(s, id, j)
+	}
 
 	// Series/Season 才拉子集(全部集,跨季按季号+集号排序)。手机端不要这一坨。
 	var children []Item
@@ -243,10 +250,6 @@ func (c *Client) Detail(ctx context.Context, s *Session, itemID string, withChil
 	})
 
 	ud, _ := j["UserData"].(map[string]any)
-	id := jstr(j, "Id")
-	if id == "" {
-		id = itemID
-	}
 
 	// ★ 背景图看 **BackdropImageTags 数组非空**(部分兼容服可能返回字符串),不是 ImageTags
 	hasBackdrop := false
@@ -329,6 +332,14 @@ func (c *Client) Detail(ctx context.Context, s *Session, itemID string, withChil
 		}
 	}
 
+	detailName := jstr(j, "Name")
+	detailOverview := jstr(j, "Overview")
+	detailSeasonNo := jint(j, "ParentIndexNumber")
+	detailEpisodeNo := jint(j, "IndexNumber")
+	if typ == "Episode" {
+		c.enrichSingleEpisodeWithTMDB(ctx, s, jstr(j, "SeriesId"), detailSeasonNo, detailEpisodeNo, &detailName, &detailOverview)
+	}
+
 	return &ItemDetail{
 		ID:              id,
 		Tags:            jstrList(j, "Tags"),
@@ -336,9 +347,9 @@ func (c *Client) Detail(ctx context.Context, s *Session, itemID string, withChil
 		OriginalTitle:   jstrPtrNonEmpty(j, "OriginalTitle"),
 		FileName:        fileName,
 		TrailerURL:      trailerURL,
-		Name:            jstr(j, "Name"),
+		Name:            detailName,
 		Type:            typ,
-		Overview:        jstr(j, "Overview"),
+		Overview:        detailOverview,
 		Year:            jint(j, "ProductionYear"),
 		Genres:          genres,
 		Rating:          jfloat(j, "CommunityRating"),
@@ -353,8 +364,8 @@ func (c *Client) Detail(ctx context.Context, s *Session, itemID string, withChil
 		//   没有 `.filter(非空)`。照搬,不许「统一一下」。
 		SeriesName:      jstrPtr(j, "SeriesName"),
 		SeriesID:        jstrPtr(j, "SeriesId"),
-		SeasonNo:        jint(j, "ParentIndexNumber"),
-		EpisodeNo:       jint(j, "IndexNumber"),
+		SeasonNo:        detailSeasonNo,
+		EpisodeNo:       detailEpisodeNo,
 
 		BgmID:           bgm,
 
@@ -474,6 +485,7 @@ func (c *Client) SeasonEpisodes(ctx context.Context, s *Session, parentID string
 			s.Server, url.PathEscape(seriesID), url.QueryEscape(s.UserID),
 			url.QueryEscape(parentID), startIndex, limit)
 		if page, err := c.fetchPage(ctx, s, stdURL); err == nil && (len(page.Items) > 0 || page.Total == 0) {
+			c.enrichEpisodesWithTMDB(ctx, s, seriesID, page.Items)
 			return page, nil
 		}
 	} else {
@@ -482,6 +494,7 @@ func (c *Client) SeasonEpisodes(ctx context.Context, s *Session, parentID string
 			"&StartIndex=%d&Limit=%d",
 			s.Server, url.PathEscape(parentID), url.QueryEscape(s.UserID), startIndex, limit)
 		if page, err := c.fetchPage(ctx, s, stdURL); err == nil && len(page.Items) > 0 {
+			c.enrichEpisodesWithTMDB(ctx, s, parentID, page.Items)
 			return page, nil
 		}
 	}
@@ -491,7 +504,15 @@ func (c *Client) SeasonEpisodes(ctx context.Context, s *Session, parentID string
 		"&Fields=PrimaryImageAspectRatio,MediaSources,Overview,PremiereDate"+
 		"&StartIndex=%d&Limit=%d",
 		s.Server, url.PathEscape(s.UserID), url.QueryEscape(parentID), startIndex, limit)
-	return c.fetchPage(ctx, s, u)
+	page, err := c.fetchPage(ctx, s, u)
+	if err == nil && page != nil {
+		enrichSID := seriesID
+		if !isSeason && enrichSID == "" {
+			enrichSID = parentID
+		}
+		c.enrichEpisodesWithTMDB(ctx, s, enrichSID, page.Items)
+	}
+	return page, err
 }
 
 // AllEpisodes 同 episodes,给追剧日历对「这一集入库没有」用。
@@ -499,19 +520,24 @@ func (c *Client) AllEpisodes(ctx context.Context, s *Session, seriesID string) (
 	return c.episodes(ctx, s, seriesID)
 }
 
-// episodes 全量拉某剧的分集(跨季按季号+集号排序)。带 MediaSources。
+// episodes 全量拉某剧的分集(跨季按季号+集号排序)。带 MediaSources 和 Overview。
 func (c *Client) episodes(ctx context.Context, s *Session, seriesID string) ([]Item, error) {
 	stdBase := fmt.Sprintf("%s/Shows/%s/Episodes?UserId=%s"+
-		"&Fields=PrimaryImageAspectRatio,MediaSources",
+		"&Fields=PrimaryImageAspectRatio,MediaSources,Overview",
 		s.Server, url.PathEscape(seriesID), url.QueryEscape(s.UserID))
 	if items, err := c.fetchAllPaged(ctx, s, stdBase, 3000); err == nil && len(items) > 0 {
+		c.enrichEpisodesWithTMDB(ctx, s, seriesID, items)
 		return items, nil
 	}
 	base := fmt.Sprintf("%s/Users/%s/Items?ParentId=%s&IncludeItemTypes=Episode&Recursive=true"+
 		"&SortBy=ParentIndexNumber,IndexNumber&SortOrder=Ascending"+
-		"&Fields=PrimaryImageAspectRatio,MediaSources",
+		"&Fields=PrimaryImageAspectRatio,MediaSources,Overview",
 		s.Server, url.PathEscape(s.UserID), url.QueryEscape(seriesID))
-	return c.fetchAllPaged(ctx, s, base, 3000)
+	items, err := c.fetchAllPaged(ctx, s, base, 3000)
+	if err == nil && len(items) > 0 {
+		c.enrichEpisodesWithTMDB(ctx, s, seriesID, items)
+	}
+	return items, err
 }
 
 // ---------------------------------------------------------------- JSON 小工具
