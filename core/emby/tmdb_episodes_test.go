@@ -90,6 +90,7 @@ func TestSeasonEpisodes_EmbyPriorityAndTMDBFallback(t *testing.T) {
 						"episode_number": 19,
 						"name":           "人造人登场！找不到气的敌人",
 						"overview":       "人造人19号与20号在南都大肆破坏，悟空一行人赶到现场却完全感应不到他们的气。",
+						"still_path":     "/dbz_s4e19_still.jpg",
 					},
 				},
 			})
@@ -164,16 +165,20 @@ func TestSeasonEpisodes_EmbyPriorityAndTMDBFallback(t *testing.T) {
 		t.Fatalf("got %d items, want 2", len(page.Items))
 	}
 
-	// 第 1 集：极空间已有集名和简介，必须完全保留，不触发覆盖
-	if page.Items[0].Name != "极空间自有集名" || page.Items[0].Overview != "极空间已经刮好的本集简介" {
-		t.Fatalf("ep1 should preserve server metadata: got name=%q overview=%q", page.Items[0].Name, page.Items[0].Overview)
+	// 第 1 集：极空间已有集名和简介，必须完全保留，不触发覆盖且不覆盖 PosterURL
+	if page.Items[0].Name != "极空间自有集名" || page.Items[0].Overview != "极空间已经刮好的本集简介" || page.Items[0].PosterURL != "" {
+		t.Fatalf("ep1 should preserve server metadata: got name=%q overview=%q poster=%q", page.Items[0].Name, page.Items[0].Overview, page.Items[0].PosterURL)
 	}
-	// 第 126 集：极空间只有占位名 "126" 且无简介，应由 TMDB S4E19 兜底补齐
+	// 第 126 集：极空间只有占位名 "126" 且无简介，应由 TMDB S4E19 兜底补齐集名、简介与专属剧照
 	if page.Items[1].Name != "人造人登场！找不到气的敌人" {
 		t.Fatalf("ep126 name = %q, want TMDB title", page.Items[1].Name)
 	}
 	if page.Items[1].Overview == "" {
 		t.Fatalf("ep126 overview should be filled by TMDB")
+	}
+	wantStill := "https://image.tmdb.org/t/p/w500/dbz_s4e19_still.jpg"
+	if page.Items[1].PosterURL != wantStill {
+		t.Fatalf("ep126 poster_url = %q, want %q", page.Items[1].PosterURL, wantStill)
 	}
 
 	// 单集详情页（手机端和桌面端点进单集）也应命中磁盘/内存缓存直接补齐，不再多打 TMDB
@@ -182,8 +187,8 @@ func TestSeasonEpisodes_EmbyPriorityAndTMDBFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Detail(ep-126) failed: %v", err)
 	}
-	if det.Name != "人造人登场！找不到气的敌人" || det.Overview == "" {
-		t.Fatalf("single episode detail not enriched: name=%q overview=%q", det.Name, det.Overview)
+	if det.Name != "人造人登场！找不到气的敌人" || det.Overview == "" || det.PosterURL != wantStill {
+		t.Fatalf("single episode detail not enriched: name=%q overview=%q poster=%q", det.Name, det.Overview, det.PosterURL)
 	}
 	if tmdbHits.Load() != hitsBeforeDetail {
 		t.Fatalf("expected cache hit with 0 extra TMDB calls, got %d -> %d", hitsBeforeDetail, tmdbHits.Load())

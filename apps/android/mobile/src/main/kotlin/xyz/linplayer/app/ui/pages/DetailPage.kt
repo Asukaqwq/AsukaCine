@@ -1298,7 +1298,7 @@ private fun EpCard(
                     else Modifier.border(0.5.dp, c.line, RoundedCornerShape(12.dp))
                 ),
         ) {
-            NetImage(app.imageUrl(ep.id, "Primary", 330), null, Modifier.fillMaxSize(), 12.dp)
+            NetImage(app.itemImageUrl(ep, "Primary", 330), null, Modifier.fillMaxSize(), 12.dp)
             val durLabel = if (ep.progress > 0f && ep.runtimeSecs > 0)
                 "剩 ${fmtDur(ep.runtimeSecs - ep.resumeSecs)}"
             else fmtDur(ep.runtimeSecs)

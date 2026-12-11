@@ -334,10 +334,11 @@ func (c *Client) Detail(ctx context.Context, s *Session, itemID string, withChil
 
 	detailName := jstr(j, "Name")
 	detailOverview := jstr(j, "Overview")
+	detailPosterURL := ""
 	detailSeasonNo := jint(j, "ParentIndexNumber")
 	detailEpisodeNo := jint(j, "IndexNumber")
 	if typ == "Episode" {
-		c.enrichSingleEpisodeWithTMDB(ctx, s, jstr(j, "SeriesId"), detailSeasonNo, detailEpisodeNo, &detailName, &detailOverview)
+		c.enrichSingleEpisodeWithTMDB(ctx, s, jstr(j, "SeriesId"), detailSeasonNo, detailEpisodeNo, &detailName, &detailOverview, &detailPosterURL)
 	}
 
 	return &ItemDetail{
@@ -377,6 +378,7 @@ func (c *Client) Detail(ctx context.Context, s *Session, itemID string, withChil
 		PartCount:       partCount,
 		AdditionalParts: addParts,
 		People:          people,
+		PosterURL:       detailPosterURL,
 	}, nil
 }
 

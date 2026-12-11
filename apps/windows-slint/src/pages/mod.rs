@@ -134,9 +134,9 @@ impl AppCtx {
     pub fn invalidate_detail_cache(&self, _server: &str, item_id: &str) {
         if let Some(sess) = self.current_session() {
             let scope = sess.cache_scope();
-            metacache::invalidate(&format!("{scope}|detail_v2:{item_id}"));
+            metacache::invalidate(&format!("{scope}|detail_v3:{item_id}"));
             metacache::invalidate(&format!("{scope}|seasons:{item_id}"));
-            metacache::invalidate(&format!("{scope}|eps_v2:{item_id}"));
+            metacache::invalidate(&format!("{scope}|eps_v3:{item_id}"));
             metacache::invalidate(&format!("{scope}|home:resume"));
         }
     }

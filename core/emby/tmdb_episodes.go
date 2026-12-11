@@ -19,8 +19,11 @@ import (
 	"linplayer/core/secrets"
 )
 
-// tmdbAPIBase 默认指向 TMDB v3，留为变量供单元测试注入本地假服务器。
-var tmdbAPIBase = "https://api.themoviedb.org/3"
+// tmdbAPIBase / tmdbStillBase 默认指向 TMDB v3 与 w500 剧照图床，留为变量供单元测试注入。
+var (
+	tmdbAPIBase   = "https://api.themoviedb.org/3"
+	tmdbStillBase = "https://image.tmdb.org/t/p/w500"
+)
 
 const (
 	tmdbEpCacheTTL    = 14 * 24 * time.Hour
@@ -44,6 +47,7 @@ type tmdbEpMeta struct {
 	EpisodeNumber int    `json:"episode_number"`
 	Name          string `json:"name"`
 	Overview      string `json:"overview"`
+	StillPath     string `json:"still_path,omitempty"`
 }
 
 type tmdbSeasonCache struct {
@@ -308,7 +312,7 @@ func getTMDBSeasonEpisodes(ctx context.Context, tmdbID string, seasonNo int) *tm
 		}
 		diskPath := ""
 		if d := tmdbCacheDir(); d != "" {
-			diskPath = filepath.Join(d, fmt.Sprintf("tv_%s_s%d.json", sanitizeFileToken(tmdbID), seasonNo))
+			diskPath = filepath.Join(d, fmt.Sprintf("tv_%s_s%d_v2.json", sanitizeFileToken(tmdbID), seasonNo))
 			if v, ok := readDiskJSON[tmdbSeasonCache](diskPath, tmdbEpCacheTTL); ok {
 				tmdbEpMu.Lock()
 				tmdbSeasonMem[memKey] = tmdbCacheEntry[tmdbSeasonCache]{val: v, fetchedAt: time.Now()}
@@ -338,6 +342,7 @@ func getTMDBSeasonEpisodes(ctx context.Context, tmdbID string, seasonNo int) *tm
 		for _, ep := range raw.Episodes {
 			ep.Name = strings.TrimSpace(ep.Name)
 			ep.Overview = strings.TrimSpace(ep.Overview)
+			ep.StillPath = strings.TrimSpace(ep.StillPath)
 			epMap[ep.EpisodeNumber] = ep
 		}
 		sc := &tmdbSeasonCache{
@@ -519,11 +524,15 @@ func (c *Client) enrichEpisodesWithTMDB(ctx context.Context, s *Session, seriesI
 		if isPlaceholderEpisodeName(it.Name) && ep.Name != "" {
 			it.Name = ep.Name
 		}
+		// 仅对触发了 TMDB 兜底（服务端未刮削全）的分集替换专属官方剧照，避免服务端固定截取片头 OP 导致每集缩略图完全相同。
+		if strings.TrimSpace(it.PosterURL) == "" && ep.StillPath != "" {
+			it.PosterURL = strings.TrimRight(tmdbStillBase, "/") + ep.StillPath
+		}
 	}
 }
 
-// enrichSingleEpisodeWithTMDB 用于单集详情页（emby.detail 返回 Episode）补全缺失简介或占位集名。
-func (c *Client) enrichSingleEpisodeWithTMDB(ctx context.Context, s *Session, seriesID string, seasonNo, epNo *int64, name, overview *string) {
+// enrichSingleEpisodeWithTMDB 用于单集详情页（emby.detail 返回 Episode）补全缺失简介、占位集名与官方剧照。
+func (c *Client) enrichSingleEpisodeWithTMDB(ctx context.Context, s *Session, seriesID string, seasonNo, epNo *int64, name, overview, posterURL *string) {
 	if !secrets.TMDBConfigured() || seriesID == "" || epNo == nil || *epNo <= 0 {
 		return
 	}
@@ -557,6 +566,9 @@ func (c *Client) enrichSingleEpisodeWithTMDB(ctx context.Context, s *Session, se
 	}
 	if isPlaceholderEpisodeName(*name) && ep.Name != "" {
 		*name = ep.Name
+	}
+	if posterURL != nil && strings.TrimSpace(*posterURL) == "" && ep.StillPath != "" {
+		*posterURL = strings.TrimRight(tmdbStillBase, "/") + ep.StillPath
 	}
 }
 

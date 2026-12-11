@@ -437,7 +437,7 @@ fn build_prefilled_seasons(
 /// 持久化 + 后台慢拉更新获取条目详情：命中缓存 0ms 返回；过期则后台慢拉同步最新进度/收藏态。
 fn fetch_detail_cached(ctx: &AppCtx, sess: &crate::core::Session, item_id: &str) -> Result<Value, String> {
     let scope = sess.cache_scope();
-    let meta_key = format!("{scope}|detail_v2:{item_id}");
+    let meta_key = format!("{scope}|detail_v3:{item_id}");
     if let Some(hit) = metacache::get(&meta_key, DETAIL_ITEM_FRESH) {
         if !hit.is_fresh {
             let c_bg = ctx.clone();
@@ -496,7 +496,7 @@ fn fetch_season_episodes_cached(
     parent_id: &str,
     on_bg_updated: Option<Box<dyn FnOnce(Value) + Send>>,
 ) -> Value {
-    let eps_key = format!("{}|eps_v2:{parent_id}", sess.cache_scope());
+    let eps_key = format!("{}|eps_v3:{parent_id}", sess.cache_scope());
     if let Some(hit) = metacache::get(&eps_key, DETAIL_EPS_FRESH) {
         if !hit.is_fresh {
             let c_bg = ctx.clone();
