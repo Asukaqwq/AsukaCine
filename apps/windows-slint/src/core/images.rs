@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -12,6 +12,8 @@ use super::CoreClient;
 
 const RUNGS: &[u32] = &[120, 180, 240, 330, 450, 600, 800, 1080, 1440, 1920];
 const CACHE_MAX: usize = 720;
+/// 内存已解码 RGBA 纹理总字节上限（200 MB），与张数上限双重控内存。
+const CACHE_MAX_BYTES: usize = 200 * 1024 * 1024;
 const NEG_CACHE_TTL: Duration = Duration::from_secs(300);
 
 /// 固定并发工作线程数：既保证前面先加载完再加载后面、快速铺满首屏封面，又避免无上限爆发触发服务端风控。
@@ -82,6 +84,12 @@ pub struct DecodedImage {
 }
 
 impl DecodedImage {
+    pub fn byte_len(&self) -> usize {
+        (self.buf.width() as usize)
+            .saturating_mul(self.buf.height() as usize)
+            .saturating_mul(4)
+    }
+
     pub fn to_slint(&self) -> Image {
         Image::from_rgba8(self.buf.clone())
     }
@@ -201,6 +209,7 @@ impl Ord for QueueItem {
 
 struct SchedulerState {
     entries: HashMap<String, (DecodedImage, u64)>,
+    mem_bytes: usize,
     neg_cache: HashMap<String, Instant>,
     /// 多线路归一名映射：线路 origin → 账号主 origin（切线后内存已解码封面 100% 复用）
     origin_aliases: HashMap<String, String>,
@@ -268,6 +277,7 @@ impl ImageScheduler {
         let sched = Arc::new(Self {
             state: Mutex::new(SchedulerState {
                 entries: HashMap::new(),
+                mem_bytes: 0,
                 neg_cache: HashMap::new(),
                 origin_aliases: HashMap::new(),
                 inflight: HashMap::new(),
@@ -322,23 +332,35 @@ impl ImageScheduler {
     fn clear_memory_cache(&self) {
         if let Ok(mut st) = self.state.lock() {
             st.entries.clear();
+            st.mem_bytes = 0;
             st.neg_cache.clear();
         }
     }
 
     fn insert_entry_locked(st: &mut SchedulerState, key: String, img: DecodedImage) {
-        if st.entries.len() >= CACHE_MAX && !st.entries.contains_key(&key) {
+        let new_bytes = img.byte_len();
+        if let Some((old, _)) = st.entries.remove(&key) {
+            st.mem_bytes = st.mem_bytes.saturating_sub(old.byte_len());
+        }
+        while (st.entries.len() >= CACHE_MAX || st.mem_bytes.saturating_add(new_bytes) > CACHE_MAX_BYTES)
+            && !st.entries.is_empty()
+        {
             if let Some(oldest_key) = st
                 .entries
                 .iter()
                 .min_by_key(|(_, (_, t))| *t)
                 .map(|(k, _)| k.clone())
             {
-                st.entries.remove(&oldest_key);
+                if let Some((evicted, _)) = st.entries.remove(&oldest_key) {
+                    st.mem_bytes = st.mem_bytes.saturating_sub(evicted.byte_len());
+                }
+            } else {
+                break;
             }
         }
         st.tick += 1;
         let tick = st.tick;
+        st.mem_bytes = st.mem_bytes.saturating_add(new_bytes);
         st.entries.insert(key, (img, tick));
     }
 
@@ -595,13 +617,15 @@ impl ImageScheduler {
     }
 
     fn cache_worker_loop(&self) {
+        let mut conn = KeepAliveConn::default();
         loop {
             let item = match self.pop_next_cache_probe() {
                 Some(it) => it,
                 None => return,
             };
 
-            let outcome = fetch_once(
+            let outcome = fetch_once_conn(
+                &mut conn,
                 &item.base_url,
                 &item.token,
                 &item.upstream_url,
@@ -687,13 +711,20 @@ impl ImageScheduler {
     }
 
     fn worker_loop(&self) {
+        let mut conn = KeepAliveConn::default();
         loop {
             let item = match self.pop_next_runnable() {
                 Some(it) => it,
                 None => return,
             };
 
-            let outcome = fetch_with_retry(&item.base_url, &item.token, &item.upstream_url, item.rung);
+            let outcome = fetch_with_retry(
+                &mut conn,
+                &item.base_url,
+                &item.token,
+                &item.upstream_url,
+                item.rung,
+            );
 
             match outcome {
                 FetchOutcome::Ok { img, cache_hit, is_raw } => {
@@ -1063,12 +1094,52 @@ enum FetchOutcome {
     Failed,
 }
 
-fn fetch_with_retry(base: &str, token: &str, upstream_url: &str, rung: u32) -> FetchOutcome {
+#[derive(Default)]
+struct KeepAliveConn {
+    host_port: String,
+    reader: Option<BufReader<TcpStream>>,
+}
+
+impl KeepAliveConn {
+    fn drop_conn(&mut self) {
+        self.reader = None;
+    }
+
+    fn ensure<'a>(
+        &'a mut self,
+        host_port: &str,
+        read_timeout: Duration,
+    ) -> Option<&'a mut BufReader<TcpStream>> {
+        if self.host_port != host_port {
+            self.reader = None;
+            self.host_port.clear();
+            self.host_port.push_str(host_port);
+        }
+        if self.reader.is_none() {
+            let stream = TcpStream::connect(host_port).ok()?;
+            let _ = stream.set_nodelay(true);
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+            self.reader = Some(BufReader::with_capacity(64 * 1024, stream));
+        }
+        if let Some(ref mut r) = self.reader {
+            let _ = r.get_ref().set_read_timeout(Some(read_timeout));
+        }
+        self.reader.as_mut()
+    }
+}
+
+fn fetch_with_retry(
+    conn: &mut KeepAliveConn,
+    base: &str,
+    token: &str,
+    upstream_url: &str,
+    rung: u32,
+) -> FetchOutcome {
     if base.is_empty() || token.is_empty() {
         return FetchOutcome::Failed;
     }
     for attempt in 0..2 {
-        match fetch_once(base, token, upstream_url, rung, false) {
+        match fetch_once_conn(conn, base, token, upstream_url, rung, false) {
             FetchOutcome::Ok { img, cache_hit, is_raw } => {
                 return FetchOutcome::Ok { img, cache_hit, is_raw };
             }
@@ -1076,6 +1147,7 @@ fn fetch_with_retry(base: &str, token: &str, upstream_url: &str, rung: u32) -> F
             FetchOutcome::NotFound => return FetchOutcome::NotFound,
             FetchOutcome::RateLimited(wait) => return FetchOutcome::RateLimited(wait),
             FetchOutcome::Failed if attempt == 0 => {
+                conn.drop_conn();
                 std::thread::sleep(Duration::from_millis(400));
             }
             FetchOutcome::Failed => return FetchOutcome::Failed,
@@ -1084,7 +1156,37 @@ fn fetch_with_retry(base: &str, token: &str, upstream_url: &str, rung: u32) -> F
     FetchOutcome::Failed
 }
 
-fn fetch_once(
+fn read_chunked_stream(reader: &mut BufReader<TcpStream>) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        let size_str = line.trim().split(';').next()?.trim();
+        let size = usize::from_str_radix(size_str, 16).ok()?;
+        if size == 0 {
+            // 读取尾部 CRLF（以及可能存在的 trailer 行）直至空行
+            loop {
+                line.clear();
+                let n = reader.read_line(&mut line).ok()?;
+                if n == 0 || line == "\r\n" || line == "\n" {
+                    break;
+                }
+            }
+            return Some(out);
+        }
+        let start = out.len();
+        out.resize(start + size, 0);
+        reader.read_exact(&mut out[start..]).ok()?;
+        let mut crlf = [0u8; 2];
+        reader.read_exact(&mut crlf).ok()?;
+    }
+}
+
+fn fetch_once_conn(
+    conn: &mut KeepAliveConn,
     base_url: &str,
     token: &str,
     upstream_url: &str,
@@ -1106,35 +1208,42 @@ fn fetch_once(
     } else {
         format!("/img?src={}&h={rung}", pct_encode(upstream_url))
     };
-    let Ok(mut stream) = TcpStream::connect(host_port) else {
-        return FetchOutcome::Failed;
-    };
-    let _ = stream.set_read_timeout(Some(if cache_only {
+    let read_timeout = if cache_only {
         Duration::from_secs(3)
     } else {
         Duration::from_secs(20)
-    }));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-
+    };
     let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host_port}\r\nX-LP-Token: {token}\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {host_port}\r\nX-LP-Token: {token}\r\nConnection: keep-alive\r\n\r\n"
     );
-    if stream.write_all(req.as_bytes()).is_err() {
-        return FetchOutcome::Failed;
+
+    // 复用长连接时若对端因空闲已关闭，自动重连重试一次（对外完全透明）
+    let mut status_line = String::new();
+    for conn_try in 0..2 {
+        let was_reused = conn.reader.is_some();
+        let Some(reader) = conn.ensure(host_port, read_timeout) else {
+            return FetchOutcome::Failed;
+        };
+        if reader.get_mut().write_all(req.as_bytes()).is_err() {
+            conn.drop_conn();
+            if was_reused && conn_try == 0 {
+                continue;
+            }
+            return FetchOutcome::Failed;
+        }
+        status_line.clear();
+        match reader.read_line(&mut status_line) {
+            Ok(n) if n > 0 => break,
+            _ => {
+                conn.drop_conn();
+                if was_reused && conn_try == 0 {
+                    continue;
+                }
+                return FetchOutcome::Failed;
+            }
+        }
     }
 
-    let mut raw = Vec::new();
-    if stream.read_to_end(&mut raw).is_err() {
-        return FetchOutcome::Failed;
-    }
-    let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return FetchOutcome::Failed;
-    };
-    let Ok(header_str) = std::str::from_utf8(&raw[..split]) else {
-        return FetchOutcome::Failed;
-    };
-    let mut lines = header_str.lines();
-    let status_line = lines.next().unwrap_or("");
     let status: u16 = status_line
         .split_whitespace()
         .nth(1)
@@ -1144,23 +1253,94 @@ fn fetch_once(
     let mut is_chunked = false;
     let mut cache_hit = false;
     let mut is_raw = false;
+    let mut conn_close = false;
+    let mut content_length: Option<usize> = None;
     let mut retry_after_secs: Option<u64> = None;
-    for l in lines {
-        let lower = l.to_ascii_lowercase();
-        if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
-            is_chunked = true;
-        } else if lower.starts_with("x-lp-cache:") && lower.contains("hit") {
-            cache_hit = true;
-        } else if lower.starts_with("x-lp-raw:") && lower.contains('1') {
-            is_raw = true;
-        } else if lower.starts_with("retry-after:") {
-            if let Some((_, val)) = l.split_once(':') {
-                if let Ok(secs) = val.trim().parse::<u64>() {
-                    retry_after_secs = Some(secs);
+    let mut hdr_line = String::new();
+
+    {
+        let Some(reader) = conn.reader.as_mut() else {
+            return FetchOutcome::Failed;
+        };
+        loop {
+            hdr_line.clear();
+            match reader.read_line(&mut hdr_line) {
+                Ok(0) => {
+                    conn.drop_conn();
+                    return FetchOutcome::Failed;
+                }
+                Ok(_) => {
+                    let trimmed = hdr_line.trim_end_matches(&['\r', '\n'][..]);
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    let lower = trimmed.to_ascii_lowercase();
+                    if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
+                        is_chunked = true;
+                    } else if lower.starts_with("content-length:") {
+                        if let Some((_, val)) = trimmed.split_once(':') {
+                            if let Ok(n) = val.trim().parse::<usize>() {
+                                content_length = Some(n);
+                            }
+                        }
+                    } else if lower.starts_with("connection:") && lower.contains("close") {
+                        conn_close = true;
+                    } else if lower.starts_with("x-lp-cache:") && lower.contains("hit") {
+                        cache_hit = true;
+                    } else if lower.starts_with("x-lp-raw:") && lower.contains('1') {
+                        is_raw = true;
+                    } else if lower.starts_with("retry-after:") {
+                        if let Some((_, val)) = trimmed.split_once(':') {
+                            if let Ok(secs) = val.trim().parse::<u64>() {
+                                retry_after_secs = Some(secs);
+                            }
+                        }
+                    }
+                }
+                Err(_) => {
+                    conn.drop_conn();
+                    return FetchOutcome::Failed;
                 }
             }
         }
     }
+
+    // 读尽响应体以保证长连接流同步（204/304 无消息体）
+    let body_res: Option<Vec<u8>> = if status == 204 || status == 304 {
+        Some(Vec::new())
+    } else if is_chunked {
+        conn.reader.as_mut().and_then(read_chunked_stream)
+    } else if let Some(len) = content_length {
+        if let Some(reader) = conn.reader.as_mut() {
+            let mut buf = vec![0u8; len];
+            if reader.read_exact(&mut buf).is_ok() {
+                Some(buf)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        conn_close = true;
+        if let Some(reader) = conn.reader.as_mut() {
+            let mut buf = Vec::new();
+            if reader.read_to_end(&mut buf).is_ok() {
+                Some(buf)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    if conn_close || body_res.is_none() {
+        conn.drop_conn();
+    }
+    let Some(bytes) = body_res else {
+        return FetchOutcome::Failed;
+    };
 
     if status == 204 {
         return FetchOutcome::CacheMiss;
@@ -1176,26 +1356,23 @@ fn fetch_once(
         return FetchOutcome::Failed;
     }
 
-    let body_slice = &raw[split + 4..];
-    let bytes = if is_chunked {
-        let Some(b) = decode_chunked(body_slice) else {
-            return FetchOutcome::Failed;
-        };
-        b
-    } else {
-        body_slice.to_vec()
-    };
-
     let Ok(mut dyn_img) = image::load_from_memory(&bytes) else {
         return FetchOutcome::Failed;
     };
     let (orig_w, orig_h) = dyn_img.dimensions();
-    // 兼容极影视等忽略 maxHeight 直接下发 2K~7K 原图的服务端：
-    // 将解码高度精准压到目标档位 rung（330~1200px），保证与物理显示尺寸比值落在 1.0×~1.4× 区间，
-    // 彻底避免无 Mipmap 超过 2× 缩小引发的锯齿与摩尔纹。
+    // 兼容极影视等忽略 maxHeight 直接下发巨图（含 WebP 等）的服务端：
+    // 将解码高度精准压到目标档位 rung（330~1200px），超 4× 巨图先做快速两阶段降采样再 CatmullRom 精修。
     let target_h = rung.clamp(330, 1200);
     if orig_h > target_h && orig_w > 0 && orig_h > 0 {
-        let new_w = ((orig_w as f64) * (target_h as f64) / (orig_h as f64))
+        if orig_h > target_h.saturating_mul(4) {
+            let mid_h = target_h.saturating_mul(2);
+            let mid_w = ((orig_w as f64) * (mid_h as f64) / (orig_h as f64))
+                .round()
+                .max(1.0) as u32;
+            dyn_img = dyn_img.resize_exact(mid_w, mid_h, image::imageops::FilterType::Triangle);
+        }
+        let (cur_w, cur_h) = dyn_img.dimensions();
+        let new_w = ((cur_w as f64) * (target_h as f64) / (cur_h as f64))
             .round()
             .max(1.0) as u32;
         dyn_img = dyn_img.resize_exact(new_w, target_h, image::imageops::FilterType::CatmullRom);
@@ -1208,29 +1385,6 @@ fn fetch_once(
         cache_hit,
         is_raw,
     }
-}
-
-fn decode_chunked(mut data: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    loop {
-        let crlf = data.windows(2).position(|w| w == b"\r\n")?;
-        let size_str = std::str::from_utf8(&data[..crlf])
-            .ok()?
-            .split(';')
-            .next()?
-            .trim();
-        let size = usize::from_str_radix(size_str, 16).ok()?;
-        data = &data[crlf + 2..];
-        if size == 0 {
-            break;
-        }
-        if data.len() < size + 2 {
-            return None;
-        }
-        out.extend_from_slice(&data[..size]);
-        data = &data[size + 2..];
-    }
-    Some(out)
 }
 
 fn pct_encode(s: &str) -> String {

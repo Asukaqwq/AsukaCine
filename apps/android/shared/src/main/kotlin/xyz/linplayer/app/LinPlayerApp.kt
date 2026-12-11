@@ -8,6 +8,7 @@ import coil3.disk.DiskCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
 import coil3.request.crossfade
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import xyz.linplayer.app.core.CoreClient
 import xyz.linplayer.app.core.Logs
@@ -56,15 +57,22 @@ class LinPlayerApp : Application(), SingletonImageLoader.Factory {
      *   变成一个安慰剂按钮。
      */
     override fun newImageLoader(context: PlatformContext): ImageLoader {
-        val ok = OkHttpClient.Builder().addInterceptor { chain ->
-            val req = chain.request()
-            val isLocal = req.url.host == "127.0.0.1" || req.url.host == "localhost"
-            chain.proceed(
-                if (isLocal && core.localToken.isNotEmpty())
-                    req.newBuilder().header("X-LP-Token", core.localToken).build()
-                else req
-            )
-        }.build()
+        // 所有图片均经本地 127.0.0.1 代理加载，调高单 Host 并发上限以匹配核心层能力，消除默认 5 并发排队。
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 16
+        }
+        val ok = OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val isLocal = req.url.host == "127.0.0.1" || req.url.host == "localhost"
+                chain.proceed(
+                    if (isLocal && core.localToken.isNotEmpty())
+                        req.newBuilder().header("X-LP-Token", core.localToken).build()
+                    else req
+                )
+            }.build()
 
         return ImageLoader.Builder(context)
             .components { add(OkHttpNetworkFetcherFactory(callFactory = { ok })) }

@@ -89,7 +89,7 @@ function Build-WinCore {
     if (-not $SkipTests) {
         Write-Host "`n=== [Windows Core] 运行 Go 单元测试 ===" -ForegroundColor Cyan
         $mpvBash = Convert-ToBashPath (Join-Path $Root "third_party\libmpv")
-        & $bash -lc "cd '$bashRoot' && source scripts/env.sh && export PATH='$mpvBash':`$PATH && cd core && go test ./emby/... ./prefs/... ./player/..."
+        & $bash -lc "cd '$bashRoot' && source scripts/env.sh && export PATH='$mpvBash':`$PATH && cd core && go test ./emby/... ./prefs/... ./player/... ./net/localserve/..."
         Assert-LastExit "Go 核心单元测试"
     }
 

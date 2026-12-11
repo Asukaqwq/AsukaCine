@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -1098,12 +1099,12 @@ private fun Tag(text: String, onClick: (() -> Unit)? = null) {
 private fun People(app: xyz.linplayer.app.data.AppState, people: List<Person>) {
     val c = Lp.colors
     SectionTitle("演职人员")
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-            .padding(horizontal = Sp.x16),
+    LazyRow(
+        Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = Sp.x16),
         horizontalArrangement = Arrangement.spacedBy(Sp.x12),
     ) {
-        people.take(20).forEach { p ->
+        items(people.take(20), key = { it.id }, contentType = { "person" }) { p ->
             Column(Modifier.width(74.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 NetImage(app.imageUrl(p.id, "Primary", 180), p.name, Modifier.size(74.dp, 92.dp), 12.dp)
                 Spacer(Modifier.height(6.dp))

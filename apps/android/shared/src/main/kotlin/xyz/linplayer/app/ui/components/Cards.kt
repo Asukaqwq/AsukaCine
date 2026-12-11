@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -47,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
+import coil3.compose.rememberConstraintsSizeResolver
 import coil3.request.ImageRequest
 import xyz.linplayer.app.data.Item
 import xyz.linplayer.app.ui.theme.LpEasing
@@ -71,33 +71,33 @@ fun NetImage(
     corner: androidx.compose.ui.unit.Dp = R.md,
     scale: ContentScale = ContentScale.Crop,
 ) {
-    BoxWithConstraints(m.clip(RoundedCornerShape(corner))) {
-        if (url.isNullOrEmpty()) {
-            Box(Modifier.fillMaxSize().background(Lp.colors.s3))
-            if (xyz.linplayer.shared.BuildConfig.DEBUG) {
-                android.util.Log.w("LinPlayer", "图片地址为空(数据通道没就绪?)desc=$desc")
-            }
-            return@BoxWithConstraints
+    if (url.isNullOrEmpty()) {
+        Box(m.clip(RoundedCornerShape(corner)).background(Lp.colors.s3))
+        if (xyz.linplayer.shared.BuildConfig.DEBUG) {
+            android.util.Log.w("LinPlayer", "图片地址为空(数据通道没就绪?)desc=$desc")
         }
-        val ctx = LocalContext.current
-        // 按容器实际物理像素尺寸 1:1 解码 + FilterQuality.High，彻底消除巨图缩小锯齿与糊边。
-        val wPx = if (constraints.hasBoundedWidth) constraints.maxWidth.coerceIn(64, 1440) else 1080
-        val hPx = if (constraints.hasBoundedHeight) constraints.maxHeight.coerceIn(64, 1440) else 1080
-        val req = remember(url, wPx, hPx) {
-            ImageRequest.Builder(ctx)
-                .data(url)
-                .size(wPx, hPx)
-                .precision(coil3.size.Precision.EXACT)
-                .build()
-        }
-        val painter = rememberAsyncImagePainter(model = req, filterQuality = FilterQuality.High)
-        val state by painter.state.collectAsState()
-        val ready = state is AsyncImagePainter.State.Success
-        val alpha by animateFloatAsState(
-            if (ready) 1f else 0f,
-            androidx.compose.animation.core.tween(T.T5, easing = LpEasing.standard),
-            label = "imgIn",
-        )
+        return
+    }
+    val ctx = LocalContext.current
+    // 使用 Coil 3 原生 ConstraintsSizeResolver 替代 BoxWithConstraints（移除 SubcomposeLayout 开销），
+    // 按容器实际物理像素尺寸 1:1 精确解码 + FilterQuality.High 抗锯齿。
+    val sizeResolver = rememberConstraintsSizeResolver()
+    val req = remember(url, sizeResolver) {
+        ImageRequest.Builder(ctx)
+            .data(url)
+            .size(sizeResolver)
+            .precision(coil3.size.Precision.EXACT)
+            .build()
+    }
+    val painter = rememberAsyncImagePainter(model = req, filterQuality = FilterQuality.High)
+    val state by painter.state.collectAsState()
+    val ready = state is AsyncImagePainter.State.Success
+    val alpha by animateFloatAsState(
+        if (ready) 1f else 0f,
+        androidx.compose.animation.core.tween(T.T5, easing = LpEasing.standard),
+        label = "imgIn",
+    )
+    Box(m.clip(RoundedCornerShape(corner)).then(sizeResolver)) {
         if (!ready) Skeleton(Modifier.fillMaxSize(), corner)
         if (xyz.linplayer.shared.BuildConfig.DEBUG) {
             val st = state

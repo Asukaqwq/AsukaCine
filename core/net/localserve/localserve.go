@@ -438,10 +438,22 @@ func (s *Server) handleImg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	wantH := 0
+	if !raw && allDigits(hq) {
+		wantH, _ = strconv.Atoi(hq)
+	}
+
 	/* 缓存键用**规范化后的上游 URL**（同账号多线路归并到同一主 origin）。
 	   约定 src 里**不带凭据**(凭据在白名单登记的 headers 里)—— 否则重登一次 token 变了,整盘缓存就全废。 */
 	key := s.canonicalKey(origin, upstream)
 	if b := s.lookupCached(origin, src, upstream, key, wq, hq, raw); b != nil {
+		// 对升级前已落盘的 >512KB 巨型原图做一次惰性自愈缩放，避免每次重启重复硬解 4K~7K 原图
+		if !raw && len(b) > healSizeThreshold {
+			if shrunk := downscaleOversized(b, wantH); len(shrunk) < len(b) {
+				b = shrunk
+				imgcache.Put2L(key, b)
+			}
+		}
 		writeImage(w, b, true, raw)
 		return
 	}
@@ -462,7 +474,7 @@ func (s *Server) handleImg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	b, err := s.fetchSingleflight(r.Context(), origin, key, upstream, headers)
+	b, err := s.fetchSingleflight(r.Context(), origin, key, upstream, headers, wantH, raw)
 	if err != nil {
 		var uerr *upstreamStatusError
 		if errors.As(err, &uerr) {
@@ -496,6 +508,8 @@ func (s *Server) fetchSingleflight(
 	reqCtx context.Context,
 	origin, key, upstream string,
 	headers http.Header,
+	wantH int,
+	raw bool,
 ) ([]byte, error) {
 	s.inflightMu.Lock()
 	if s.inflight == nil {
@@ -560,6 +574,9 @@ func (s *Server) fetchSingleflight(
 		if err != nil {
 			call.err = err
 			return
+		}
+		if !raw {
+			b = downscaleOversized(b, wantH)
 		}
 		imgcache.Put2L(key, b)
 		call.body = b
@@ -750,6 +767,7 @@ func writeImage(w http.ResponseWriter, b []byte, cached, raw bool) {
 	// ★ 按魔数嗅 MIME,**不信上游的 Content-Type**:反代经常把它抹成
 	//   application/octet-stream,那样图片解码器不认,图就是不显示且不报错。
 	w.Header().Set("Content-Type", imgcache.Sniff(b))
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
 	w.Header().Set("Cache-Control", "public, max-age=604800")
 	// 图片加载器可能在 WebView 里,跨源画进 canvas 取主色要这个头。
 	// 没有它 getImageData 抛 SecurityError,表现是「渐变永远不出现」且被 try 吞掉。

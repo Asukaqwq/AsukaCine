@@ -2625,20 +2625,30 @@ impl PlayerController {
         }
 
         if !already_looping {
-            // 按窗口所在显示器的真实刷新率(60/120/144/165/240Hz)自适应帧循环:
-            // 几何同步 + 弹幕渲染(含倍速插值) + 顶栏/底栏悬停热区实时显隐
+            // 自适应帧循环：
+            // - 有滚动弹幕且未暂停时按显示器刷新率（60~240Hz）丝滑推进；
+            // - 无弹幕 / 暂停时自动降频至 20Hz，且仅在弹幕/OSD/几何状态真正变化时唤醒 UI 线程，
+            //   彻底消除透明播放浮层空转重绘。
             let ctrl_tick = Arc::clone(self);
             std::thread::spawn(move || {
                 let mut frame_idx: u32 = 0;
                 let mut display_hz = win_chrome::monitor_refresh_hz(parent_hwnd);
+                let mut last_geo_sync = Instant::now() - Duration::from_secs(1);
+                let mut last_top: Option<bool> = None;
+                let mut last_bottom: Option<bool> = None;
+                let mut last_dm_empty = true;
+                let mut last_dm_pos: f64 = -1.0;
+
                 while *ctrl_tick.playing.lock().unwrap() {
                     let tick_start = Instant::now();
                     frame_idx = frame_idx.wrapping_add(1);
                     if frame_idx % 120 == 0 {
                         display_hz = win_chrome::monitor_refresh_hz(parent_hwnd);
                     }
-                    let sync_every = (display_hz / 20.0).round().max(2.0) as u32;
-                    let sync_geo = frame_idx % sync_every == 0;
+                    let sync_geo = last_geo_sync.elapsed() >= Duration::from_millis(50);
+                    if sync_geo {
+                        last_geo_sync = tick_start;
+                    }
 
                     // 20Hz 校验光标是否在顶部/底部热区（即使光标移出窗口也能即时收起顶栏/进度条）
                     let (want_top, want_bottom) = if sync_geo {
@@ -2648,7 +2658,7 @@ impl PlayerController {
                         compute_osd_visibility(&ck, Instant::now())
                     };
 
-                    let (now_pos, vw, vh, expire_resume_pill) = {
+                    let (now_pos, is_paused, vw, vh, expire_resume_pill) = {
                         let mut ck = ctrl_tick.clock.lock().unwrap();
                         let pos = if ck.paused {
                             ck.base_pos
@@ -2664,55 +2674,94 @@ impl PlayerController {
                         }
                         (
                             pos,
+                            ck.paused,
                             ck.viewport_w.max(1.0),
                             ck.viewport_h.max(1.0),
                             expired,
                         )
                     };
 
-                    let dm_lines: Vec<DanmakuLineData> = if *ctrl_tick.danmaku_on.lock().unwrap() {
+                    let dm_enabled = *ctrl_tick.danmaku_on.lock().unwrap();
+                    let dm_active_motion = if dm_enabled {
                         let layout = ctrl_tick.danmaku.read().unwrap();
-                        layout
-                            .active_at(now_pos, vw, vh)
-                            .into_iter()
-                            .take(90)
-                            .map(|(x, y, it)| DanmakuLineData {
-                                text: SharedString::from(it.text.as_str()),
-                                x_frac: (x / vw) as f32,
-                                row: ((y / 32.0).max(0.0) as i32).min(14),
-                                color: Color::from_rgb_u8(
-                                    ((it.color >> 16) & 0xFF) as u8,
-                                    ((it.color >> 8) & 0xFF) as u8,
-                                    (it.color & 0xFF) as u8,
-                                ),
-                            })
-                            .collect()
+                        !layout.items.is_empty()
                     } else {
-                        Vec::new()
+                        false
                     };
 
-                    let ov_weak = ctrl_tick.overlay.clone();
-                    let ctrl_inner = Arc::clone(&ctrl_tick);
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ov) = ov_weak.upgrade() {
-                            if sync_geo {
-                                ctrl_inner.sync_overlay_geometry(parent_hwnd, &ov);
+                    let mut dm_update: Option<Vec<DanmakuLineData>> = None;
+                    let mut has_visible_dm = false;
+                    if dm_enabled && dm_active_motion {
+                        if !is_paused || last_dm_empty || (now_pos - last_dm_pos).abs() > 0.005 {
+                            let layout = ctrl_tick.danmaku.read().unwrap();
+                            let lines: Vec<DanmakuLineData> = layout
+                                .active_at(now_pos, vw, vh)
+                                .into_iter()
+                                .take(90)
+                                .map(|(x, y, it)| DanmakuLineData {
+                                    text: SharedString::from(it.text.as_str()),
+                                    x_frac: (x / vw) as f32,
+                                    row: ((y / 32.0).max(0.0) as i32).min(14),
+                                    color: Color::from_rgb_u8(
+                                        ((it.color >> 16) & 0xFF) as u8,
+                                        ((it.color >> 8) & 0xFF) as u8,
+                                        (it.color & 0xFF) as u8,
+                                    ),
+                                })
+                                .collect();
+                            has_visible_dm = !lines.is_empty();
+                            if has_visible_dm || !last_dm_empty {
+                                last_dm_empty = !has_visible_dm;
+                                last_dm_pos = now_pos;
+                                dm_update = Some(lines);
                             }
-                            if ov.get_top_bar_visible() != want_top {
-                                ov.set_top_bar_visible(want_top);
-                            }
-                            if ov.get_bottom_bar_visible() != want_bottom {
-                                ov.set_bottom_bar_visible(want_bottom);
-                            }
-                            if expire_resume_pill {
-                                ov.set_resume_prompt_text("".into());
-                            }
-                            ov.set_danmaku_lines(ModelRc::from(Rc::new(VecModel::from(dm_lines))));
+                        } else {
+                            has_visible_dm = !last_dm_empty;
                         }
-                    });
-                    let target_interval = Duration::from_micros(
-                        (1_000_000.0 / display_hz.clamp(30.0, 240.0)).round() as u64,
-                    );
+                    } else if !last_dm_empty {
+                        last_dm_empty = true;
+                        last_dm_pos = -1.0;
+                        dm_update = Some(Vec::new());
+                    }
+
+                    let osd_changed =
+                        last_top != Some(want_top) || last_bottom != Some(want_bottom);
+                    if sync_geo || osd_changed || expire_resume_pill || dm_update.is_some() {
+                        last_top = Some(want_top);
+                        last_bottom = Some(want_bottom);
+                        let ov_weak = ctrl_tick.overlay.clone();
+                        let ctrl_inner = Arc::clone(&ctrl_tick);
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ov) = ov_weak.upgrade() {
+                                if sync_geo {
+                                    ctrl_inner.sync_overlay_geometry(parent_hwnd, &ov);
+                                }
+                                if ov.get_top_bar_visible() != want_top {
+                                    ov.set_top_bar_visible(want_top);
+                                }
+                                if ov.get_bottom_bar_visible() != want_bottom {
+                                    ov.set_bottom_bar_visible(want_bottom);
+                                }
+                                if expire_resume_pill {
+                                    ov.set_resume_prompt_text("".into());
+                                }
+                                if let Some(dm_lines) = dm_update {
+                                    ov.set_danmaku_lines(ModelRc::from(Rc::new(VecModel::from(
+                                        dm_lines,
+                                    ))));
+                                }
+                            }
+                        });
+                    }
+
+                    let target_interval = if has_visible_dm && !is_paused {
+                        Duration::from_micros(
+                            (1_000_000.0 / display_hz.clamp(30.0, 240.0)).round() as u64,
+                        )
+                    } else {
+                        // 无滚动弹幕或暂停时降频至 20Hz，既保证悬停热区灵敏响应，又彻底消除高刷空转
+                        Duration::from_millis(50)
+                    };
                     let elapsed = tick_start.elapsed();
                     if target_interval > elapsed {
                         std::thread::sleep(target_interval - elapsed);
