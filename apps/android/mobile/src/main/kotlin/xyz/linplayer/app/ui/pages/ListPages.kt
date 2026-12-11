@@ -8,12 +8,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -36,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
@@ -110,36 +116,64 @@ fun FavoritesPage(nav: NavController) {
     }
     LaunchedEffect(Unit) { app.invalidate.collect { if (it == "library" || it == "all") reload++ } }
 
-    LpScaffold("收藏", scrolled = rememberScrolled(grid), actions = {
-        // 数据源的收藏单独一页(D326):它们不在 Emby 服务器上,排序档位也对不上
-        // 「观看历史」和「全部收藏」是一对(SPEC 8.7 D326)
-        xyz.linplayer.app.ui.components.LpIconButton(LpIcons.rewind, "观看历史") { nav.navigate(Route.History) }
-        xyz.linplayer.app.ui.components.LpIconButton(LpIcons.plugin, "数据源收藏") { nav.navigate(Route.SourceFavorites) }
-    }) { pad ->
-        BlockBox(block, { reload++ }, skeleton = { GridSkel(pad) }) { items ->
-            if (items.isEmpty()) EmptyState(
-                "还没有收藏任何内容",
-                "在任意封面上长按 → 收藏,或者在详情页点右上角那颗心。收藏会跟着服务器走。",
-                LpIcons.heart,
-            ) else LazyVerticalGrid(
-                GridCells.Adaptive(112.dp), Modifier.fillMaxSize(), grid,
-                contentPadding = PaddingValues(Sp.x16, Sp.x8, Sp.x16, pad.calculateBottomPadding()),
-                horizontalArrangement = Arrangement.spacedBy(Sp.x10),
-                verticalArrangement = Arrangement.spacedBy(Sp.x16),
-            ) {
-                item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                            .padding(bottom = Sp.x8),
-                        horizontalArrangement = Arrangement.spacedBy(Sp.x6),
-                    ) {
-                        FAV_SORTS.forEach { s -> ToneChip(s, on = s == sort) { sort = s } }
+    val c = Lp.colors
+    val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val cols = when {
+        screenW >= 1120 -> 7
+        screenW >= 900 -> 6
+        screenW >= 700 -> 5
+        screenW >= 540 -> 4
+        else -> 3
+    }
+    val hPad = if (screenW >= 840) 24.dp else Sp.x16
+    val gapX = if (screenW >= 840) 14.dp else Sp.x10
+    val bottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
+        xyz.linplayer.app.ui.components.LocalTabClearance.current + Sp.x16
+    val pad = PaddingValues(bottom = bottomPad)
+
+    // 与「媒体库」「设置」Tab 保持统一：28sp 大标题头 + 纯色底 + 响应式海报列数
+    Column(Modifier.fillMaxSize().background(c.bg)) {
+        Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+        Row(
+            Modifier.fillMaxWidth().padding(start = hPad, end = Sp.x8, top = Sp.x12, bottom = Sp.x8),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "收藏",
+                color = c.fg,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+            xyz.linplayer.app.ui.components.LpIconButton(LpIcons.rewind, "观看历史") { nav.navigate(Route.History) }
+            xyz.linplayer.app.ui.components.LpIconButton(LpIcons.plugin, "数据源收藏") { nav.navigate(Route.SourceFavorites) }
+        }
+        Box(Modifier.weight(1f)) {
+            BlockBox(block, { reload++ }, skeleton = { GridSkel(pad) }) { items ->
+                if (items.isEmpty()) EmptyState(
+                    "还没有收藏任何内容",
+                    "在任意封面上长按 → 收藏，或者在详情页点右上角那颗心。收藏会跟着服务器走。",
+                    LpIcons.heart,
+                ) else LazyVerticalGrid(
+                    GridCells.Fixed(cols), Modifier.fillMaxSize(), grid,
+                    contentPadding = PaddingValues(hPad, Sp.x6, hPad, bottomPad),
+                    horizontalArrangement = Arrangement.spacedBy(gapX),
+                    verticalArrangement = Arrangement.spacedBy(Sp.x16),
+                ) {
+                    item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                .padding(bottom = Sp.x6),
+                            horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                        ) {
+                            FAV_SORTS.forEach { s -> ToneChip(s, on = s == sort) { sort = s } }
+                        }
                     }
-                }
-                items(items, key = { it.id }) {
-                    MediaCard(it, app.imageUrl(it.id, "Primary", 330),
-                        { nav.navigate(Route.Detail(it.id, it.type)) },
-                        Modifier.fillMaxWidth(), menu = cardActions(app, scope, it))
+                    items(items, key = { it.id }) {
+                        MediaCard(it, app.imageUrl(it.id, "Primary", 480),
+                            { nav.navigate(Route.Detail(it.id, it.type)) },
+                            Modifier.fillMaxWidth(), menu = cardActions(app, scope, it))
+                    }
                 }
             }
         }

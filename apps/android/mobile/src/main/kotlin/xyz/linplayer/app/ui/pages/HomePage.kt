@@ -2,6 +2,7 @@ package xyz.linplayer.app.ui.pages
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -84,6 +85,7 @@ import xyz.linplayer.app.ui.components.NetImage
 import xyz.linplayer.app.ui.components.SectionTitle
 import xyz.linplayer.app.ui.components.Skeleton
 import xyz.linplayer.app.ui.components.pressable
+import xyz.linplayer.app.ui.theme.Dim
 import xyz.linplayer.app.ui.theme.heroHeight
 import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
@@ -310,26 +312,29 @@ fun HomePage(nav: NavController) {
 private fun ServerChip(account: Account?, onClick: () -> Unit) {
     val c = Lp.colors
     val icon = account?.id?.let { rememberServerIcon(it) }
+    val shape = RoundedCornerShape(R.pill)
     Row(
-        Modifier.height(44.dp).clip(RoundedCornerShape(R.pill))
-            .background(Color.Black.copy(alpha = .34f))
+        Modifier.height(38.dp)
+            .clip(shape)
+            .background(Color.Black.copy(alpha = .28f))
+            .border(Dim.hairline, Color.White.copy(alpha = .22f), shape)
             .pressable(onClick)
-            .padding(start = 6.dp, end = Sp.x12),
+            .padding(start = 8.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
             if (icon != null) androidx.compose.foundation.Image(
                 icon, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
-            ) else Icon(LpIcons.server, null, Modifier.size(21.dp), tint = c.acc)
+            ) else Icon(LpIcons.server, null, Modifier.size(17.dp), tint = Color.White)
         }
-        Spacer(Modifier.width(Sp.x8))
+        Spacer(Modifier.width(7.dp))
         Text(
             account?.name ?: "服务器", Modifier.weight(1f, fill = false),
-            color = Color.White, fontSize = 14.sp,
+            color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Medium,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
-        Icon(LpIcons.chevD, null, Modifier.padding(start = Sp.x4).size(15.dp),
-            tint = Color.White.copy(alpha = .75f))
+        Icon(LpIcons.chevD, null, Modifier.padding(start = Sp.x4).size(14.dp),
+            tint = Color.White.copy(alpha = .82f))
     }
 }
 
@@ -641,6 +646,7 @@ private fun PluginHomeSection(sec: JsonObject, nav: NavController) {
 private fun ViewsRow(views: List<View>, nav: NavController) {
     val c = Lp.colors
     val app = LocalApp.current
+    val shape = RoundedCornerShape(14.dp)
     Column(Modifier.fillMaxWidth()) {
         SectionTitle("媒体库")
         LazyRow(
@@ -649,24 +655,39 @@ private fun ViewsRow(views: List<View>, nav: NavController) {
             horizontalArrangement = Arrangement.spacedBy(Sp.x10),
         ) {
             items(views, key = { it.id }) { v ->
-                Column(
-                    Modifier.width(158.dp).pressable({ nav.navigate(Route.Library(v.id, v.name)) }),
+                // 与媒体库总览页 MediaViewCard 保持统一：16:10 满幅封面 + 底部柔暗渐变 + 白色库名
+                Box(
+                    Modifier.width(164.dp).height(102.dp)
+                        .clip(shape)
+                        .background(c.s1)
+                        .border(Dim.hairline, c.line, shape)
+                        .pressable({ nav.navigate(Route.Library(v.id, v.name)) }),
                 ) {
+                    Icon(
+                        iconFor(v.collectionType), null,
+                        Modifier.align(Alignment.Center).size(26.dp), tint = c.fg3,
+                    )
+                    NetImage(
+                        app.viewImageUrl(v, 480), v.name,
+                        Modifier.fillMaxSize(), 14.dp, ContentScale.Crop,
+                    )
                     Box(
-                        Modifier.fillMaxWidth().height(90.dp)
-                            .clip(RoundedCornerShape(R.md)).background(c.s1),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        // 垫一层图标:图没到 / 这个库压根没封面时,看到的是它而不是一块空
-                        Icon(iconFor(v.collectionType), null, Modifier.size(26.dp), tint = c.fg3)
-                        NetImage(
-                            app.imageUrl(v.id, "Primary", 480), v.name,
-                            Modifier.fillMaxSize(), R.md, ContentScale.Fit,
+                        Modifier.fillMaxSize().background(
+                            Brush.verticalGradient(
+                                0.35f to Color.Transparent,
+                                1f to Color.Black.copy(alpha = 0.78f),
+                            )
                         )
-                    }
-                    Spacer(Modifier.height(Sp.x6))
-                    Text(v.name, color = c.fg, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                    )
+                    Text(
+                        v.name,
+                        Modifier.align(Alignment.BottomStart).padding(horizontal = 10.dp, vertical = 8.dp),
+                        color = Color.White,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

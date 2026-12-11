@@ -1,41 +1,49 @@
 package xyz.linplayer.app.ui.pages
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavBackStackEntry
@@ -56,13 +64,16 @@ import xyz.linplayer.app.ui.Route
 import xyz.linplayer.app.ui.components.Dim3
 import xyz.linplayer.app.ui.components.EmptyState
 import xyz.linplayer.app.ui.components.ErrorState
-import xyz.linplayer.app.ui.components.H2
-import xyz.linplayer.app.ui.components.LpField
-import xyz.linplayer.app.ui.components.LpScaffold
-import xyz.linplayer.app.ui.components.MediaCard
+import xyz.linplayer.app.ui.components.Hairline
+import xyz.linplayer.app.ui.components.LocalTabClearance
+import xyz.linplayer.app.ui.components.LpIconButton
 import xyz.linplayer.app.ui.components.LpRow
+import xyz.linplayer.app.ui.components.MediaCard
+import xyz.linplayer.app.ui.components.Panel
 import xyz.linplayer.app.ui.components.Skeleton
+import xyz.linplayer.app.ui.components.ToneChip
 import xyz.linplayer.app.ui.components.pressable
+import xyz.linplayer.app.ui.theme.Dim
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpR as R
@@ -142,100 +153,160 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
         aggBusy = false
     }
 
-    LpScaffold(onBack = { nav.popBackStack() }, scrolled = true, title = " ") { pad ->
-        Column(Modifier.fillMaxSize().imePadding()) {
-            LpField(q, { q = it }, if (route.viewId != null) "在这个库里搜" else "搜片名、剧名或演员",
-                Modifier.padding(horizontal = Sp.x16).focusRequester(focus))
+    val c = Lp.colors
+    val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val hPad = if (screenW >= 840) 24.dp else Sp.x16
+    val pad = PaddingValues(
+        bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
+            LocalTabClearance.current + Sp.x16,
+    )
 
-            Row(Modifier.padding(horizontal = Sp.x16, vertical = Sp.x8),
-                horizontalArrangement = Arrangement.spacedBy(Sp.x8)) {
-                Toggle("包括集", includeEpisodes) { includeEpisodes = it }
-                // 库内搜索与聚合互斥:有搜索范围时这个开关**整个不出现**
-                if (route.viewId == null && !onSource) Toggle("聚合(含数据源)", aggregate) { aggregate = it }
-                if (aggregate && route.viewId == null) xyz.linplayer.app.ui.components.LpButton("搜索", { if (q.isNotBlank()) aggRun++ })
-            }
-
-            /* 插件的搜索快捷动作(D242)。摆在搜索框下面、结果上面 —— 结果列表本身不动。
-               一条都没有时整行不画,不在搜索框下面留一条空白。 */
-            val actions = xyz.linplayer.app.ui.plugin.rememberSearchActions(q)
-            if (actions.isNotEmpty()) Row(
-                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Sp.x16, vertical = Sp.x2),
-                horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+    Column(Modifier.fillMaxSize().background(c.bg).imePadding()) {
+        Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+        // 与媒体库页同款的 VidHub 一体化圆角搜索顶栏
+        Row(
+            Modifier.fillMaxWidth().padding(start = Sp.x4, end = hPad, top = Sp.x8, bottom = Sp.x6),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LpIconButton(LpIcons.back, "返回", onClick = { nav.popBackStack() })
+            Row(
+                Modifier.weight(1f)
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.s1)
+                    .border(Dim.hairline, c.line, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                actions.forEach { a ->
-                    xyz.linplayer.app.ui.components.LpButton(a.str("title") ?: "", {
-                        scope.launch { xyz.linplayer.app.ui.plugin.runSearchAction(app, a) }
-                    })
+                Icon(LpIcons.search, null, Modifier.size(18.dp), tint = c.fg3)
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (q.isEmpty()) {
+                        Text(
+                            if (route.viewId != null) "在这个库里搜…" else "搜索电影、剧集、演员…",
+                            color = c.fg3,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                        )
+                    }
+                    BasicTextField(
+                        value = q,
+                        onValueChange = { q = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = c.fg, fontSize = 14.sp),
+                        cursorBrush = SolidColor(c.acc),
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    )
+                }
+                if (q.isNotEmpty()) {
+                    Box(
+                        Modifier.size(28.dp).clip(RoundedCornerShape(R.pill)).pressable({ q = "" }),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(LpIcons.close, "清空", Modifier.size(15.dp), tint = c.fg3)
+                    }
+                }
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = hPad, vertical = Sp.x6),
+            horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ToneChip("包括分集", includeEpisodes) { includeEpisodes = !includeEpisodes }
+            // 库内搜索与聚合互斥:有搜索范围时这个开关**整个不出现**
+            if (route.viewId == null && !onSource) {
+                ToneChip("跨服聚合", aggregate) { aggregate = !aggregate }
+            }
+            if (aggregate && route.viewId == null) {
+                ToneChip("立即搜索", on = true) { if (q.isNotBlank()) aggRun++ }
+            }
+        }
+
+        /* 插件的搜索快捷动作(D242)。摆在搜索框下面、结果上面 —— 结果列表本身不动。
+           一条都没有时整行不画,不在搜索框下面留一条空白。 */
+        val actions = xyz.linplayer.app.ui.plugin.rememberSearchActions(q)
+        if (actions.isNotEmpty()) Row(
+            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = hPad, vertical = Sp.x2),
+            horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+        ) {
+            actions.forEach { a ->
+                ToneChip(a.str("title") ?: "", on = false) {
+                    scope.launch { xyz.linplayer.app.ui.plugin.runSearchAction(app, a) }
+                }
+            }
+        }
+
+        val r = result
+        when {
+            aggregate && route.viewId == null -> LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
+                if (aggRun == 0) item("hint") {
+                    EmptyState("在所有来源里搜", "输好关键词点「立即搜索」：每个来源各占一行，谁先回来谁先显示。", LpIcons.search)
+                }
+                items(aggRows.size) { i ->
+                    val g = aggRows[i]
+                    val name = g.str("server_name") ?: g.str("server_id") ?: ""
+                    val sid = g.str("server_id") ?: ""
+                    when {
+                        g.str("error") != null -> Dim3("$name 没搜成:${g.str("error")}", Modifier.padding(hPad), maxLines = 2)
+                        g.str("kind") == "plugin" -> Column(Modifier.padding(vertical = Sp.x8)) {
+                            xyz.linplayer.app.ui.components.SectionTitle("$name · ${g["items"].arr().size} 条")
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = hPad), horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                                g["items"].arr().mapNotNull { it.obj() }.forEach { it ->
+                                    SourceCard(it, { nav.navigate(Route.SourceDetail(it.str("source") ?: sid, it.str("id") ?: "")) }, Modifier.width(108.dp))
+                                }
+                            }
+                        }
+                        // 跨服结果**不给长按菜单**:收藏 / 标已看是对当前活跃服务器写的
+                        else -> LpRow(name, Item.list(g["emby_items"]), { app.imageUrl(it.id, "Primary", 480) },
+                            { nav.navigate(Route.Detail(it.id, it.type)) }, menu = null)
+                    }
+                }
+                if (aggBusy) item("busy") { Dim3("还有来源在搜…", Modifier.padding(hPad)) }
+                else if (aggRun > 0 && aggRows.isEmpty()) item("none") { EmptyState("「${q.trim()}」没搜到东西", "只包括打开了「允许聚合」的来源。") }
+            }
+
+            r == null -> if (history.isEmpty()) EmptyState(
+                "搜索电影、剧集或演员", "默认搜索当前服务器；开启「跨服聚合」可一次搜全部来源。",
+                LpIcons.search,
+            ) else HistoryList(history, hPad, onClear = { history = emptyList() }) { q = it }
+
+            r is Block.Loading -> Column(Modifier.padding(hPad)) {
+                repeat(3) {
+                    Skeleton(Modifier.fillMaxWidth().height(72.dp))
+                    Spacer(Modifier.height(Sp.x10))
                 }
             }
 
-            val r = result
-            when {
-                aggregate && route.viewId == null -> LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
-                    if (aggRun == 0) item("hint") {
-                        EmptyState("在所有来源里搜", "输好关键词点「搜索」:每个来源各占一行,谁先回来谁先显示。", LpIcons.search)
-                    }
-                    items(aggRows.size) { i ->
-                        val g = aggRows[i]
-                        val name = g.str("server_name") ?: g.str("server_id") ?: ""
-                        val sid = g.str("server_id") ?: ""
-                        when {
-                            g.str("error") != null -> Dim3("$name 没搜成:${g.str("error")}", Modifier.padding(Sp.x16), maxLines = 2)
-                            g.str("kind") == "plugin" -> Column(Modifier.padding(vertical = Sp.x8)) {
-                                xyz.linplayer.app.ui.components.H2("$name · ${g["items"].arr().size} 条", Modifier.padding(horizontal = Sp.x16))
-                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(Sp.x16), horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
-                                    g["items"].arr().mapNotNull { it.obj() }.forEach { it ->
-                                        SourceCard(it, { nav.navigate(Route.SourceDetail(it.str("source") ?: sid, it.str("id") ?: "")) }, Modifier.width(108.dp))
-                                    }
-                                }
+            r is Block.Fail -> ErrorState(r.message)
+
+            else -> {
+                val items = (r as Block.Ok).value
+                if (items.isEmpty()) EmptyState(
+                    "「${q.trim()}」没搜到东西",
+                    "检查一下有没有打错字，或者换个关键词 —— 有些片源用的是英文原名。",
+                ) else {
+                    // 分集**单独一栏横版**;剧和影走网格
+                    val eps = items.filter { it.isEpisode }
+                    val rest = items.filterNot { it.isEpisode }
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
+                        if (rest.isNotEmpty()) item("grid") {
+                            Spacer(Modifier.height(Sp.x6))
+                            LazyVerticalGridInline(rest) { picked ->
+                                // 历史只在**用户真的点开了某个结果**时才记 ——
+                                // 跟着防抖记会把「阿」「阿凡」「阿凡达」全记进去
+                                val t = q.trim()
+                                if (t.isNotEmpty()) history = (listOf(t) + history).distinct().take(8)
+                                nav.navigate(Route.Detail(picked.id, picked.type))
                             }
-                            // 跨服结果**不给长按菜单**:收藏 / 标已看是对当前活跃服务器写的
-                            else -> LpRow(name, Item.list(g["emby_items"]), { app.imageUrl(it.id, "Primary", 330) },
-                                { nav.navigate(Route.Detail(it.id, it.type)) }, menu = null)
                         }
-                    }
-                    if (aggBusy) item("busy") { Dim3("还有来源在搜…", Modifier.padding(Sp.x16)) }
-                    else if (aggRun > 0 && aggRows.isEmpty()) item("none") { EmptyState("「${q.trim()}」没搜到东西", "只包括打开了「允许聚合」的来源。") }
-                }
-
-                r == null -> if (history.isEmpty()) EmptyState(
-                    "搜片名、剧名或演员", "会搜当前服务器;打开「聚合跨服」可以一次搜所有已登录的服务器。",
-                    LpIcons.search,
-                ) else HistoryList(history) { q = it }
-
-                r is Block.Loading -> Column(Modifier.padding(Sp.x16)) {
-                    repeat(3) {
-                        Skeleton(Modifier.fillMaxWidth().height(72.dp))
-                        Spacer(Modifier.height(Sp.x10))
-                    }
-                }
-
-                r is Block.Fail -> ErrorState(r.message)
-
-                else -> {
-                    val items = (r as Block.Ok).value
-                    if (items.isEmpty()) EmptyState(
-                        "「${q.trim()}」没搜到东西",
-                        "检查一下有没有打错字,或者换个关键词 —— 有些片源用的是英文原名。",
-                    ) else {
-                        // 分集**单独一栏横版**;剧和影走网格
-                        val eps = items.filter { it.isEpisode }
-                        val rest = items.filterNot { it.isEpisode }
-                        LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
-                            if (rest.isNotEmpty()) item("grid") {
-                                LazyVerticalGridInline(rest) { picked ->
-                                    // 历史只在**用户真的点开了某个结果**时才记 ——
-                                    // 跟着防抖记会把「阿」「阿凡」「阿凡达」全记进去
-                                    val t = q.trim()
-                                    if (t.isNotEmpty()) history = (listOf(t) + history).distinct().take(8)
-                                    nav.navigate(Route.Detail(picked.id, picked.type))
-                                }
-                            }
-                            if (eps.isNotEmpty()) item("eps") {
-                                LpRow("分集", eps, { app.imageUrl(it.id, "Primary", 220) },
-                                    { nav.navigate(Route.Detail(it.id, "Episode")) }, thumb = true,
-                                    menu = { cardActions(app, scope, it) })
-                            }
+                        if (eps.isNotEmpty()) item("eps") {
+                            LpRow("分集", eps, { app.imageUrl(it.id, "Primary", 330) },
+                                { nav.navigate(Route.Detail(it.id, "Episode")) }, thumb = true,
+                                menu = { cardActions(app, scope, it) })
                         }
                     }
                 }
@@ -243,8 +314,6 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
         }
     }
 }
-
-private inline fun remember0(list: List<String>, set: (List<String>) -> Unit) = Unit
 
 @Composable
 private fun LazyVerticalGridInline(items: List<Item>, onOpen: (Item) -> Unit) {
@@ -278,26 +347,46 @@ private fun LazyVerticalGridInline(items: List<Item>, onOpen: (Item) -> Unit) {
 }
 
 @Composable
-private fun HistoryList(history: List<String>, onPick: (String) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(Sp.x16)) {
-        H2("最近搜过")
-        Spacer(Modifier.height(Sp.x8))
-        history.forEach {
-            Text(it, Modifier.fillMaxWidth().pressable({ onPick(it) }).padding(vertical = Sp.x12),
-                color = Lp.colors.fg2, fontSize = 14.sp)
+private fun HistoryList(
+    history: List<String>,
+    hPad: androidx.compose.ui.unit.Dp,
+    onClear: () -> Unit,
+    onPick: (String) -> Unit,
+) {
+    val c = Lp.colors
+    Column(Modifier.fillMaxWidth().padding(horizontal = hPad, vertical = Sp.x10)) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 4.dp, bottom = Sp.x8),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "最近搜过",
+                color = c.fg2,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "清空",
+                color = c.fg3,
+                fontSize = 12.5.sp,
+                modifier = Modifier.clip(RoundedCornerShape(R.sm)).pressable(onClear).padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+        Panel {
+            history.forEachIndexed { idx, word ->
+                if (idx > 0) Hairline(indent = 44.dp)
+                Row(
+                    Modifier.fillMaxWidth()
+                        .pressable({ onPick(word) })
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(LpIcons.search, null, Modifier.size(16.dp), tint = c.fg3)
+                    Spacer(Modifier.width(12.dp))
+                    Text(word, color = c.fg, fontSize = 14.sp, maxLines = 1)
+                }
+            }
         }
     }
-}
-
-@Composable
-private fun Toggle(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
-    val c = Lp.colors
-    Text(
-        label,
-        Modifier.clip(RoundedCornerShape(R.pill))
-            .background(if (on) c.accDim else c.s2)
-            .pressable({ onChange(!on) })
-            .padding(horizontal = Sp.x12, vertical = Sp.x8),
-        color = if (on) c.acc else c.fg2, fontSize = 12.sp,
-    )
 }

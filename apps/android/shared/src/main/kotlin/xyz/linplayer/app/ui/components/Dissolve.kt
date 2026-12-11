@@ -224,14 +224,16 @@ fun ToneChip(
     onClick: () -> Unit,
 ) {
     val c = Lp.colors
+    val shape = RoundedCornerShape(R.pill)
     Text(
         label,
-        m.clip(RoundedCornerShape(R.pill))
-            .background(if (on) c.acc else c.s2)
+        m.clip(shape)
+            .background(if (on) c.acc else c.s1)
+            .then(if (on) Modifier else Modifier.border(Dim.hairline, c.line, shape))
             .pressable(onClick, onLongClick)
-            .padding(horizontal = Sp.x16, vertical = Sp.x8),
+            .padding(horizontal = 14.dp, vertical = 7.dp),
         color = if (on) c.accFg else c.fg2, fontSize = 13.sp, maxLines = 1,
-        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
     )
 }
 
@@ -309,14 +311,16 @@ fun GlassIcon(
     m: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    // 上一版是一块 34% 的纯黑饼。换成和面板同一块玻璃:亮画面上不再糊成一坨,
-    // 暗画面上也还认得出是个按钮(用户 2026-09-07:「扁平化太严重」)
+    // 统一轻盈悬浮圆钮材质（与首页 ServerChip 同高同质感，去脏渐变，亮暗背景皆清透可读）
+    val shape = RoundedCornerShape(R.pill)
     Box(
-        m.size(44.dp)
-            .buttonSkin(Color.Black.copy(alpha = .30f), R.pill)
+        m.size(38.dp)
+            .clip(shape)
+            .background(Color.Black.copy(alpha = .28f))
+            .border(Dim.hairline, Color.White.copy(alpha = .22f), shape)
             .pressable(onClick),
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, desc, Modifier.size(22.dp), tint = Color.White) }
+    ) { Icon(icon, desc, Modifier.size(20.dp), tint = Color.White) }
 }
 
 /**

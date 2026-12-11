@@ -105,10 +105,18 @@ fun LpImmersive(
     val c = Lp.colors
     Box(m.fillMaxSize().background(xyz.linplayer.app.ui.plugin.pageBg(c.bg))) {
         content(contentInsets())
-        Column(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth().background(
+                Brush.verticalGradient(
+                    0f to Color.Black.copy(alpha = .26f),
+                    0.75f to Color.Black.copy(alpha = .08f),
+                    1f to Color.Transparent,
+                )
+            )
+        ) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
             Row(
-                Modifier.fillMaxWidth().height(Dim.topBar).padding(horizontal = Sp.x12),
+                Modifier.fillMaxWidth().height(Dim.topBar).padding(horizontal = Sp.x16),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Sp.x8),
             ) { bar() }
@@ -150,7 +158,7 @@ fun LpTopBar(
             }
             Column(Modifier.weight(1f)) {
                 if (title != null) Text(
-                    title, color = c.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                    title, color = c.fg, fontSize = 18.sp, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 if (subtitle != null) Text(
@@ -160,11 +168,8 @@ fun LpTopBar(
             }
             actions()
         }
-        /* ★ 实体化时**不画发丝线**,改成从底色渐隐下来一小段。
-           一条线是把页面切两半;一段渐隐是让内容化进栏里 —— 同一件事,后者没有边界。 */
         if (scrolled) Box(
-            Modifier.fillMaxWidth().height(Sp.x12)
-                .background(Brush.verticalGradient(listOf(c.bg, Color.Transparent)))
+            Modifier.fillMaxWidth().height(Dim.hairline).background(c.line)
         )
     }
 }

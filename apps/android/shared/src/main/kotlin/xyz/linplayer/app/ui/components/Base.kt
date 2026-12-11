@@ -51,6 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -228,25 +229,26 @@ fun LpButton(
     onLongClick: (() -> Unit)? = null,
 ) {
     val c = Lp.colors
+    val shape = RoundedCornerShape(12.dp)
     val bg = when (kind) {
         BtnKind.Primary -> c.acc
         BtnKind.Secondary -> c.s2
         BtnKind.Danger -> c.bad
         BtnKind.Ghost -> Color.Transparent
     }
-    // Ghost 是「看起来不像按钮」的那一档,给它上玻璃就不是 Ghost 了
-    val skin = if (kind == BtnKind.Ghost) Modifier else Modifier.buttonSkin(bg)
+    val skin = if (kind == BtnKind.Ghost) Modifier.clip(shape) else Modifier.clip(shape).background(bg)
     val fg = when (kind) {
         BtnKind.Primary, BtnKind.Danger -> c.accFg
-        else -> c.fg
+        BtnKind.Ghost -> c.acc
+        BtnKind.Secondary -> c.fg
     }
     val on = enabled && !loading
     Box(
-        m.heightIn(min = Dim.tap)
+        m.heightIn(min = 44.dp)
             .graphicsLayer { alpha = if (on) 1f else 0.45f }
             .then(skin)
             .pressable(onClick, onLongClick, on)
-            .padding(horizontal = Sp.x20, vertical = Sp.x12),
+            .padding(horizontal = Sp.x20, vertical = Sp.x10),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -255,7 +257,7 @@ fun LpButton(
         ) {
             if (icon != null) Icon(icon, null, Modifier.size(18.dp), tint = fg)
             if (text.isNotEmpty() || loading) Text(
-                if (loading) "…" else text, color = fg, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                if (loading) "…" else text, color = fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
             )
         }
     }
@@ -289,7 +291,7 @@ fun LpField(
             singleLine = lines <= 1,
             minLines = lines,
             isError = error != null,
-            shape = RoundedCornerShape(R.sm),
+            shape = RoundedCornerShape(12.dp),
             visualTransformation = if (password)
                 androidx.compose.ui.text.input.PasswordVisualTransformation() else
                 androidx.compose.ui.text.input.VisualTransformation.None,
@@ -523,15 +525,21 @@ fun OptRow(
     val c = Lp.colors
     Row(
         m.fillMaxWidth().heightIn(min = Dim.tap)
-            .clip(RoundedCornerShape(R.sm))
+            .clip(RoundedCornerShape(12.dp))
             .background(if (selected) c.accDim else Color.Transparent)
             .pressable(onClick)
             .padding(horizontal = Sp.x12, vertical = Sp.x10),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, color = if (selected) c.acc else c.fg, fontSize = 14.sp, maxLines = 2,
-                overflow = TextOverflow.Ellipsis)
+            Text(
+                label,
+                color = if (selected) c.acc else c.fg,
+                fontSize = 14.5.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             if (sub != null) Dim3(sub, Modifier.padding(top = Sp.x2))
         }
         if (badge != null) LpTag(badge)
@@ -666,6 +674,7 @@ fun dialogWidth(screenWidthDp: Int): Int =
 @Composable
 fun LpDialog(onDismiss: () -> Unit, title: String? = null, content: @Composable () -> Unit) {
     val c = Lp.colors
+    val cardShape = RoundedCornerShape(20.dp)
     BasicAlertDialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(
@@ -673,7 +682,8 @@ fun LpDialog(onDismiss: () -> Unit, title: String? = null, content: @Composable 
     ) {
         Box(
             Modifier.fillMaxSize()
-                .background(c.bg.copy(alpha = if (c.isDark) 0.82f else 0.72f))
+                // 统一使用柔和暗色压幕（深浅色都不再发白糊屏），焦点自然落在纯色卡片上
+                .background(Color.Black.copy(alpha = if (c.isDark) 0.62f else 0.42f))
                 .clickable(interactionSource = remember { MutableInteractionSource() },
                     indication = null, onClick = onDismiss)
                 .padding(Sp.x20),
@@ -685,12 +695,20 @@ fun LpDialog(onDismiss: () -> Unit, title: String? = null, content: @Composable 
                     // ★ 吞掉点击:不吞的话点面板里的空白也会走到上面那层的 onDismiss
                     .clickable(interactionSource = remember { MutableInteractionSource() },
                         indication = null, onClick = {})
-                    .glass(R.lg, solid = 1.25f)
+                    .shadow(18.dp, cardShape, ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.28f))
+                    .clip(cardShape)
+                    .background(c.s1)
+                    .border(Dim.hairline, c.line, cardShape)
                     .padding(Sp.x20),
             ) {
                 if (title != null) {
-                    H2(title)
-                    Spacer(Modifier.height(Sp.x12))
+                    Text(
+                        title,
+                        color = c.fg,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(14.dp))
                 }
                 content()
             }
@@ -731,14 +749,17 @@ fun LpMenu(
             if (alignment == Alignment.TopEnd || alignment == Alignment.BottomEnd) 1f else 0f,
             if (alignment == Alignment.BottomStart || alignment == Alignment.BottomEnd) 1f else 0f,
         )
+        val menuShape = RoundedCornerShape(14.dp)
+        val c = Lp.colors
         Column(
             Modifier
                 .graphicsLayer { scaleX = sc; scaleY = sc; alpha = op; transformOrigin = origin }
-                // 菜单收窄一档【用户 2026-09-07:「又大又丑」】—— 它是几条一两个字的动作,
-                // 撑到 184dp 宽、每行 48dp 高就成了一块盖住半张卡的板
-                .widthIn(min = 148.dp, max = 260.dp)
+                .widthIn(min = 156.dp, max = 260.dp)
                 .heightIn(max = 420.dp)
-                .glass(R.md, solid = 1.7f)
+                .shadow(12.dp, menuShape, ambientColor = Color.Black.copy(alpha = 0.22f), spotColor = Color.Black.copy(alpha = 0.24f))
+                .clip(menuShape)
+                .background(c.s1)
+                .border(Dim.hairline, c.line, menuShape)
                 .verticalScroll(androidx.compose.foundation.rememberScrollState())
                 .padding(vertical = Sp.x6),
             content = content,
