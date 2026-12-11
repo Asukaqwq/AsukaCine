@@ -233,6 +233,9 @@ impl PlayerLaunchSpec {
     }
 }
 
+static ACTIVE_PLAYER_WINDOWS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
     let cache_dir = ctx.data_dir.join("cache");
@@ -255,16 +258,35 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
             .env_remove("PYTHONPATH");
     }
     let mut child = cmd.spawn()?;
-    // 独立播放窗口退出后自动刷新首页（继续观看/最新）及当前详情页进度
+    ACTIVE_PLAYER_WINDOWS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // 打开播放界面后主窗口自动隐藏到后台（仍可通过系统托盘随时手动唤出）
+    if let Some(ui) = ctx.ui.upgrade() {
+        let _ = ui.hide();
+    } else {
+        let ui_hide = ctx.ui.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_hide.upgrade() {
+                let _ = ui.hide();
+            }
+        });
+    }
+    // 独立播放窗口退出后：自动恢复主窗口到前台，并刷新首页（继续观看/最新）及当前详情页进度
     let c = ctx.clone();
     let ui_weak = ctx.ui.clone();
     std::thread::spawn(move || {
         let _ = child.wait();
+        let remaining = ACTIVE_PLAYER_WINDOWS
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst)
+            .saturating_sub(1);
         c.invalidate_home_views_cache();
         crate::pages::home::load_force(&c);
         let c2 = c.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
+                if remaining == 0 {
+                    let _ = ui.show();
+                    win_chrome::restore_and_focus(ui.window());
+                }
                 if ui.get_current_route().as_str() == "detail" {
                     let id = ui.get_detail_item_id().to_string();
                     if !id.is_empty() {
@@ -3349,6 +3371,10 @@ impl PlayerController {
                     })
                     .collect();
                 ov.set_drawer_episodes(ModelRc::from(Rc::new(VecModel::from(rows))));
+                ov.set_drawer_current_ep_index(cur_idx as i32);
+                if ov.get_drawer_tab().as_str() == "episodes" {
+                    ov.invoke_scroll_to_current_episode();
+                }
             }
         });
         let ov_w = self.overlay.clone();
@@ -3416,6 +3442,11 @@ impl PlayerController {
         let ov_weak = self.overlay.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ov) = ov_weak.upgrade() {
+                let part_cur = dtos
+                    .iter()
+                    .position(|d| d.5)
+                    .map(|i| i as i32)
+                    .unwrap_or(-1);
                 let rows: Vec<EpisodeItemData> = dtos
                     .into_iter()
                     .map(|(id, idx_label, name, dur, played, current)| EpisodeItemData {
@@ -3432,6 +3463,10 @@ impl PlayerController {
                     })
                     .collect();
                 ov.set_drawer_episodes(ModelRc::from(Rc::new(VecModel::from(rows))));
+                ov.set_drawer_current_ep_index(part_cur);
+                if ov.get_drawer_tab().as_str() == "episodes" {
+                    ov.invoke_scroll_to_current_episode();
+                }
             }
         });
         let ov_w = self.overlay.clone();
