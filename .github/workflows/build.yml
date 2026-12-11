@@ -1,0 +1,242 @@
+# 构建 · Go 核心层 + Rust/Slint Windows 原生外壳（当前仅构建 Win 端）
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'core/**'
+      - 'apps/windows-slint/**'
+      - 'bindings/**'
+      - 'scripts/**'
+      - 'third_party/**'
+      - '.github/workflows/build.yml'
+  pull_request:
+    paths:
+      - 'core/**'
+      - 'apps/windows-slint/**'
+      - 'bindings/**'
+      - 'scripts/**'
+      - 'third_party/**'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号(留空则取 Cargo.toml 版本 + -build<run_number>)'
+        required: false
+        type: string
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    name: Determine version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # 校验 workflow 的 shell 语法、编译期凭据闸门与上下文闸门。
+      - name: Check workflow shell syntax & gates
+        run: bash scripts/check-workflows.sh
+
+      # 主版本取自 apps/windows-slint/Cargo.toml；加 -build<run_number> 确保每次预发布递增。
+      - id: v
+        run: |
+          V="${{ inputs.version }}"
+          if [ -z "$V" ]; then
+            BASE=$(sed -n 's/^version = "\([^"]*\)"/\1/p' apps/windows-slint/Cargo.toml | head -n 1)
+            BASE="${BASE:-2.0.0}"
+            V="$BASE-build${{ github.run_number }}"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "version = $V"
+
+  build-windows:
+    name: Build Windows (Rust + Slint)
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # 项目级工具链(Go + zig)及 Go 模块/编译缓存。
+      - name: Cache Go/zig toolchain
+        uses: actions/cache@v4
+        with:
+          path: .toolchain
+          key: toolchain-${{ runner.os }}-${{ hashFiles('scripts/fetch-toolchain.sh', 'core/go.sum') }}
+          restore-keys: |
+            toolchain-${{ runner.os }}-${{ hashFiles('scripts/fetch-toolchain.sh') }}
+            toolchain-${{ runner.os }}-
+
+      # Gradle 缓存，避免每次 Bindings gate 重复下载 Gradle 8.14 与 Kotlin 依赖。
+      - name: Cache Gradle (Bindings gate)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('bindings/kotlin/**') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Fetch toolchain (Go + zig)
+        shell: bash
+        run: bash scripts/fetch-toolchain.sh
+
+      # Rust 工具链 + Cargo 增量编译缓存（大幅缩短 Slint 与依赖重编耗时）。
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            apps/windows-slint -> target
+            bindings/rust -> target
+
+      # 门禁依赖：check-core.sh 需要 .NET（C# FFI 契约）与 pnpm/node（SDK 与 UI 产物一致性）。
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # 完整版 libmpv（含完整 ffmpeg 与 PGS/SUP 图形字幕解码器），不入库，CI 现拉并校验大小。
+      - name: Fetch full libmpv (shinchiro mpv-dev)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $rel = gh api repos/shinchiro/mpv-winbuild-cmake/releases/latest | ConvertFrom-Json
+          $asset = $rel.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-.*\.7z$' } | Select-Object -First 1
+          if (-not $asset) { throw "shinchiro 最新 release 里没有 mpv-dev-x86_64 资产" }
+          Write-Host "source: $($asset.name)"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile mpv-dev.7z
+          7z x mpv-dev.7z -ompv-dev | Out-Null
+          $dll = Get-ChildItem mpv-dev -Recurse -Filter libmpv-2.dll | Select-Object -First 1
+          if (-not $dll) { throw "压缩包里没有 libmpv-2.dll" }
+          Copy-Item $dll.FullName third_party/libmpv/libmpv-2.dll -Force
+          $size = (Get-Item third_party/libmpv/libmpv-2.dll).Length
+          Write-Host "libmpv-2.dll size: $size"
+          if ($size -lt 60MB) { throw "libmpv-2.dll 只有 $size 字节,不是完整版" }
+
+      - name: Core gate (go vet / test / FFI 契约 / 差分对账)
+        shell: bash
+        run: bash scripts/check-core.sh
+
+      - name: Bindings gate (COMMANDS.md ↔ Go ↔ C# ↔ Kotlin ↔ Rust)
+        shell: bash
+        env:
+          # 关闭 Gradle 常驻进程，防止 Post Cache Gradle 打包缓存时文件被锁报错。
+          GRADLE_OPTS: -Dorg.gradle.daemon=false
+        run: bash scripts/check-bindings.sh
+
+      # 使用 --release 与下方 pack-win-slint.sh 复用同一套 target/release 依赖编译产物，
+      # 避免 Slint 等 300+ crate 在 debug 和 release 下重复编译两遍（冷构建立省 ~5 分钟）。
+      - name: Windows-Slint unit tests (release profile)
+        shell: bash
+        run: cd apps/windows-slint && cargo test --release
+
+      # 编译期凭据全表见 docs/go-migration/BUILD-SECRETS.md；由 scripts/check-workflows.sh 守门。
+      - name: Pack Windows native portable (Rust + Slint)
+        shell: bash
+        env:
+          LP_VERSION: ${{ needs.version.outputs.version }}
+          DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
+          DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
+          LP_SYNC_PROXY_BASE: ${{ secrets.LP_SYNC_PROXY_BASE }}
+          LP_SYNC_PROXY_KEY: ${{ secrets.LP_SYNC_PROXY_KEY }}
+          LP_ICON_LIBRARY_SOURCES: ${{ secrets.LP_ICON_LIBRARY_SOURCES }}
+          LP_CF_TEST_URL: ${{ secrets.LP_CF_TEST_URL }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          LP_BANGUMI_REDIRECT_URI: ${{ secrets.LP_BANGUMI_REDIRECT_URI }}
+          LP_AFDIAN_SPONSOR_URL: ${{ secrets.LP_AFDIAN_SPONSOR_URL }}
+          LP_PLUGIN_MARKET_URL: ${{ secrets.LP_PLUGIN_MARKET_URL }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+        run: bash scripts/pack-win-slint.sh "$GITHUB_WORKSPACE/release"
+
+      - name: Verify package contents
+        shell: bash
+        run: |
+          STAGE="$GITHUB_WORKSPACE/release/LinPlayer"
+          for f in LinPlayer.exe lpcore.dll libmpv-2.dll; do
+            if [ ! -f "$STAGE/$f" ]; then
+              echo "发行包里缺 $f"
+              ls -la "$STAGE" | head -30
+              exit 1
+            fi
+          done
+          ZIP="$GITHUB_WORKSPACE/release/LinPlayer-Windows-Native-v${{ needs.version.outputs.version }}.zip"
+          if [ ! -f "$ZIP" ]; then
+            echo "缺少压缩包: $ZIP"
+            ls -la "$GITHUB_WORKSPACE/release"
+            exit 1
+          fi
+          echo "关键产物齐全:"
+          ls -lh "$STAGE"/LinPlayer.exe "$STAGE"/lpcore.dll "$STAGE"/libmpv-2.dll "$ZIP"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LinPlayer-win-x64
+          path: release/*.zip
+          if-no-files-found: error
+
+  create-prerelease:
+    name: Create Pre-release
+    needs: [version, build-windows]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build pre-release notes from commits
+        run: bash scripts/release-notes.sh "/tmp/notes.md"
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: ./artifacts
+          merge-multiple: true
+
+      - name: List release artifacts
+        run: ls -lah ./artifacts/
+
+      - name: Generate SHA256 checksums
+        run: |
+          cd ./artifacts
+          shopt -s nullglob
+          FILES=(./*.zip ./*.apk)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "没有任何可发布的安装包"
+            exit 1
+          fi
+          sha256sum "${FILES[@]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create Pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.version.outputs.version }}-pre
+          name: v${{ needs.version.outputs.version }} (Pre-release)
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          files: ./artifacts/*
+          body_path: /tmp/notes.md

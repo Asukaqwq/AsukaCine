@@ -1,0 +1,1408 @@
+package xyz.linplayer.app.ui.pages
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImagePainter
+import coil3.compose.rememberAsyncImagePainter
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavController
+import androidx.navigation.toRoute
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import xyz.linplayer.app.data.Block
+import xyz.linplayer.app.data.Item
+import xyz.linplayer.app.data.LocalApp
+import xyz.linplayer.app.data.arr
+import xyz.linplayer.app.data.block
+import xyz.linplayer.app.data.bool
+import xyz.linplayer.app.data.dbl
+import xyz.linplayer.app.data.long
+import xyz.linplayer.app.data.namedList
+import xyz.linplayer.app.data.obj
+import xyz.linplayer.app.data.str
+import xyz.linplayer.app.data.strList
+import xyz.linplayer.app.ui.Route
+import xyz.linplayer.app.ui.components.LongShotTarget
+import xyz.linplayer.app.ui.components.DataStrip
+import xyz.linplayer.app.ui.components.Dim3
+import xyz.linplayer.app.ui.components.GlassIcon
+import xyz.linplayer.app.ui.components.IconAction
+import xyz.linplayer.app.ui.components.Kicker
+import xyz.linplayer.app.ui.components.Layer
+import xyz.linplayer.app.ui.components.LpButton
+import xyz.linplayer.app.ui.components.LpDialog
+import xyz.linplayer.app.ui.components.LpImmersive
+import xyz.linplayer.app.ui.components.LpRow
+import xyz.linplayer.app.ui.components.NetImage
+import xyz.linplayer.app.ui.components.OptRow
+import xyz.linplayer.app.ui.components.PrimaryAction
+import xyz.linplayer.app.ui.components.SectionTitle
+import xyz.linplayer.app.ui.components.ToneChip
+import xyz.linplayer.app.ui.plugin.Anchored
+import xyz.linplayer.app.ui.plugin.LocalAnchors
+import xyz.linplayer.app.ui.plugin.PluginAnchors
+import xyz.linplayer.app.ui.plugin.detailProps
+import xyz.linplayer.app.ui.plugin.rememberAnchorScope
+import xyz.linplayer.app.ui.components.dissolve
+import xyz.linplayer.app.ui.components.pressable
+import xyz.linplayer.app.ui.components.toneScene
+import xyz.linplayer.app.ui.theme.Dim
+import xyz.linplayer.app.ui.theme.LpEasing
+import xyz.linplayer.app.ui.theme.LpIcons
+import xyz.linplayer.app.ui.theme.Lp
+import xyz.linplayer.app.ui.theme.LpR as R
+import xyz.linplayer.app.ui.theme.Sp
+import xyz.linplayer.app.ui.theme.T
+import xyz.linplayer.app.ui.theme.lpTween
+import xyz.linplayer.app.ui.theme.rememberTone
+
+/* ───────────────────────────── 数据 ───────────────────────────── */
+
+/** 一条流。字段名照 `core/emby/mediainfo.go` 的 `StreamInfo`。 */
+
+
+/** 一位演职人员。 */
+internal data class Person(val id: String, val name: String)
+
+/**
+ * 唯一的「会播哪个版本」算法。
+ * ☠ **不许自己回落 `versions[0]`** —— 核心层没标 preferred 就是「让核心层自己决定」,
+ * UI 传 null 而不是替它选一个。这条有真实故障:正则真选对了版本,
+ * 但详情页写死回落,用户看到的是「功能没生效」。
+ */
+
+
+/**
+ * 这一版画面的宽高比。拿不到就 0。
+ *
+ * 用处是**在进播放页之前**就把横竖屏定下来(见 `Route.Player.ar`)。
+ * 0 不是「方形」,是「不知道」—— strm / 网盘源常常没有这份数据,那时不许瞎猜一个方向,
+ * 交给播放页自己去问。
+ */
+internal fun arOf(v: Version?): Float {
+    val s = v?.of("Video")?.firstOrNull() ?: return 0f
+    val w = s.width ?: return 0f
+    val h = s.height ?: return 0f
+    return if (w > 0 && h > 0) w.toFloat() / h else 0f
+}
+
+/* ───────────────────────────── 页面 ───────────────────────────── */
+
+/**
+ * 详情页族(U1.5)。版式照草稿 03(剧 / 影)与 04(集)。
+ *
+ * ☠ **封面不许有边界**【用户定 2026-09-06】:背景图下沿用 [dissolve] 把自己的 alpha 推到 0,
+ *   露出来的是**从这张封面取的色**([rememberTone] + [toneScene])。
+ *   盖一层「透明→背景色」的渐变是错的 —— 那会留下一块比周围略深的矩形。
+ * ☠ **没有分享按钮**【用户定】—— 我们本来就分享不了。
+ */
+@Composable
+fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
+    var switching by remember { mutableStateOf(false) }
+    val route = entry.toRoute<Route.Detail>()
+    val app = LocalApp.current
+    val c = Lp.colors
+    val scope = rememberCoroutineScope()
+    val list = rememberLazyListState()
+    if (switching) EmbySwitchSource(nav, route.itemId) { switching = false }
+    // 截长屏认的就是这个滚动容器(设置里开了才画按钮,见 LongShot)
+    LongShotTarget(list)
+
+
+    var detail by remember { mutableStateOf<Block<JsonObject>>(Block.Loading) }
+    var versions by remember { mutableStateOf<List<Version>>(emptyList()) }
+    /** ☠ 「未选」是 `null` 不是 `0` —— 传了 id 核心层就走「手动指定」分支,版本正则整个被跳过。 */
+    var pickedVersion by remember { mutableStateOf<String?>(null) }
+    var seasons by remember { mutableStateOf<List<Item>>(emptyList()) }
+    var curSeason by remember { mutableStateOf<Item?>(null) }
+    var episodes by remember { mutableStateOf<List<Item>>(emptyList()) }
+    var similar by remember { mutableStateOf<List<Item>>(emptyList()) }
+    var people by remember { mutableStateOf<List<Person>>(emptyList()) }
+    var favorite by remember { mutableStateOf(false) }
+    var played by remember { mutableStateOf(false) }
+    var audioLang by remember { mutableStateOf<String?>(null) }
+    var subLang by remember { mutableStateOf<String?>(null) }
+    var sheet by remember { mutableStateOf<String?>(null) }
+    var serverId by remember { mutableStateOf<String?>(null) }
+    /** 「哪台服务器的哪条线路」。取不到线路表时只有服务器名 —— 也比「服务器线路」四个字强。 */
+    var lineLabel by remember { mutableStateOf<String?>(null) }
+    var reloadTick by remember(route.itemId) { mutableStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        app.invalidate.collect { if (it == "library" || it == "all") reloadTick++ }
+    }
+
+    // 详情与 itemMedia **并行**;相似推荐也并发;分集要等详情回来(series_id 只有详情才给)
+    LaunchedEffect(route.itemId, reloadTick) {
+        launch {
+            val d = app.block("emby.itemDetail", args("item_id" to route.itemId))
+            detail = when (d) {
+                is Block.Ok -> Block.Ok(d.value.obj() ?: JsonObject(emptyMap()))
+                is Block.Fail -> d
+                else -> Block.Loading
+            }
+            val o = d.valueOrNull.obj()
+            favorite = o.bool("is_favorite")
+            played = o.bool("played")
+            people = o?.get("people").arr().mapNotNull {
+                val p = it.obj() ?: return@mapNotNull null
+                Person(p.str("id") ?: return@mapNotNull null, p.str("name") ?: "")
+            }
+
+            val seriesId = o.str("series_id") ?: route.itemId.takeIf { route.type == "Series" }
+            // ★ 这两个值都从**详情**里取,在发下一条命令之前就读完 ——
+            //   夹在 seriesSeasons 调用后面的话,`check-android-fields.py` 的窗口
+            //   会把它算成 SeasonInfo 的字段,报一条查不出所以然的假红
+            val wantSeason = o.str("season_id") ?: route.itemId
+            if (seriesId != null &&
+                (route.type == "Series" || route.type == "Season" || route.type == "Episode")) {
+                launch {
+                    seasons = Item.list(app.block("emby.seriesSeasons",
+                        args("series_id" to seriesId)).valueOrNull)
+                    // 集详情页要定位到**这一集所属的季**,不是第一季；分页拉满整季分集以便支持 1-25 / 26-50 分段跳转
+                    val s = seasons.firstOrNull { it.id == wantSeason } ?: seasons.firstOrNull()
+                    curSeason = s
+                    if (s != null) episodes = fetchAllSeasonEpisodes(app, s.id)
+                }
+            }
+        }
+        launch { versions = Version.list(app.block("emby.itemMedia", args("item_id" to route.itemId)).valueOrNull) }
+        launch { similar = Item.list(app.block("emby.similarItems", args("item_id" to route.itemId)).valueOrNull) }
+        launch {
+            val p = runCatching { app.call("prefs.getPrefs") }.getOrNull().obj()
+            audioLang = p.str("audio_lang"); subLang = p.str("sub_lang")
+        }
+        /* 线路那一行要跳线路页,而线路页认的是**账号 id**,不是当前生效的线路地址。
+           拿 session.server 去传是错的 —— 换过线路之后那个值已经是中转地址了。 */
+        launch {
+            val raw = app.block("account.listAccounts").valueOrNull
+            val active = xyz.linplayer.app.data.Account.list(raw).firstOrNull { it.isActive }
+            serverId = active?.id
+            /* ★★ 线路那一行要写**具体是哪台的哪条**【用户定 2026-09-06】。
+               原来恒写死「服务器线路」—— 那句话对多线路用户等于没说:
+               他想知道的正是「我现在连的是哪一条」。
+               线路名和当前线路都只在**账号表**里(`lines[] / active_line`);
+               `account.probeLines` 只发 index/ms/url,照它取值会恒「线路 N」。 */
+            val accObj = raw.arr().firstOrNull { it.obj().str("server") == active?.id }.obj()
+            val idx = accObj.long("active_line")?.toInt() ?: 0
+            val lines = accObj?.get("lines").arr()
+            val lineName = lines.getOrNull(idx).obj()?.str("name")?.takeIf { it.isNotBlank() }
+                ?: if (lines.isEmpty()) "主线路" else "线路 ${idx + 1}"
+            lineLabel = active?.name?.let { "$it · $lineName" } ?: lineName
+        }
+        // 进详情页就开始预热「▶ 会播的那个条目」。fire-and-forget,失败全吞
+        launch { runCatching { app.call("prefs.preloadItem", args("item_id" to route.itemId)) } }
+    }
+
+    // 离页取消预热:留着不取消 = 用户翻十个详情就有十条流在偷偷拉
+    androidx.compose.runtime.DisposableEffect(route.itemId) {
+        // 同 PlayerPage:收尾要走 app.bg,composition 的 scope 这时已经在取消了
+        onDispose { app.bg.launch { runCatching { app.call("prefs.preloadCancel") } } }
+    }
+
+    val d = detail.valueOrNull
+    val title = d.str("name") ?: ""
+    val isEpisode = route.type == "Episode"
+    val isSeries = route.type == "Series" || route.type == "Season"
+    /* ☠ **合集原来一个字都画不出来。** 详情那条链只对 Series/Season 拉子项,
+       而合集本身没有简介、没有年份、没有演职员 —— 整页只剩一个标题
+       (用户 2026-09-08:「合集无法正确显示,显示不出来任何的东西」)。
+       它也不该有播放按钮:合集不是一部片,点了核心层只会报错。 */
+    val isBoxSet = route.type == "BoxSet"
+    var boxMovies by remember(route.itemId) { mutableStateOf<List<Item>>(emptyList()) }
+    var boxSeries by remember(route.itemId) { mutableStateOf<List<Item>>(emptyList()) }
+    var boxOthers by remember(route.itemId) { mutableStateOf<List<Item>>(emptyList()) }
+    var boxLoading by remember(route.itemId) { mutableStateOf(isBoxSet) }
+    LaunchedEffect(route.itemId, isBoxSet) {
+        if (!isBoxSet) return@LaunchedEffect
+        val r = app.block("emby.collectionItems", args("item_id" to route.itemId)).valueOrNull.obj()
+        boxMovies = Item.list(r?.get("movies"))
+        boxSeries = Item.list(r?.get("series"))
+        boxOthers = Item.list(r?.get("others"))
+        boxLoading = false
+    }
+    /* ☠☠ **展示用的版本和「发给核心层的版本 id」是两回事,以前混成了一个。**
+       `defaultVersion` 只认核心层标的 `preferred`,标不出来时返回 null —— 那是对的,
+       因为**不许替核心层挑一个 id 发过去**(版本正则会被整个跳过)。
+       但上一版把这个 null 直接当成了「没有版本可展示」,后果全落在集详情页上:
+         · 音轨 / 字幕两行 `ver?.of(...)` 恒空 → onClick 恒 null → **点不动**
+         · 「媒体信息」整块 `if (ver != null)` 不成立 → **整块不画**
+       用户报的「音轨字幕选不了、缺媒体信息模块」是同一个 null。
+       所以这里分成两个值:**展示**可以回落到第一条,**发命令**仍然只认 preferred。 */
+    val ver = versions.firstOrNull { it.id == pickedVersion }
+        ?: defaultVersion(versions) ?: versions.firstOrNull()
+
+    // 取色直接来自详情页展示的 Backdrop 横图，让整页底色与主视觉自然统一（VidHub 风格）
+    val visualId = if (isEpisode) d.str("series_id")?.takeIf { it.isNotBlank() } ?: route.itemId else route.itemId
+    val tone = rememberTone(app.imageUrl(visualId, "Backdrop", 330), c.acc.copy(alpha = .9f))
+
+    val toPlayer: (String, String?) -> Unit = { target, engine ->
+        nav.navigate(Route.Player(
+            target, title, pickedVersion ?: ver?.takeIf { it.preferred }?.id, engine,
+            ar = if (target == route.itemId) arOf(ver) else 0f))
+    }
+
+    LpImmersive(bar = {
+        // 无厚重灰底圆圈，轻盈白图标浮于顶部柔暗渐变之上（Hills / VidHub 风格）
+        DetailTopIcon(LpIcons.back, "返回", Color.White) { nav.popBackStack() }
+        Spacer(Modifier.weight(1f))
+        if (!isBoxSet) {
+            DetailTopIcon(LpIcons.search, "换源", Color.White) { switching = true }
+            DetailTopIcon(
+                LpIcons.check,
+                if (played) "标未看" else "标已看",
+                if (played) Color(0xFF30D158) else Color.White,
+            ) {
+                scope.launch {
+                    val want = !played
+                    played = want
+                    runCatching {
+                        app.call("emby.setPlayed", args("item_id" to route.itemId, "played" to want))
+                    }.onFailure { played = !want; app.report(it) }
+                }
+            }
+            DetailTopIcon(
+                if (favorite) LpIcons.heartOn else LpIcons.heart,
+                "收藏",
+                if (favorite) Color(0xFFFF453A) else Color.White,
+            ) {
+                scope.launch {
+                    val want = !favorite
+                    favorite = want
+                    runCatching {
+                        app.call("emby.setFavorite", args("item_id" to route.itemId, "fav" to want))
+                    }.onFailure { favorite = !want; app.report(it) }
+                }
+            }
+        }
+        DetailTopIcon(LpIcons.more, "更多", Color.White) { sheet = "more" }
+    }) { pad ->
+        val f = detail
+        if (f is Block.Fail && !f.isSilent) {
+            xyz.linplayer.app.ui.components.ErrorState(f.message, null, Modifier.fillMaxSize())
+            return@LpImmersive
+        }
+
+        val anchors = rememberAnchorScope(PluginAnchors.Detail, detailProps(d))
+        androidx.compose.runtime.CompositionLocalProvider(
+            LocalAnchors provides if (d == null) xyz.linplayer.app.ui.plugin.AnchorScope() else anchors
+        ) {
+        val pageBgBrush = Brush.verticalGradient(
+            0.00f to androidx.compose.ui.graphics.lerp(c.bg, tone, if (c.isDark) 0.44f else 0.24f),
+            0.42f to androidx.compose.ui.graphics.lerp(c.bg, tone, if (c.isDark) 0.28f else 0.14f),
+            1.00f to androidx.compose.ui.graphics.lerp(c.bg, tone, if (c.isDark) 0.16f else 0.08f),
+        )
+        Box(Modifier.fillMaxSize().background(pageBgBrush)) {
+            LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
+                item("hero") {
+                    Anchored(PluginAnchors.DETAIL_HEADER) {
+                        VidHubDetailHead(
+                            app = app,
+                            id = route.itemId,
+                            d = d,
+                            ver = ver,
+                            seasonCount = seasons.size,
+                            isEpisode = isEpisode,
+                            list = list,
+                            onSeries = {
+                                d.str("series_id")?.let { sid ->
+                                    nav.navigate(Route.Detail(sid, "Series"))
+                                }
+                            },
+                        )
+                    }
+                }
+
+                item("anchor-title") { Anchored(PluginAnchors.DETAIL_TITLE, Modifier.padding(horizontal = Sp.x16)) {} }
+
+                item("actions") { Anchored(PluginAnchors.DETAIL_ACTIONS, Modifier.padding(horizontal = Sp.x16)) {
+                    if (isBoxSet) return@Anchored
+                    val resume = d.dbl("resume_secs") ?: 0.0
+                    val runtime = d.dbl("runtime_secs") ?: 0.0
+                    val nextEp = episodes.firstOrNull { !it.played } ?: episodes.firstOrNull()
+                    val playTarget = if (isSeries) (nextEp?.id ?: route.itemId) else route.itemId
+                    val progress = if (runtime > 0 && resume > 0) (resume / runtime).toFloat().coerceIn(0f, 1f) else 0f
+                    val primaryText = when {
+                        resume > 0 && runtime > resume -> "继续播放 ${fmtTime(resume)}"
+                        isSeries && nextEp != null -> "播放 S${nextEp.seasonNo ?: 1}E${nextEp.episodeNo ?: 1}"
+                        else -> "播放"
+                    }
+                    Column(Modifier.padding(top = Sp.x10)) {
+                        // Hills 风格紧凑播放选项卡（版本 / 音轨 / 字幕）
+                        if (!isSeries && ver != null) {
+                            HillsPlaybackCard(
+                                ver = ver,
+                                versionCount = versions.size,
+                                audioLabel = trackLabel(ver.of("Audio"), audioLang),
+                                canPickAudio = ver.of("Audio").size > 1,
+                                subLabel = trackLabel(ver.of("Subtitle"), subLang, subOff = subLang == ""),
+                                hasSubs = ver.of("Subtitle").isNotEmpty(),
+                                onPickVersion = { sheet = "version" },
+                                onPickAudio = { sheet = "audio" },
+                                onPickSub = { sheet = "sub" },
+                            )
+                            Spacer(Modifier.height(12.dp))
+                        }
+
+                        // Hills 风格纤细播放条（44dp）+ 右侧圆钮下载
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = Sp.x16),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            HillsPlayButton(
+                                text = primaryText,
+                                progress = progress,
+                                m = Modifier.weight(1f),
+                                onLongClick = { toPlayer(playTarget, xyz.linplayer.app.data.UiPrefs.otherEngine()) },
+                                onClick = { toPlayer(playTarget, null) },
+                            )
+                            Box(
+                                Modifier.size(44.dp)
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(c.s1.copy(alpha = if (c.isDark) 0.65f else 0.85f))
+                                    .border(0.5.dp, c.line, RoundedCornerShape(22.dp))
+                                    .pressable(onClick = {
+                                        scope.launch {
+                                            runCatching {
+                                                app.call("download.enqueue", args("item_id" to route.itemId))
+                                            }.onSuccess {
+                                                app.toast("已加入下载队列", xyz.linplayer.app.data.ToastKind.Ok)
+                                            }.onFailure { app.report(it) }
+                                        }
+                                    }),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(LpIcons.download, "下载", Modifier.size(19.dp), tint = c.fg)
+                            }
+                        }
+                    }
+                } }
+
+                item("overview") { Anchored(PluginAnchors.DETAIL_OVERVIEW, Modifier.padding(horizontal = Sp.x16)) {
+                    val ov = d.str("overview")?.takeIf { it.isNotBlank() }
+                    val rating = d.dbl("rating")?.takeIf { it > 0 }
+                    if (ov != null || rating != null) {
+                        VidHubOverview(ov, rating)
+                    }
+                } }
+
+                item("episodes") { Anchored(PluginAnchors.DETAIL_EPISODES, Modifier.padding(horizontal = Sp.x16)) {
+                    if (seasons.isEmpty() && episodes.isEmpty()) return@Anchored
+                    VidHubEpisodeSection(
+                        app = app,
+                        seasons = seasons,
+                        curSeason = curSeason,
+                        episodes = episodes,
+                        currentId = route.itemId,
+                        onSelectSeason = { s2 ->
+                            curSeason = s2
+                            episodes = emptyList()
+                            scope.launch { episodes = fetchAllSeasonEpisodes(app, s2.id) }
+                        },
+                        onOpen = { ep -> nav.navigate(Route.Detail(ep.id, "Episode")) },
+                    )
+                } }
+
+                if (isBoxSet) {
+                    if (boxLoading) item("boxbusy") { SectionTitle("正在取合集内容…") }
+                    else if (boxMovies.isEmpty() && boxSeries.isEmpty() && boxOthers.isEmpty()) {
+                        item("boxempty") { SectionTitle("这个合集里没有内容") }
+                    }
+                    listOf("影片" to boxMovies, "剧集" to boxSeries, "其它" to boxOthers)
+                        .forEach { (label, list2) ->
+                            if (list2.isEmpty()) return@forEach
+                            item("box-$label") {
+                                LpRow(
+                                    "$label · ${list2.size}", list2,
+                                    { app.imageUrl(it.id, "Primary", 330) },
+                                    { it2 -> nav.navigate(
+                                        Route.Detail(it2.id, it2.type.ifEmpty { "Movie" })) },
+                                )
+                            }
+                        }
+                }
+
+                item("people") { Anchored(PluginAnchors.DETAIL_CAST, Modifier.padding(horizontal = Sp.x16)) {
+                    if (people.isNotEmpty()) People(app, people)
+                } }
+
+                item("tags") {
+                    val jumps = d.strList("genres").take(4).map { Triple("genre", it, it) } +
+                        d.strList("tags").take(6).map { Triple("tag", it, it) } +
+                        d.namedList("studios").take(3).map { Triple("studio", it.second, it.first) }
+                    val plain = listOfNotNull(d.str("official_rating"), d.str("status"))
+                    if (jumps.isNotEmpty() || plain.isNotEmpty()) Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                            .padding(start = Sp.x16, end = Sp.x16, top = Sp.x16),
+                        horizontalArrangement = Arrangement.spacedBy(Sp.x6),
+                    ) {
+                        jumps.forEach { (kind, value, label) ->
+                            Tag(label) { nav.navigate(Route.Facet(kind, value, label)) }
+                        }
+                        plain.forEach { Tag(it) }
+                    }
+                }
+
+                // 音视频字幕信息：VidHub 风格横向卡片
+                if (!isSeries && ver != null) item("media") {
+                    SectionTitle("音视频字幕信息")
+                    MediaCards(ver, d.dbl("runtime_secs") ?: 0.0, d.str("path"))
+                }
+
+                /* 季 / 集**两条横滑栏**(照 PC 端)【用户定 2026-09-06】。
+                   ★ 换季那一栏一动,下面的集数栏当场跟着换 —— 两栏是一条链,不是两个列表。
+                   ★ 点一集进的是**这一集的详情页**,不是直接起播:起播是详情页里那颗大按钮。
+                     上一版是一条竖着的长列表,把整页撑得看不到下面的相似推荐。 */
+                item("similar") { Anchored(PluginAnchors.DETAIL_SIMILAR, Modifier.padding(horizontal = Sp.x16)) {
+                    if (similar.isEmpty()) return@Anchored
+                    LpRow("相似推荐", similar, { app.imageUrl(it.id, "Primary", 330) },
+                        { nav.navigate(Route.Detail(it.id, it.type)) },
+                        menu = { cardActions(app, scope, it) })
+                } }
+
+                item("tail") { Anchored(PluginAnchors.DETAIL_FOOTER, Modifier.padding(horizontal = Sp.x16)) { Spacer(Modifier.height(Sp.x26)) } }
+            }
+        }
+        }
+    }
+
+    /* ── 选择弹窗。**全站没有 bottom sheet**,一律居中弹窗 ── */
+    when (sheet) {
+        "version" -> LpDialog({ sheet = null }, "选择版本") {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                versions.forEach { v ->
+                    OptRow(
+                        v.name, { pickedVersion = v.id; sheet = null },
+                        sub = listOfNotNull(v.container?.uppercase(), fmtSize(v.sizeBytes),
+                            fmtRate(v.bitrate)).joinToString(" · ").takeIf { it.isNotEmpty() },
+                        selected = v.id == ver?.id,
+                        badge = if (v.preferred) "正则选中" else null,
+                    )
+                }
+            }
+        }
+        "audio" -> LangDialog(
+            "首选音轨语言", ver?.of("Audio").orEmpty(), audioLang,
+            onPick = { lang ->
+                audioLang = lang; sheet = null
+                // ☠ **两项必须一起发**:核心层的 setPrefs 是无条件覆盖,
+                //   只发 audio_lang 会把 sub_lang 清成 null
+                scope.launch { savePrefs(app, lang, subLang) }
+            },
+            onDismiss = { sheet = null },
+        )
+        "sub" -> SubDialog(
+            ver?.of("Subtitle").orEmpty(), subLang,
+            onPick = { lang ->
+                subLang = lang; sheet = null
+                scope.launch { savePrefs(app, audioLang, lang) }
+            },
+            onDismiss = { sheet = null },
+        )
+        "more" -> LpDialog({ sheet = null }, title) {
+            Column {
+                serverId?.let { sid ->
+                    OptRow(
+                        "切换线路",
+                        { sheet = null; nav.navigate(Route.Lines(sid, title)) },
+                        sub = lineLabel,
+                    )
+                }
+                OptRow("屏蔽这个条目", {
+                    sheet = null
+                    scope.launch {
+                        runCatching {
+                            app.call("emby.setBlocked",
+                                args("id" to route.itemId, "name" to title, "blocked" to true))
+                        }.onSuccess { nav.popBackStack() }.onFailure { app.report(it) }
+                    }
+                })
+                Spacer(Modifier.height(Sp.x8))
+                LpButton("关闭", { sheet = null }, Modifier.fillMaxWidth(),
+                    xyz.linplayer.app.ui.components.BtnKind.Secondary)
+            }
+        }
+    }
+}
+
+private suspend fun savePrefs(app: xyz.linplayer.app.data.AppState, audio: String?, sub: String?) {
+    runCatching {
+        app.call("prefs.setPrefs", JsonObject(buildMap {
+            put("audio_lang", kotlinx.serialization.json.JsonPrimitive(audio ?: ""))
+            put("sub_lang", kotlinx.serialization.json.JsonPrimitive(sub ?: ""))
+            put("sub_enabled", kotlinx.serialization.json.JsonPrimitive(sub != ""))
+        }))
+    }.onFailure { app.report(it) }
+}
+
+/** 分页拉满整季分集（上限 2000 集），避免长番（如龙珠 Z 291 集）被首屏 60 集截断。 */
+private suspend fun fetchAllSeasonEpisodes(
+    app: xyz.linplayer.app.data.AppState,
+    parentId: String,
+): List<Item> {
+    val all = mutableListOf<Item>()
+    var start = 0
+    val pageSize = 100
+    while (all.size < 2000) {
+        val raw = app.block(
+            "emby.seasonEpisodes",
+            args("parent_id" to parentId, "start_index" to start, "limit" to pageSize),
+        ).valueOrNull ?: break
+        val page = xyz.linplayer.app.data.Page.from(raw)
+        if (page.items.isEmpty()) break
+        all.addAll(page.items)
+        start += page.items.size
+        val total = page.total ?: 0L
+        if ((total > 0L && all.size >= total) || page.items.size < pageSize) break
+    }
+    return all
+}
+
+/* ───────────────────────────── VidHub 风格头部与主按钮 ───────────────────────────── */
+
+@Composable
+private fun VidHubDetailHead(
+    app: xyz.linplayer.app.data.AppState,
+    id: String,
+    d: JsonObject?,
+    ver: Version?,
+    seasonCount: Int,
+    isEpisode: Boolean,
+    list: androidx.compose.foundation.lazy.LazyListState,
+    onSeries: () -> Unit,
+) {
+    val c = Lp.colors
+    val seriesId = d.str("series_id")?.takeIf { it.isNotBlank() }
+    val visualId = if (isEpisode && seriesId != null) seriesId else id
+    val bgUrl = app.imageUrl(visualId, "Backdrop", 720)
+    val logoUrl = app.imageUrl(visualId, "Logo", 360)
+    val mainTitle = if (isEpisode) (d.str("series_name") ?: d.str("name") ?: "") else (d.str("name") ?: "")
+
+    val metaLine1 = listOfNotNull(
+        d.long("year")?.toString(),
+        d.strList("genres").take(4).joinToString(" / ").takeIf { it.isNotEmpty() },
+    ).joinToString("  |  ")
+
+    val videoStream = ver?.of("Video")?.firstOrNull()
+    val resCodec = listOfNotNull(
+        videoStream?.height?.let { "${it}P" },
+        videoStream?.codec?.takeIf { it.isNotBlank() }?.uppercase(),
+    ).joinToString(" ").takeIf { it.isNotEmpty() }
+    val runtimeMin = d.dbl("runtime_secs")?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} 分钟" }
+    val metaLine2 = listOfNotNull(
+        seasonCount.takeIf { it > 0 }?.let { "共 $it 季" },
+        runtimeMin,
+        fmtSize(ver?.sizeBytes),
+        resCodec,
+    ).joinToString(" · ")
+
+    Box(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier.fillMaxWidth().height(320.dp)
+                .graphicsLayer {
+                    val off = if (list.firstVisibleItemIndex == 0)
+                        list.firstVisibleItemScrollOffset.toFloat() else 320.dp.toPx()
+                    translationY = off * 0.35f
+                }
+                .dissolve(0.48f, 0.99f),
+        ) {
+            NetImage(bgUrl, null, Modifier.fillMaxSize(), 0.dp)
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        0.00f to Color.Black.copy(alpha = 0.42f),
+                        0.30f to Color.Transparent,
+                        0.72f to c.bg.copy(alpha = 0.50f),
+                        1.00f to c.bg.copy(alpha = 0.92f),
+                    )
+                )
+            )
+        }
+
+        Column(
+            Modifier.fillMaxWidth()
+                .padding(top = 186.dp, start = Sp.x20, end = Sp.x20, bottom = Sp.x6),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            DetailArtTitle(logoUrl, mainTitle)
+
+            if (isEpisode) {
+                Spacer(Modifier.height(Sp.x6))
+                val epLabel = listOfNotNull(
+                    d.long("season_no")?.let { "S$it" },
+                    d.long("episode_no")?.let { "E$it" },
+                ).joinToString("·")
+                val epName = d.str("name").orEmpty()
+                val text = listOf(epLabel, epName).filter { it.isNotBlank() }.joinToString(" · ")
+                if (text.isNotBlank()) {
+                    Text(
+                        text,
+                        if (seriesId != null) Modifier.clickable(onClick = onSeries) else Modifier,
+                        color = c.acc,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (metaLine1.isNotEmpty()) {
+                Spacer(Modifier.height(Sp.x8))
+                Text(
+                    metaLine1,
+                    color = c.fg.copy(alpha = 0.88f),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (metaLine2.isNotEmpty()) {
+                Spacer(Modifier.height(Sp.x4))
+                Text(
+                    metaLine2,
+                    color = c.fg2,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailArtTitle(logoUrl: String?, fallback: String) {
+    val c = Lp.colors
+    val painter = rememberAsyncImagePainter(model = logoUrl, filterQuality = FilterQuality.High)
+    val st by painter.state.collectAsState()
+    val sz = painter.intrinsicSize
+    if (st is AsyncImagePainter.State.Success) {
+        val (w, h) = artLogoSize(sz.width, sz.height, 280f, 84f)
+        androidx.compose.foundation.Image(
+            painter, fallback, Modifier.size(w.dp, h.dp), contentScale = ContentScale.Fit,
+        )
+    } else {
+        Text(
+            fallback,
+            color = c.fg,
+            fontSize = 27.sp,
+            fontWeight = FontWeight.Bold,
+            lineHeight = 32.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** 轻盈无边框顶栏图标按钮（Hills / VidHub 风格，不垫突兀灰圈）。 */
+@Composable
+private fun DetailTopIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    desc: String,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier.size(40.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .pressable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, desc, Modifier.size(22.dp), tint = tint)
+    }
+}
+
+/** Hills 风格紧凑播放选项卡（版本规格 / 音轨 / 字幕）。 */
+@Composable
+private fun HillsPlaybackCard(
+    ver: Version,
+    versionCount: Int,
+    audioLabel: String,
+    canPickAudio: Boolean,
+    subLabel: String,
+    hasSubs: Boolean,
+    onPickVersion: () -> Unit,
+    onPickAudio: () -> Unit,
+    onPickSub: () -> Unit,
+) {
+    val c = Lp.colors
+    val video = ver.of("Video").firstOrNull()
+    val specLine = listOfNotNull(
+        listOfNotNull(video?.height?.let { "${it}P" }, video?.codec?.takeIf { it.isNotBlank() }?.uppercase())
+            .joinToString(" ").takeIf { it.isNotEmpty() },
+        fmtSize(ver.sizeBytes),
+        fmtRate(ver.bitrate),
+    ).joinToString(" / ")
+
+    Column(
+        Modifier.fillMaxWidth()
+            .padding(horizontal = Sp.x16)
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.s1.copy(alpha = if (c.isDark) 0.56f else 0.78f))
+            .border(0.5.dp, c.line, RoundedCornerShape(14.dp)),
+    ) {
+        // 版本 + 规格行
+        Row(
+            Modifier.fillMaxWidth()
+                .then(if (versionCount > 1) Modifier.pressable(onClick = onPickVersion) else Modifier)
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(LpIcons.version, null, Modifier.size(18.dp), tint = c.fg2)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    ver.name,
+                    color = c.fg,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (specLine.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(specLine, color = c.fg2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (versionCount > 1) {
+                Icon(LpIcons.chevD, null, Modifier.size(16.dp), tint = c.fg3)
+            }
+        }
+
+        // 音轨行
+        Box(Modifier.fillMaxWidth().padding(start = 44.dp).height(0.5.dp).background(c.line))
+        Row(
+            Modifier.fillMaxWidth()
+                .then(if (canPickAudio) Modifier.pressable(onClick = onPickAudio) else Modifier)
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(LpIcons.audio, null, Modifier.size(18.dp), tint = c.fg2)
+            Spacer(Modifier.width(12.dp))
+            Text(
+                audioLabel,
+                Modifier.weight(1f),
+                color = c.fg,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (canPickAudio) {
+                Icon(LpIcons.chevD, null, Modifier.size(16.dp), tint = c.fg3)
+            }
+        }
+
+        // 字幕行（仅有字幕轨时显示，保持简洁）
+        if (hasSubs) {
+            Box(Modifier.fillMaxWidth().padding(start = 44.dp).height(0.5.dp).background(c.line))
+            Row(
+                Modifier.fillMaxWidth()
+                    .pressable(onClick = onPickSub)
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(LpIcons.sub, null, Modifier.size(18.dp), tint = c.fg2)
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    subLabel,
+                    Modifier.weight(1f),
+                    color = c.fg,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(LpIcons.chevD, null, Modifier.size(16.dp), tint = c.fg3)
+            }
+        }
+    }
+}
+
+/** Hills 风格纤细进度播放按钮（44dp 高度，单行紧凑清晰）。 */
+@Composable
+private fun HillsPlayButton(
+    text: String,
+    progress: Float,
+    m: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val c = Lp.colors
+    val shape = RoundedCornerShape(22.dp)
+    Box(
+        m.height(44.dp)
+            .clip(shape)
+            .background(if (progress > 0f) c.acc.copy(alpha = 0.78f) else c.acc)
+            .pressable(onClick, onLongClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (progress > 0f) {
+            Box(
+                Modifier.align(Alignment.CenterStart)
+                    .fillMaxWidth(progress.coerceIn(0.06f, 1f))
+                    .height(44.dp)
+                    .background(c.acc),
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = Sp.x16),
+        ) {
+            Icon(LpIcons.play, null, Modifier.size(17.dp), tint = c.accFg)
+            Spacer(Modifier.width(8.dp))
+            Text(text, color = c.accFg, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun VidHubOverview(text: String?, rating: Double?) {
+    val c = Lp.colors
+    var expand by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(start = Sp.x20, end = Sp.x20, top = Sp.x16)) {
+        if (!text.isNullOrBlank()) {
+            Text(
+                text,
+                Modifier.fillMaxWidth().pressable(onClick = { expand = !expand }),
+                color = c.fg2,
+                fontSize = 13.5.sp,
+                lineHeight = 21.sp,
+                maxLines = if (expand) Int.MAX_VALUE else 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (rating != null) {
+            Spacer(Modifier.height(Sp.x10))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFFF5C518))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text("评分", color = Color(0xFF141414), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.width(6.dp))
+                Text("%.1f".format(rating), color = c.fg, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+/** VidHub 风格选集区块：季切换 + 横向分集卡 + 每 25 集分段快捷跳转胶囊（1-25 / 26-50 / …）。 */
+@Composable
+private fun VidHubEpisodeSection(
+    app: xyz.linplayer.app.data.AppState,
+    seasons: List<Item>,
+    curSeason: Item?,
+    episodes: List<Item>,
+    currentId: String,
+    onSelectSeason: (Item) -> Unit,
+    onOpen: (Item) -> Unit,
+) {
+    val c = Lp.colors
+    val scope = rememberCoroutineScope()
+    val epListState = rememberLazyListState()
+    var pickSeason by remember { mutableStateOf(false) }
+    val chunkSize = 25
+    val chunkCount = if (episodes.isEmpty()) 0 else (episodes.size + chunkSize - 1) / chunkSize
+    val activeChunk by remember(episodes) {
+        derivedStateOf {
+            if (episodes.isEmpty()) 0
+            else (epListState.firstVisibleItemIndex / chunkSize).coerceIn(0, (chunkCount - 1).coerceAtLeast(0))
+        }
+    }
+
+    LaunchedEffect(episodes, currentId) {
+        val idx = episodes.indexOfFirst { it.id == currentId }
+        if (idx > 0) epListState.scrollToItem(idx)
+    }
+
+    Column(Modifier.fillMaxWidth().padding(top = Sp.x20)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = Sp.x16, vertical = Sp.x6),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                Modifier.clip(RoundedCornerShape(R.pill))
+                    .let { if (seasons.size > 1) it.pressable(onClick = { pickSeason = true }) else it }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    curSeason?.name ?: "选集",
+                    color = c.fg,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (seasons.size > 1) {
+                    Spacer(Modifier.width(4.dp))
+                    Icon(LpIcons.chevD, "切换季", Modifier.size(16.dp), tint = c.fg2)
+                }
+            }
+            if (episodes.isNotEmpty()) {
+                Dim3("共 ${episodes.size} 集 · 已看 ${episodes.count { it.played }}")
+            }
+        }
+
+        if (episodes.isNotEmpty()) {
+            Spacer(Modifier.height(Sp.x6))
+            val h = with(androidx.compose.ui.platform.LocalDensity.current) {
+                EpCardW * 9 / 16 + Sp.x6 + 18.sp.toDp() + 15.sp.toDp() + Sp.x8
+            }
+            LazyRow(
+                state = epListState,
+                modifier = Modifier.fillMaxWidth().height(h),
+                contentPadding = PaddingValues(horizontal = Sp.x16),
+                horizontalArrangement = Arrangement.spacedBy(Sp.x10),
+            ) {
+                itemsIndexed(episodes, key = { _, e -> e.id }, contentType = { _, _ -> "ep" }) { i, ep ->
+                    EpCard(app, ep, i, ep.id == currentId) { onOpen(ep) }
+                }
+            }
+        }
+
+        if (chunkCount > 1) {
+            Spacer(Modifier.height(Sp.x10))
+            Row(
+                Modifier.fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = Sp.x16),
+                horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+            ) {
+                repeat(chunkCount) { ci ->
+                    val startNo = ci * chunkSize + 1
+                    val endNo = minOf((ci + 1) * chunkSize, episodes.size)
+                    val selected = ci == activeChunk
+                    Box(
+                        Modifier.clip(RoundedCornerShape(R.pill))
+                            .background(if (selected) c.acc else c.s1)
+                            .border(
+                                1.dp,
+                                if (selected) c.acc else c.line2,
+                                RoundedCornerShape(R.pill),
+                            )
+                            .pressable(onClick = {
+                                scope.launch { epListState.animateScrollToItem(ci * chunkSize) }
+                            })
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            "$startNo-$endNo",
+                            color = if (selected) c.accFg else c.fg2,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (pickSeason) {
+        LpDialog({ pickSeason = false }, "选择季") {
+            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                seasons.forEach { s2 ->
+                    OptRow(
+                        s2.name,
+                        { pickSeason = false; onSelectSeason(s2) },
+                        selected = s2.id == curSeason?.id,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/* ───────────────────────────── 区块 ───────────────────────────── */
+
+@Composable
+private fun Tag(text: String, onClick: (() -> Unit)? = null) {
+    val c = Lp.colors
+    // 能点的和不能点的**长得不一样**:一排里有的能点有的不能点,
+    // 外观一致的话用户只能靠试
+    Text(
+        text,
+        Modifier.clip(RoundedCornerShape(R.pill))
+            .background(if (onClick != null) c.acc.copy(alpha = .18f) else c.s1)
+            .let { if (onClick != null) it.clickable(onClick = onClick) else it }
+            .padding(horizontal = Sp.x10, vertical = 3.dp),
+        color = if (onClick != null) c.acc else c.fg.copy(alpha = .86f),
+        fontSize = 11.sp, maxLines = 1,
+    )
+}
+
+@Composable
+private fun People(app: xyz.linplayer.app.data.AppState, people: List<Person>) {
+    val c = Lp.colors
+    SectionTitle("演职人员")
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            .padding(horizontal = Sp.x16),
+        horizontalArrangement = Arrangement.spacedBy(Sp.x12),
+    ) {
+        people.take(20).forEach { p ->
+            Column(Modifier.width(74.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                NetImage(app.imageUrl(p.id, "Primary", 180), p.name, Modifier.size(74.dp, 92.dp), 12.dp)
+                Spacer(Modifier.height(6.dp))
+                Text(p.name, color = c.fg, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center)
+            }
+        }
+    }
+}
+
+/**
+ * VidHub 风格横向「音视频字幕信息」卡片 + 底部文件摘要卡片。
+ */
+@Composable
+private fun MediaCards(v: Version, runtimeSecs: Double = 0.0, path: String? = null) {
+    val c = Lp.colors
+    val video = v.of("Video").firstOrNull()
+    val audio = v.of("Audio")
+    val subs = v.of("Subtitle")
+
+    data class SpecCard(
+        val icon: androidx.compose.ui.graphics.vector.ImageVector,
+        val title: String,
+        val rows: List<Pair<String, String>>,
+    )
+
+    val cards = buildList {
+        if (video != null) {
+            val resTitle = listOfNotNull(
+                video.height?.let { "${it}P" },
+                video.codec.takeIf { it.isNotBlank() }?.uppercase(),
+            ).joinToString(" ")
+            add(
+                SpecCard(
+                    LpIcons.version,
+                    "视频",
+                    listOfNotNull(
+                        resTitle.takeIf { it.isNotEmpty() }?.let { "标题" to it },
+                        video.codec.takeIf { it.isNotBlank() }?.let { "编码" to it },
+                        video.profile?.takeIf { it.isNotBlank() }?.let { "配置文件" to it },
+                        video.width?.let { w -> video.height?.let { h -> "分辨率" to "${w}x${h}" } },
+                        video.fps?.takeIf { it > 0 }?.let { "帧率" to "%.2f fps".format(it) },
+                        video.range?.takeIf { it.isNotBlank() }?.let { "动态范围" to it },
+                        fmtRate(video.bitrate)?.let { "码率" to it },
+                    ),
+                )
+            )
+        }
+        audio.forEachIndexed { i, a ->
+            add(
+                SpecCard(
+                    LpIcons.audio,
+                    if (audio.size > 1) "音频 ${i + 1}" else "音频",
+                    listOfNotNull(
+                        a.label.takeIf { it.isNotBlank() }?.let { "标题" to it },
+                        a.codec.takeIf { it.isNotBlank() }?.let { "编码" to it },
+                        a.layout?.takeIf { it.isNotBlank() }?.let { "声道布局" to it },
+                        a.channels?.let { "声道数" to "$it 声道" },
+                        langCn(a.lang)?.let { "语言" to it },
+                        fmtRate(a.bitrate)?.let { "码率" to it },
+                        if (a.isDefault) "默认" to "是" else null,
+                    ),
+                )
+            )
+        }
+        if (subs.isNotEmpty()) {
+            add(
+                SpecCard(
+                    LpIcons.sub,
+                    "字幕 (${subs.size})",
+                    subs.take(7).map { s ->
+                        (langCn(s.lang) ?: s.codec.uppercase()) to
+                            listOfNotNull(
+                                s.codec.takeIf { it.isNotBlank() }?.uppercase(),
+                                if (s.isExternal) "外挂" else "内封",
+                            ).joinToString(" · ")
+                    },
+                )
+            )
+        }
+    }
+
+    if (cards.isNotEmpty()) {
+        Row(
+            Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = Sp.x16),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            cards.forEach { card ->
+                Column(
+                    Modifier.width(248.dp)
+                        .heightIn(min = 168.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.s1.copy(alpha = if (c.isDark) 0.56f else 0.78f))
+                        .border(0.5.dp, c.line, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(card.icon, null, Modifier.size(18.dp), tint = c.fg)
+                        Spacer(Modifier.width(8.dp))
+                        Text(card.title, color = c.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    card.rows.forEach { (k, val2) ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 2.5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("$k：", color = c.fg2, fontSize = 12.5.sp)
+                            Text(
+                                val2,
+                                color = c.fg,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 底部文件信息与路径卡（VidHub 风格）
+    val summary = listOfNotNull(
+        runtimeSecs.takeIf { it > 0 }?.let { "${(it / 60).toInt()} 分钟" },
+        fmtSize(v.sizeBytes),
+        video?.let { listOfNotNull(it.height?.let { h -> "${h}P" }, it.codec.uppercase().takeIf { s -> s.isNotBlank() }).joinToString(" ") },
+        v.container?.uppercase(),
+    ).joinToString(" · ")
+    if (!path.isNullOrBlank() || summary.isNotEmpty()) {
+        Spacer(Modifier.height(12.dp))
+        Column(
+            Modifier.fillMaxWidth()
+                .padding(horizontal = Sp.x16)
+                .clip(RoundedCornerShape(16.dp))
+                .background(c.s1.copy(alpha = if (c.isDark) 0.56f else 0.78f))
+                .border(0.5.dp, c.line, RoundedCornerShape(16.dp))
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (!path.isNullOrBlank()) {
+                Text(
+                    path,
+                    color = c.fg.copy(alpha = 0.88f),
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (summary.isNotEmpty()) Spacer(Modifier.height(6.dp))
+            }
+            if (summary.isNotEmpty()) {
+                Text(summary, color = c.fg2, fontSize = 12.sp, textAlign = TextAlign.Center)
+            }
+        }
+    }
+}
+
+/**
+ * 集数栏:**一条横滑的卡带**(草稿 03 的 `.eplist` 横过来)。
+ *
+ * ★ 高度按 sp 现算,不写死 dp —— 系统字号放大时写死的 dp 会把集名裁掉半行
+ *   (和首页那两条轨道同一个坑,见 `Cards.kt` 的 `rowHeight`)。
+ * ★ **正在看的那一集用状态表达,不用文字**:一圈琥珀描边 + 集号变琥珀。
+ * ★ 逐张错开 22ms 上浮进场,只跑一次。
+ */
+private val EpCardW = 176.dp
+
+@Composable
+private fun EpCard(
+    app: xyz.linplayer.app.data.AppState,
+    ep: Item,
+    index: Int,
+    current: Boolean,
+    onOpen: () -> Unit,
+) {
+    val c = Lp.colors
+    val epNo = ep.episodeNo ?: (index + 1).toLong()
+    Column(
+        Modifier.width(EpCardW).pressable(onClick = onOpen),
+    ) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(12.dp))
+                .then(
+                    if (current) Modifier.border(2.dp, c.acc, RoundedCornerShape(12.dp))
+                    else Modifier.border(0.5.dp, c.line, RoundedCornerShape(12.dp))
+                ),
+        ) {
+            NetImage(app.imageUrl(ep.id, "Primary", 330), null, Modifier.fillMaxSize(), 12.dp)
+            if (ep.progress > 0f) Box(
+                Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp)
+                    .background(Color.Black.copy(alpha = 0.45f)),
+            ) { Box(Modifier.fillMaxWidth(ep.progress).height(3.dp).background(c.acc)) }
+            if (ep.played) Box(
+                Modifier.align(Alignment.TopEnd).padding(Sp.x6).size(18.dp)
+                    .clip(RoundedCornerShape(R.pill)).background(c.ok),
+                contentAlignment = Alignment.Center,
+            ) { Icon(LpIcons.check, "已看完", Modifier.size(11.dp), tint = Color(0xFF062418)) }
+        }
+        Spacer(Modifier.height(Sp.x6))
+        Text(
+            "$epNo. ${ep.name}",
+            color = if (current) c.acc else c.fg,
+            fontSize = 13.sp,
+            fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium,
+            lineHeight = 18.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            if (ep.progress > 0f && ep.runtimeSecs > 0)
+                "还剩 ${fmtDur(ep.runtimeSecs - ep.resumeSecs)}"
+            else fmtDur(ep.runtimeSecs),
+            color = c.fg3, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1,
+        )
+    }
+}
+
+/** 语言选择弹窗(现在只剩音轨在用 —— 字幕走 [SubDialog] 的轨道列表)。 */
+@Composable
+private fun LangDialog(
+    title: String,
+    streams: List<Stream>,
+    current: String?,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val langs = streams.mapNotNull { it.lang }.distinct()
+    LpDialog(onDismiss, title) {
+        Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+            if (langs.isEmpty()) Dim3("这个版本里没有可选的轨。", Modifier.padding(Sp.x12), maxLines = 3)
+            langs.forEach { l ->
+                OptRow(
+                    langCn(l) ?: l, { onPick(l) },
+                    sub = streams.firstOrNull { it.lang == l }?.label,
+                    selected = l == current,
+                )
+            }
+            Spacer(Modifier.height(Sp.x8))
+            LpButton("关闭", onDismiss, Modifier.fillMaxWidth(),
+                xyz.linplayer.app.ui.components.BtnKind.Secondary)
+        }
+    }
+}
+
+/**
+ * 字幕轨列表【用户定 2026-09-07】。
+ *
+ * ☠ **一条轨一行,不是一种语言一行。** 上一版按语言折叠 —— 而一部片常常挂着
+ *   「简中 / 繁中 / 简日双语 / 特效」四条中文轨,折起来之后它们在界面上是同一行,
+ *   用户根本看不出自己选中的是哪一条。第一行是轨道名(`title`,压制组写的那个),
+ *   第二行小字是「语言标识 / 字幕格式」【用户定 2026-09-07】。
+ * ☠ **落库的仍然是语言。** `prefs.setPrefs` 只认 `sub_lang`,核心层没有「记住某一条轨」
+ *   这回事 —— 同语言的两条轨在这里选谁,起播时由播放器按同一条规则挑。
+ *   播放中要精确换某一条,走播放页的字幕面板(那里是真的按轨切)。
+ */
+@Composable
+private fun SubDialog(
+    streams: List<Stream>,
+    current: String?,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    LpDialog(onDismiss, "字幕轨") {
+        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+            if (streams.isEmpty())
+                Dim3("这个版本里没有字幕轨。", Modifier.padding(Sp.x12), maxLines = 3)
+            streams.forEach { st ->
+                OptRow(
+                    st.label.ifBlank { langCn(st.lang) ?: "字幕轨 ${st.index}" },
+                    { onPick(st.lang.orEmpty()) },
+                    sub = st.langAndCodec + if (st.isExternal) " · 外挂" else "",
+                    // 只有语言能落库,所以选中态也只能按语言判 —— 同语言的几条会一起亮
+                    selected = !current.isNullOrEmpty() && st.lang == current,
+                )
+            }
+            OptRow("不显示字幕", { onPick("") }, selected = current == "")
+            Spacer(Modifier.height(Sp.x8))
+            LpButton("关闭", onDismiss, Modifier.fillMaxWidth(),
+                xyz.linplayer.app.ui.components.BtnKind.Secondary)
+        }
+    }
+}
+
+/* ───────────────────────────── 小工具 ───────────────────────────── */
+
+/** 播放选项里那一行显示什么。**显示的必须是真会播的那一条**,不是列表第一条。 */
+private fun trackLabel(streams: List<Stream>?, prefer: String?, subOff: Boolean = false): String {
+    if (subOff) return "关闭"
+    val ss = streams.orEmpty()
+    if (ss.isEmpty()) return "无"
+    val hit = prefer?.takeIf { it.isNotEmpty() }?.let { p -> ss.firstOrNull { it.lang == p } }
+    val use = hit ?: ss.firstOrNull { it.isDefault } ?: ss.first()
+    return use.label.ifBlank { langCn(use.lang) ?: use.codec.uppercase() }
+}
+
+
