@@ -198,11 +198,13 @@ func play(ctx context.Context, s *emby.Session, itemID string, resumeSecs float6
 	// 画面增强按剧记:先定这一片属于哪部剧,applyPlaybackDefaults 才挂得对档位
 	setShaderScope(seriesScope(s.Server, whCtx))
 	if useMpv {
+		// 先等视频表面绑定完成（Windows 侧 SetSurface 内部会携 wid 调用 ensureMpv，
+		// 这样网络 ResolveStream 可与 D3D11/mpv 初始化完全并行，不会抢先以空 wid 初始化 mpv）
+		if !waitRenderCtx(5 * time.Second) {
+			return nil, fmt.Errorf("视频通道未就绪:UI 还没调 lp_gl_init 或 lp_set_surface(SPEC §7.2 约束 6)")
+		}
 		if r := ensureMpv(); r != 0 {
 			return nil, errors.New(mpvDownMsg)
-		}
-		if !waitRenderCtx(5 * time.Second) {
-			return nil, fmt.Errorf("视频通道未就绪:UI 还没调 lp_gl_init。起播必须排在它之后(SPEC §7.2 约束 6)")
 		}
 		applyPlaybackDefaults(prefs, target.IsDolbyVision)
 	}

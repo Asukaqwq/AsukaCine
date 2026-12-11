@@ -717,7 +717,7 @@ func waitRenderCtx(d time.Duration) bool {
 		if videoOutReady() {
 			return true
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	return false
 }

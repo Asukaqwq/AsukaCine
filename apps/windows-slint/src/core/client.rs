@@ -93,6 +93,15 @@ pub struct CoreClient {
 
 impl CoreClient {
     pub fn start(core_dll: &Path, data_dir: &Path, version: &str) -> Result<Self> {
+        Self::start_with_options(core_dll, data_dir, version, false)
+    }
+
+    pub fn start_with_options(
+        core_dll: &Path,
+        data_dir: &Path,
+        version: &str,
+        player_only: bool,
+    ) -> Result<Self> {
         let lib = LpCoreLib::load(core_dll)?;
 
         let core_abi = lib.abi_version();
@@ -106,6 +115,7 @@ impl CoreClient {
             "dataDir": data_dir.to_string_lossy(),
             "platform": "windows",
             "version": version,
+            "playerOnly": player_only,
         })
         .to_string();
 

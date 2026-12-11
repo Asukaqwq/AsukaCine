@@ -104,7 +104,12 @@ fn run_player_window_mode(core: CoreClient, data_dir: PathBuf, spec_path: PathBu
             }
         }
     }
-    if let Ok(p) = core.prefs_get_prefs(json!({})) {
+    if let Some(ref lp) = spec.init_prefs {
+        overlay_ui.set_volume(lp.volume.clamp(0.0, 130.0));
+        if !lp.initial_title.is_empty() {
+            host_ui.set_window_title(lp.initial_title.clone().into());
+        }
+    } else if let Ok(p) = core.prefs_get_prefs(json!({})) {
         if let Some(v) = p.get("player_volume").and_then(Value::as_f64) {
             overlay_ui.set_volume((v as f32).clamp(0.0, 130.0));
         }
@@ -142,16 +147,26 @@ fn run_player_window_mode(core: CoreClient, data_dir: PathBuf, spec_path: PathBu
         context_target: Arc::new(RwLock::new(ContextTarget::default())),
         app_version: LP_VERSION.to_string(),
     };
-    ctx.load_local_progress_from_disk();
-    if let Ok(pb) = core.player_get_playback_prefs(json!({})) {
-        if let Some(sc_map) = pb.get("shortcuts").and_then(Value::as_object) {
-            if let Ok(mut reg) = ctx.shortcuts.write() {
-                reg.load_overrides(sc_map);
+    if spec.mode == "local_file" {
+        ctx.load_local_progress_from_disk();
+    }
+    // 快捷键覆写异步加载，绝不阻塞播放窗口显示与首帧起播
+    {
+        let core_sc = core.clone();
+        let shortcuts_arc = Arc::clone(&ctx.shortcuts);
+        std::thread::spawn(move || {
+            if let Ok(pb) = core_sc.player_get_playback_prefs(json!({})) {
+                if let Some(sc_map) = pb.get("shortcuts").and_then(Value::as_object) {
+                    if let Ok(mut reg) = shortcuts_arc.write() {
+                        reg.load_overrides(sc_map);
+                    }
+                }
             }
-        }
+        });
     }
 
-    let player_ctrl = PlayerController::new_standalone(&ctx, &host_ui, &overlay_ui);
+    let player_ctrl =
+        PlayerController::new_standalone(&ctx, &host_ui, &overlay_ui, spec.init_prefs.clone());
     {
         let c = ctx.clone();
         let ctrl_ev = player_ctrl.clone();
@@ -313,7 +328,7 @@ fn run_player_window_mode(core: CoreClient, data_dir: PathBuf, spec_path: PathBu
                 if rx.recv().unwrap_or(true) {
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
         });
     }
@@ -339,8 +354,11 @@ fn main() -> Result<()> {
     };
     let core_dll = find_core_dll()?;
     let data_dir = resolve_data_dir()?;
-    crate::core::metacache::init(&data_dir);
-    let core = CoreClient::start(&core_dll, &data_dir, LP_VERSION)?;
+    let is_player_window = player_window_arg.is_some();
+    if !is_player_window {
+        crate::core::metacache::init(&data_dir);
+    }
+    let core = CoreClient::start_with_options(&core_dll, &data_dir, LP_VERSION, is_player_window)?;
 
     if let Some(spec_path) = player_window_arg {
         return run_player_window_mode(core, data_dir, spec_path);
@@ -2032,7 +2050,7 @@ fn main() -> Result<()> {
                     if rx.recv().unwrap_or(true) {
                         break;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
             });
         }

@@ -60,9 +60,11 @@ impl VideoSurfaceHost {
         }
     }
 
-    pub fn attach(&mut self, parent_hwnd: isize, core: &CoreClient, w: i32, h: i32) {
+    /// 在 UI 线程快速创建并定位 Win32 视频子窗（<1ms），不阻塞于 mpv D3D11 初始化；
+    /// 返回 `(video_hwnd, already_bound)`，调用方可在后台线程执行 `bind_surface` 后回写 `mark_bound`。
+    pub fn ensure_window(&mut self, parent_hwnd: isize, w: i32, h: i32) -> (isize, bool) {
         if parent_hwnd == 0 {
-            return;
+            return (0, false);
         }
         let parent = HWND(parent_hwnd as *mut std::ffi::c_void);
         if self.video_hwnd == 0 {
@@ -104,10 +106,26 @@ impl VideoSurfaceHost {
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
-            if !self.bound {
-                let rc = core.set_surface(SURFACE_KIND_HWND, self.video_hwnd, w.max(1), h.max(1));
-                self.bound = rc == 0;
-            }
+        }
+        (self.video_hwnd, self.bound)
+    }
+
+    pub fn bind_surface(core: &CoreClient, video_hwnd: isize, w: i32, h: i32) -> bool {
+        if video_hwnd == 0 {
+            return false;
+        }
+        core.set_surface(SURFACE_KIND_HWND, video_hwnd, w.max(1), h.max(1)) == 0
+    }
+
+    pub fn mark_bound(&mut self, ok: bool) {
+        self.bound = ok;
+    }
+
+    #[allow(dead_code)]
+    pub fn attach(&mut self, parent_hwnd: isize, core: &CoreClient, w: i32, h: i32) {
+        let (vh, already) = self.ensure_window(parent_hwnd, w, h);
+        if vh != 0 && !already {
+            self.bound = Self::bind_surface(core, vh, w, h);
         }
     }
 

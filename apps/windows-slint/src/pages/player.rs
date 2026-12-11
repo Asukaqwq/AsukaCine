@@ -117,6 +117,29 @@ pub enum PlayTarget {
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct PlayerLaunchPrefs {
+    pub volume: f32,
+    pub danmaku_enabled: bool,
+    pub danmaku_opacity: f32,
+    pub danmaku_area: f32,
+    pub danmaku_scale: f32,
+    pub danmaku_speed: f32,
+    pub danmaku_top_lines: i32,
+    pub danmaku_bottom_lines: i32,
+    pub danmaku_merge: bool,
+    pub danmaku_bold: bool,
+    pub danmaku_heatmap: bool,
+    pub skip_auto: bool,
+    pub sub_scale: f32,
+    pub sub_position: i32,
+    pub default_speed: f64,
+    #[serde(default)]
+    pub initial_title: String,
+    #[serde(default)]
+    pub initial_subtitle: String,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PlayerLaunchSpec {
     pub mode: String, // "item" | "downloaded" | "local_file"
     pub item_id: String,
@@ -129,10 +152,50 @@ pub struct PlayerLaunchSpec {
     pub selected_audio_index: Option<String>,
     pub selected_sub_index: Option<String>,
     pub detail_season_episodes: Vec<super::detail::DetailEpisodeMeta>,
+    #[serde(default)]
+    pub init_prefs: Option<PlayerLaunchPrefs>,
 }
 
 impl PlayerLaunchSpec {
     fn from_ctx(ctx: &AppCtx, mode: &str) -> Self {
+        let init_prefs = ctx.ui.upgrade().map(|ui| {
+            let vol = ctx
+                .overlay_ui
+                .upgrade()
+                .map(|ov| ov.get_volume().clamp(0.0, 130.0))
+                .unwrap_or(100.0);
+            let initial_title = if ui.get_current_route().as_str() == "detail" {
+                ui.get_detail_title().to_string()
+            } else {
+                String::new()
+            };
+            PlayerLaunchPrefs {
+                volume: vol,
+                danmaku_enabled: ui.get_pref_danmaku_enabled(),
+                danmaku_opacity: (ui.get_pref_danmaku_opacity() / 100.0).clamp(0.1, 1.0),
+                danmaku_area: ui.get_pref_danmaku_area().clamp(0.1, 1.0),
+                danmaku_scale: ui.get_pref_danmaku_scale().clamp(0.2, 4.0),
+                danmaku_speed: ui.get_pref_danmaku_speed().clamp(0.2, 4.0),
+                danmaku_top_lines: ui.get_pref_danmaku_top_lines().clamp(0, 999),
+                danmaku_bottom_lines: ui.get_pref_danmaku_bottom_lines().clamp(0, 999),
+                danmaku_merge: ui.get_pref_danmaku_merge(),
+                danmaku_bold: ui.get_pref_danmaku_bold(),
+                danmaku_heatmap: ui.get_pref_danmaku_heatmap(),
+                skip_auto: ui.get_pref_skip_auto(),
+                sub_scale: ui.get_pref_sub_scale().clamp(0.5, 2.0),
+                sub_position: (ui.get_pref_sub_position().round() as i32).clamp(0, 150),
+                default_speed: ui
+                    .get_pref_default_speed()
+                    .as_str()
+                    .trim()
+                    .trim_end_matches('x')
+                    .parse::<f64>()
+                    .unwrap_or(1.0)
+                    .clamp(0.25, 4.0),
+                initial_title,
+                initial_subtitle: String::new(),
+            }
+        });
         Self {
             mode: mode.to_string(),
             item_id: String::new(),
@@ -165,6 +228,7 @@ impl PlayerLaunchSpec {
                 .read()
                 .map(|v| v.clone())
                 .unwrap_or_default(),
+            init_prefs,
         }
     }
 }
@@ -234,21 +298,24 @@ pub struct PlayerController {
     last_tracks: Arc<RwLock<Vec<TrackRecord>>>,
     season_tracks: Arc<RwLock<HashMap<String, SeasonTrackPref>>>,
     overlay_drop_installed: Mutex<bool>,
+    /// 独立播放窗启动时从主进程透传的偏好快照（免去子进程起窗阶段的 6 次同步 FFI 往返）
+    launch_prefs: Option<PlayerLaunchPrefs>,
     /// 退出软件前先在 UI 线程瞬时隐藏所有窗口并暂存待上报位置，由事件循环结束后的 stop_for_exit 同步落盘
     pending_exit_stop_pos: Mutex<Option<f64>>,
 }
 
 impl PlayerController {
     pub fn new(ctx: &AppCtx, overlay: &PlayerOverlayWindow) -> Arc<Self> {
-        Self::new_inner(ctx, None, overlay)
+        Self::new_inner(ctx, None, overlay, None)
     }
 
     pub fn new_standalone(
         ctx: &AppCtx,
         host_ui: &PlayerHostWindow,
         overlay: &PlayerOverlayWindow,
+        launch_prefs: Option<PlayerLaunchPrefs>,
     ) -> Arc<Self> {
-        Self::new_inner(ctx, Some(host_ui.as_weak()), overlay)
+        Self::new_inner(ctx, Some(host_ui.as_weak()), overlay, launch_prefs)
     }
 
     fn is_standalone(&self) -> bool {
@@ -271,6 +338,7 @@ impl PlayerController {
         ctx: &AppCtx,
         host_ui: Option<slint::Weak<PlayerHostWindow>>,
         overlay: &PlayerOverlayWindow,
+        launch_prefs: Option<PlayerLaunchPrefs>,
     ) -> Arc<Self> {
         let ctrl = Arc::new(Self {
             host: Mutex::new(VideoSurfaceHost::new()),
@@ -317,6 +385,7 @@ impl PlayerController {
             last_tracks: Arc::new(RwLock::new(Vec::new())),
             season_tracks: Arc::new(RwLock::new(HashMap::new())),
             overlay_drop_installed: Mutex::new(false),
+            launch_prefs,
             pending_exit_stop_pos: Mutex::new(None),
         });
 
@@ -2036,7 +2105,7 @@ impl PlayerController {
             return;
         }
 
-        let Some(parent_hwnd) = self.prepare_surface(ctx) else {
+        let Some((parent_hwnd, _bind_handle)) = self.prepare_surface(ctx) else {
             return;
         };
         // 仅当详情页预选轨道与当前播放 item_id 匹配时消费并立刻清空，绝不串台污染下一部片
@@ -2055,26 +2124,45 @@ impl PlayerController {
         } else {
             None
         };
-        let ctx_bg = ctx.clone();
-        let ctrl_bg = Arc::clone(self);
 
-        std::thread::spawn(move || {
-            let mut dm_title = String::new();
-            let mut dm_alt_titles: Vec<String> = Vec::new();
-            let mut dm_file_name = String::new();
-            let mut dm_season_no: Option<i64> = None;
-            let mut dm_episode_no: Option<i64> = None;
-            let mut dm_genres: Vec<String> = Vec::new();
-            let mut dm_bgm_id: Option<i64> = None;
-            let mut series_id = String::new();
-            let mut season_id = String::new();
-            let mut runtime_secs = 0.0f64;
-            let mut movie_parts: Vec<Value> = Vec::new();
+        {
+            let mut act = self.active_item.write().unwrap();
+            act.item_id = item_id.clone();
+            act.server = sess.server.clone();
+            act.series_id.clear();
+            act.season_id.clear();
+            act.local_path.clear();
+        }
 
-            if let Ok(detail) = ctx_bg
-                .core
-                .emby_item_detail(sess.to_args_with(json!({ "item_id": item_id })))
-            {
+        // 并发线 A：立即拉取条目详情并补齐标题、章节、选集抽屉与弹幕，绝不阻塞 player_play 首帧起播
+        {
+            let ctx_meta = ctx.clone();
+            let ctrl_meta = Arc::clone(self);
+            let sess_meta = sess.clone();
+            let item_meta = item_id.clone();
+            std::thread::spawn(move || {
+                let Ok(detail) = ctx_meta
+                    .core
+                    .emby_item_detail(sess_meta.to_args_with(json!({ "item_id": item_meta })))
+                else {
+                    return;
+                };
+                // 若用户在详情返回前已切换下一集/停播，放弃陈旧元数据写入
+                let still_same = ctrl_meta
+                    .active_item
+                    .read()
+                    .map(|a| a.item_id == item_meta)
+                    .unwrap_or(false);
+                if !still_same {
+                    return;
+                }
+
+                let mut dm_alt_titles: Vec<String> = Vec::new();
+                let mut dm_season_no: Option<i64> = None;
+                let mut dm_episode_no: Option<i64> = None;
+                let mut dm_genres: Vec<String> = Vec::new();
+                let mut movie_parts: Vec<Value> = Vec::new();
+
                 if let Some(parts) = detail
                     .get("additional_parts")
                     .and_then(Value::as_array)
@@ -2086,10 +2174,10 @@ impl PlayerController {
                 let series = str_field(&detail, "series_name");
                 let raw_type = str_field(&detail, "type_");
                 let orig_title = str_field(&detail, "original_title");
-                dm_file_name = str_field(&detail, "file_name");
-                series_id = str_field(&detail, "series_id");
-                season_id = str_field(&detail, "season_id");
-                runtime_secs = detail
+                let dm_file_name = str_field(&detail, "file_name");
+                let series_id = str_field(&detail, "series_id");
+                let season_id = str_field(&detail, "season_id");
+                let runtime_secs = detail
                     .get("runtime_secs")
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0);
@@ -2098,7 +2186,7 @@ impl PlayerController {
                     dm_season_no = detail.get("season_no").and_then(Value::as_i64);
                     dm_episode_no = detail.get("episode_no").and_then(Value::as_i64);
                 }
-                dm_bgm_id = detail.get("bgm_id").and_then(Value::as_i64).filter(|n| *n > 0);
+                let dm_bgm_id = detail.get("bgm_id").and_then(Value::as_i64).filter(|n| *n > 0);
                 if let Some(gs) = detail.get("genres").and_then(Value::as_array) {
                     dm_genres.extend(gs.iter().filter_map(Value::as_str).map(String::from));
                 }
@@ -2113,7 +2201,7 @@ impl PlayerController {
                 } else {
                     (series.clone(), name.clone())
                 };
-                dm_title = if series.is_empty() {
+                let dm_title = if series.is_empty() {
                     name
                 } else {
                     if !name.is_empty() && name != series {
@@ -2121,8 +2209,17 @@ impl PlayerController {
                     }
                     series
                 };
-                let ov_weak = ctrl_bg.overlay.clone();
-                let host_weak = ctrl_bg.host_ui.clone();
+
+                {
+                    let mut act = ctrl_meta.active_item.write().unwrap();
+                    if act.item_id == item_meta {
+                        act.series_id = series_id.clone();
+                        act.season_id = season_id.clone();
+                    }
+                }
+
+                let ov_weak = ctrl_meta.overlay.clone();
+                let host_weak = ctrl_meta.host_ui.clone();
                 let dm_query_default = dm_title.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(hw) = host_weak.as_ref().and_then(|w| w.upgrade()) {
@@ -2141,17 +2238,72 @@ impl PlayerController {
                         }
                     }
                 });
-            }
 
-            {
-                let mut act = ctrl_bg.active_item.write().unwrap();
-                act.item_id = item_id.clone();
-                act.server = sess.server.clone();
-                act.series_id = series_id.clone();
-                act.season_id = season_id.clone();
-                act.local_path.clear();
-            }
+                // 章节与片头片尾 / 选集抽屉 / 弹幕各自并行拉取，不再互相阻塞
+                {
+                    let c_ch = ctx_meta.clone();
+                    let ctrl_ch = Arc::clone(&ctrl_meta);
+                    let id_ch = item_meta.clone();
+                    std::thread::spawn(move || {
+                        ctrl_ch.load_chapters(&c_ch, &id_ch, runtime_secs);
+                    });
+                }
+                if !season_id.is_empty() || !series_id.is_empty() {
+                    let target_parent = if !season_id.is_empty() {
+                        season_id
+                    } else {
+                        series_id
+                    };
+                    ctrl_meta.load_episode_drawer(&ctx_meta, &sess_meta, &target_parent, &item_meta);
+                } else if movie_parts.len() > 1 {
+                    // #68: 多 CD 电影装入分段队列，支持选段播放与 CD1 播完自动连播 CD2
+                    ctrl_meta.load_parts_drawer(&ctx_meta, &sess_meta, &movie_parts, &item_meta);
+                }
 
+                if !dm_title.is_empty() {
+                    let mut input = json!({ "title": dm_title });
+                    if !dm_alt_titles.is_empty() {
+                        input["alt_titles"] = json!(dm_alt_titles);
+                    }
+                    if !dm_file_name.is_empty() {
+                        input["file_name"] = json!(dm_file_name);
+                    }
+                    if let Some(sn) = dm_season_no {
+                        input["season_no"] = json!(sn);
+                    }
+                    if let Some(en) = dm_episode_no {
+                        input["episode_no"] = json!(en);
+                    }
+                    if runtime_secs > 1.0 {
+                        input["duration_secs"] = json!(runtime_secs);
+                    }
+                    if !dm_genres.is_empty() {
+                        input["genres"] = json!(dm_genres);
+                    }
+                    if let Some(bgm) = dm_bgm_id {
+                        input["bgm_id"] = json!(bgm);
+                    }
+                    if let Ok(items) = ctx_meta
+                        .core
+                        .danmaku_auto_load(json!({ "input": input }))
+                    {
+                        let still_now = ctrl_meta
+                            .active_item
+                            .read()
+                            .map(|a| a.item_id == item_meta)
+                            .unwrap_or(false);
+                        if still_now {
+                            ctrl_meta.apply_danmaku_items(&ctx_meta, items);
+                        }
+                    }
+                }
+            });
+        }
+
+        // 并发线 B（起播关键路径）：零等待直发 player_play，与后台 mpv D3D11 初始化及详情请求三路重叠
+        let ctx_bg = ctx.clone();
+        let ctrl_bg = Arc::clone(self);
+        std::thread::spawn(move || {
             let mut play_args = json!({
                 "item_id": item_id,
                 "resume_secs": resume_override,
@@ -2181,31 +2333,11 @@ impl PlayerController {
                 ctrl_bg.show_resume_prompt(actual_resume);
             }
 
-            // 并发补齐: 轨道 / 章节与片头片尾 / 版本列表 / 全量分页选集 / 完整弹幕匹配
-            {
-                let c_ch = ctx_bg.clone();
-                let ctrl_ch = Arc::clone(&ctrl_bg);
-                let id_ch = item_id.clone();
-                std::thread::spawn(move || {
-                    ctrl_ch.load_chapters(&c_ch, &id_ch, runtime_secs);
-                });
-            }
             let persisted_aspect = load_persisted_aspect(&ctx_bg.data_dir);
             if persisted_aspect != "auto" {
                 apply_aspect_ratio(&ctx_bg, &persisted_aspect);
             }
             ctrl_bg.load_versions(&ctx_bg, &sess, &item_id, &ms_id);
-            if !season_id.is_empty() || !series_id.is_empty() {
-                let target_parent = if !season_id.is_empty() {
-                    season_id
-                } else {
-                    series_id
-                };
-                ctrl_bg.load_episode_drawer(&ctx_bg, &sess, &target_parent, &item_id);
-            } else if movie_parts.len() > 1 {
-                // #68: 多 CD 电影装入分段队列，支持选段播放与 CD1 播完自动连播 CD2
-                ctrl_bg.load_parts_drawer(&ctx_bg, &sess, &movie_parts, &item_id);
-            }
 
             std::thread::sleep(Duration::from_millis(450));
             ctrl_bg.refresh_tracks(&ctx_bg);
@@ -2219,37 +2351,6 @@ impl PlayerController {
             } else {
                 // 若未在详情页显式覆写，则自动还原该季/剧记住的手动音轨/主字幕/第二字幕选择
                 ctrl_bg.apply_remembered_season_tracks(&ctx_bg);
-            }
-
-            if !dm_title.is_empty() {
-                let mut input = json!({ "title": dm_title });
-                if !dm_alt_titles.is_empty() {
-                    input["alt_titles"] = json!(dm_alt_titles);
-                }
-                if !dm_file_name.is_empty() {
-                    input["file_name"] = json!(dm_file_name);
-                }
-                if let Some(sn) = dm_season_no {
-                    input["season_no"] = json!(sn);
-                }
-                if let Some(en) = dm_episode_no {
-                    input["episode_no"] = json!(en);
-                }
-                if runtime_secs > 1.0 {
-                    input["duration_secs"] = json!(runtime_secs);
-                }
-                if !dm_genres.is_empty() {
-                    input["genres"] = json!(dm_genres);
-                }
-                if let Some(bgm) = dm_bgm_id {
-                    input["bgm_id"] = json!(bgm);
-                }
-                if let Ok(items) = ctx_bg
-                    .core
-                    .danmaku_auto_load(json!({ "input": input }))
-                {
-                    ctrl_bg.apply_danmaku_items(&ctx_bg, items);
-                }
             }
             let _ = parent_hwnd;
         });
@@ -2265,12 +2366,15 @@ impl PlayerController {
             }
             return;
         }
-        let Some(_) = self.prepare_surface(ctx) else {
+        let Some((_, bind_handle)) = self.prepare_surface(ctx) else {
             return;
         };
         let ctx_bg = ctx.clone();
         let ctrl_bg = Arc::clone(self);
         std::thread::spawn(move || {
+            if let Some(h) = bind_handle {
+                let _ = h.join();
+            }
             if let Err(e) = ctx_bg.core.player_play_local(json!({
                 "id": download_id,
                 "resume_secs": 0,
@@ -2351,7 +2455,7 @@ impl PlayerController {
             }
             return;
         }
-        let Some(_) = self.prepare_surface(ctx) else {
+        let Some((_, bind_handle)) = self.prepare_surface(ctx) else {
             return;
         };
         let file_name = Path::new(&path)
@@ -2393,6 +2497,9 @@ impl PlayerController {
         let ctx_bg = ctx.clone();
         let ctrl_bg = Arc::clone(self);
         std::thread::spawn(move || {
+            if let Some(h) = bind_handle {
+                let _ = h.join();
+            }
             if let Err(e) = ctx_bg.core.player_play_url(json!({
                 "url": path,
                 "title": file_name,
@@ -2420,7 +2527,10 @@ impl PlayerController {
         });
     }
 
-    fn prepare_surface(self: &Arc<Self>, ctx: &AppCtx) -> Option<isize> {
+    fn prepare_surface(
+        self: &Arc<Self>,
+        ctx: &AppCtx,
+    ) -> Option<(isize, Option<std::thread::JoinHandle<()>>)> {
         let parent_hwnd = self.with_host_window(ctx, |win| hwnd_from_slint_window(win)).flatten();
         let Some(parent_hwnd) = parent_hwnd else {
             ctx.toast("无法获取 Win32 窗口句柄", true);
@@ -2465,6 +2575,23 @@ impl PlayerController {
                     .unwrap_or(1.0)
                     .clamp(0.25, 4.0),
             )
+        } else if let Some(ref lp) = self.launch_prefs {
+            (
+                lp.danmaku_enabled,
+                lp.danmaku_opacity.clamp(0.1, 1.0),
+                lp.danmaku_area.clamp(0.1, 1.0),
+                lp.danmaku_scale.clamp(0.2, 4.0),
+                lp.danmaku_speed.clamp(0.2, 4.0),
+                lp.danmaku_top_lines.clamp(0, 999),
+                lp.danmaku_bottom_lines.clamp(0, 999),
+                lp.danmaku_merge,
+                lp.danmaku_bold,
+                lp.danmaku_heatmap,
+                lp.skip_auto,
+                lp.sub_scale.clamp(0.5, 2.0),
+                lp.sub_position.clamp(0, 150),
+                lp.default_speed.clamp(0.25, 4.0),
+            )
         } else {
             let prefs = ctx.core.prefs_get_prefs(json!({})).unwrap_or(Value::Null);
             let pb = ctx.core.player_get_playback_prefs(json!({})).unwrap_or(Value::Null);
@@ -2508,10 +2635,23 @@ impl PlayerController {
             ui.set_playing_active(true);
         }
         let (w, h) = client_size(parent_hwnd);
-        {
+        // 仅在 UI 线程做 <1ms 的 Win32 子窗创建，把耗时的 mpv D3D11/gpu-next 初始化移至后台与网络取流并发
+        let (video_hwnd, already_bound) = {
             let mut host = self.host.lock().unwrap();
-            host.attach(parent_hwnd, &ctx.core, w, h);
-        }
+            host.ensure_window(parent_hwnd, w, h)
+        };
+        let bind_handle = if video_hwnd != 0 && !already_bound {
+            let core_bind = ctx.core.clone();
+            let ctrl_bind = Arc::clone(self);
+            Some(std::thread::spawn(move || {
+                let ok = VideoSurfaceHost::bind_surface(&core_bind, video_hwnd, w, h);
+                if let Ok(mut host) = ctrl_bind.host.lock() {
+                    host.mark_bound(ok);
+                }
+            }))
+        } else {
+            None
+        };
         {
             let mut ck = self.clock.lock().unwrap();
             ck.base_pos = 0.0;
@@ -2554,8 +2694,14 @@ impl PlayerController {
         let host_is_max = self
             .with_host_window(ctx, |win| win_chrome::is_maximized(win))
             .unwrap_or(false);
+        let init_title = self
+            .launch_prefs
+            .as_ref()
+            .map(|p| p.initial_title.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("正在缓冲...");
         if let Some(ov) = self.overlay.upgrade() {
-            ov.set_media_title("正在缓冲...".into());
+            ov.set_media_title(init_title.into());
             ov.set_media_subtitle("".into());
             ov.set_top_bar_visible(false);
             ov.set_bottom_bar_visible(false);
@@ -2770,7 +2916,7 @@ impl PlayerController {
             });
         }
 
-        Some(parent_hwnd)
+        Some((parent_hwnd, bind_handle))
     }
 
     fn relayout_danmaku(&self, ctx: &AppCtx) {

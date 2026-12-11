@@ -82,7 +82,36 @@ func goStr(p *C.char) string {
 // 它天然向后兼容 —— 旧库里没有这个符号,**这件事本身就是信号**。
 //
 // localServer 是本地数据通道(SPEC §6)。lp_init 起、lp_shutdown 停。
-var localServer *localserve.Server
+var (
+	localServerMu     sync.Mutex
+	localServer       *localserve.Server
+	localServerClosed bool
+)
+
+func startLocalServeAndSync(syncAllowlist bool) {
+	srv, err := localserve.Start()
+	if err != nil {
+		bus.Logf("error", "本地数据通道起不来(图片将全部为空): %v", err)
+		return
+	}
+	localServerMu.Lock()
+	if localServerClosed {
+		localServerMu.Unlock()
+		_ = srv.Close()
+		return
+	}
+	localServer = srv
+	localServerMu.Unlock()
+
+	localserve.SetDefault(srv)
+	if syncAllowlist {
+		account.SyncImageAllowlist()
+	}
+	bus.Emit("localserve.ready", map[string]string{
+		"baseUrl": srv.BaseURL(),
+		"token":   srv.Token,
+	}, "")
+}
 
 //export lp_abi_version
 func lp_abi_version() C.int32_t { return C.int32_t(LP_ABI) }
@@ -97,9 +126,10 @@ func lp_init(configJSON *C.char) (ret C.int32_t) {
 	cfg := goStr(configJSON) // 立刻拷贝:返回后这个指针就失效了
 	initOnce.Do(func() {
 		var hostCfg struct {
-			DataDir  string `json:"dataDir"`
-			Platform string `json:"platform"`
-			Version  string `json:"version"`
+			DataDir    string `json:"dataDir"`
+			Platform   string `json:"platform"`
+			Version    string `json:"version"`
+			PlayerOnly bool   `json:"playerOnly"`
 		}
 		_ = json.Unmarshal([]byte(cfg), &hostCfg)
 
@@ -128,23 +158,31 @@ func lp_init(configJSON *C.char) (ret C.int32_t) {
 		// ★ 全部命令走**唯一入口**(见 core/commands 的包注释:两处手写清单会静默漂移)
 		commands.RegisterAll(system.Version)
 
-		// ★ 起本地 HTTP 数据通道(SPEC §6)。地址和 token 通过**首个事件**告知宿主 ——
-		//   三端的图片加载器要拿它拼 `/img?src=`,拿不到就是「一张图都没有」。
-		//   起不来不算致命:命令通道照走,只是图片全空。所以只记 error 不 return。
-		if srv, err := localserve.Start(); err != nil {
-			bus.Logf("error", "本地数据通道起不来(图片将全部为空): %v", err)
-		} else {
-			localServer = srv
-			localserve.SetDefault(srv)
-			bus.Emit("localserve.ready", map[string]string{
-				"baseUrl": srv.BaseURL(),
-				"token":   srv.Token,
-			}, "")
-		}
-
 		if err := paths.EnsureDirs(); err != nil {
 			bus.Logf("error", "建数据目录失败: %v", err)
 		}
+
+		if hostCfg.PlayerOnly {
+			// 独立播放窗极速通道：跳过屏蔽表、旧安装迁移、JS 插件宿主、自动更新与 PowerShell 快捷方式体检，
+			// 并将选集抽屉缩略图所需的 localserve 挪至后台异步启动，避免阻塞起窗与起播。
+			if _, err := config.Load(); err != nil {
+				bus.Logf("error", "配置加载失败(不会退回空配置): %v", err)
+			}
+			if u := config.Current().ProxyConf().ProxyURL(); u != "" {
+				httpx.SetProxy(u)
+				bus.Logf("info", "已启用出网代理(回环地址不走代理)")
+			}
+			go startLocalServeAndSync(true)
+			bus.Logf("info", "核心层已启动(播放窗极速模式) ABI=%d 平台=%s 数据根=%s 命令=%d 条",
+				LP_ABI, hostCfg.Platform, paths.Root(), len(bus.Commands()))
+			return
+		}
+
+		// ★ 起本地 HTTP 数据通道(SPEC §6)。地址和 token 通过**首个事件**告知宿主 ——
+		//   三端的图片加载器要拿它拼 `/img?src=`,拿不到就是「一张图都没有」。
+		//   起不来不算致命:命令通道照走,只是图片全空。所以只记 error 不 return。
+		startLocalServeAndSync(false)
+
 		/* ★ 屏蔽名单开机读一次。不读的话它只是一个包级切片 ——
 		   重启就空,表现是「屏蔽过的东西第二天自己回来了」。
 		   必须排在 paths.SetRoot 之后(它要按数据根拼路径),
@@ -264,9 +302,13 @@ func lp_shutdown() {
 	// 插件 KV 在运行时内存里批量落盘,退出时不卸下运行时就丢最后半秒的写入
 	plugin.Default().Shutdown()
 	// ★ 停在 bus.Shutdown 之前:队列一发 EOF 消费者就走了,再有日志也没人收。
-	if localServer != nil {
-		_ = localServer.Close()
-		localServer = nil
+	localServerMu.Lock()
+	localServerClosed = true
+	srv := localServer
+	localServer = nil
+	localServerMu.Unlock()
+	if srv != nil {
+		_ = srv.Close()
 	}
 	bus.Shutdown()
 }
