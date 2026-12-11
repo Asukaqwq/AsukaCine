@@ -184,15 +184,15 @@ export component HomePage inherits Rectangle {
 
         body := VerticalLayout {
             width: root.width;
-            padding-top: Theme.topbar-h + 14px;
-            padding-left: 14px;
-            padding-right: 14px;
+            padding-top: Theme.topbar-h + 16px;
+            padding-left: 24px;
+            padding-right: 24px;
             padding-bottom: 52px;
             spacing: 28px;
 
             // ── 有界双 16:9 Hero 舞台：左侧大 16:9 主卡 + 右侧 3 张 16:9 待轮换卡 + 跨区滑入放大过渡层 ──
             hero-stage := Rectangle {
-                property <length> stage-w: max(820px, root.width - 28px);
+                property <length> stage-w: max(820px, root.width - 48px);
                 property <length> col-gap: 14px;
                 property <length> row-gap: 10px;
                 // 几何恒等式：左侧主图与右侧 3 张轮换卡双双严格满足 16:9 黄金比例
@@ -271,8 +271,8 @@ export component HomePage inherits Rectangle {
                         background: @linear-gradient(180deg, #00000000 0%, #0000006B 52%, #000000E0 100%);
                     }
 
-                    // 右上角轻量切页与刷新控制组
-                    HorizontalLayout {
+                    // 右上角轻量切页控制组（刷新已常驻全局顶栏）
+                    if root.hero-count > 1: HorizontalLayout {
                         x: parent.width - self.width - 16px;
                         y: 16px;
                         width: self.preferred-width;
@@ -280,7 +280,7 @@ export component HomePage inherits Rectangle {
                         spacing: 6px;
                         alignment: end;
 
-                        if root.hero-count > 1: CircleIconButton {
+                        CircleIconButton {
                             size: 32px;
                             icon-size: 14px;
                             on-dark-media: true;
@@ -288,20 +288,12 @@ export component HomePage inherits Rectangle {
                             clicked => { root.hero-prev(); }
                         }
 
-                        if root.hero-count > 1: CircleIconButton {
+                        CircleIconButton {
                             size: 32px;
                             icon-size: 14px;
                             on-dark-media: true;
                             icon: @image-url("../icons/chevron-right.svg");
                             clicked => { root.hero-next(); }
-                        }
-
-                        CircleIconButton {
-                            icon: @image-url("../icons/refresh.svg");
-                            size: 32px;
-                            icon-size: 14px;
-                            on-dark-media: true;
-                            clicked => { root.refresh(); }
                         }
                     }
 

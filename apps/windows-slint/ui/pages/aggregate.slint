@@ -22,8 +22,8 @@ export component AggregatePage inherits Rectangle {
         body := VerticalLayout {
             width: root.width;
             padding-top: Theme.topbar-h + 20px;
-            padding-left: 20px;
-            padding-right: 20px;
+            padding-left: 24px;
+            padding-right: 24px;
             padding-bottom: 52px;
             spacing: 18px;
 
@@ -231,7 +231,7 @@ export component AggregatePage inherits Rectangle {
                             font-weight: 600;
                         }
                         TouchArea {
-                            height: 196px;
+                            height: 224px;
                             width: 100%;
                             scroll-event(ev) => {
                                 if agg-fl.content-width <= agg-fl.width || ev.delta-y == 0px {
@@ -246,15 +246,15 @@ export component AggregatePage inherits Rectangle {
                                 accept
                             }
                             agg-fl := Flickable {
-                                height: 196px;
+                                height: 224px;
                                 width: 100%;
                                 interactive: true;
-                                content-height: 196px;
+                                content-height: 224px;
                                 content-width: agg-row.preferred-width;
                                 animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                                 agg-row := HorizontalLayout {
                                     y: 0px;
-                                    height: 196px;
+                                    height: 224px;
                                     spacing: 16px;
                                     alignment: start;
                                     for it in card.resume-items: CinemaContinueCard {

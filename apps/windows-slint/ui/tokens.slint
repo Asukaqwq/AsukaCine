@@ -13,7 +13,7 @@ export global Theme {
     out property <color> surface:        preset == "vidhub-dark" ? #17191E : preset == "vidhub-light" ? #FFFFFF : dark ? #141414   : #F5F5F7;
     out property <color> surface-card:   preset == "vidhub-dark" ? #17191E : preset == "vidhub-light" ? #FFFFFF : dark ? #141414   : #FFFFFF;
     out property <color> surface-hover:  preset == "vidhub-dark" ? #22262F : preset == "vidhub-light" ? #E8E8ED : dark ? #1F1F22   : #EBEBF0;
-    out property <color> surface-glass:  preset == "vidhub-dark" ? #12141AE8 : preset == "vidhub-light" ? #F2F2F7EB : dark ? #101012E6 : #FFFFFFE8;
+    out property <color> surface-glass:  preset == "vidhub-dark" ? #191C24 : preset == "vidhub-light" ? #FFFFFF : dark ? #161619 : #FFFFFF;
     out property <color> surface-pill:   preset == "vidhub-dark" ? #FFFFFF14 : preset == "vidhub-light" ? #0000000A : dark ? #FFFFFF12 : #0000000A;
     out property <color> surface-pill-h: preset == "vidhub-dark" ? #FFFFFF22 : preset == "vidhub-light" ? #00000014 : dark ? #FFFFFF20 : #00000014;
     out property <color> chip-bg:        preset == "vidhub-dark" ? #17191ED8 : preset == "vidhub-light" ? #FFFFFFE6 : dark ? #141414CC : #FFFFFFD8;
@@ -41,6 +41,7 @@ export global Theme {
     out property <color> accent-border:  preset == "vidhub-dark" ? #0A84FF66 : preset == "vidhub-light" ? #007AFF44 : dark ? #FFFFFF44 : #00000033;
     out property <color> progress-track: preset == "vidhub-dark" ? #FFFFFF26 : preset == "vidhub-light" ? #00000018 : dark ? #FFFFFF26 : #00000018;
     out property <color> progress-fill:  preset == "vidhub-dark" ? #0A84FF : preset == "vidhub-light" ? #007AFF : dark ? #FFFFFF   : #1D1D1F;
+    out property <color> media-progress: preset == "vidhub-dark" ? #0A84FF : preset == "vidhub-light" ? #007AFF : #FFFFFF;
 
     // ── 语义色(香槟金评分/4K · 翡翠绿已看/在线 · 绯红收藏/删除) ──────
     out property <color> gold:           dark ? #D9AE5F   : #A67312;
@@ -55,7 +56,9 @@ export global Theme {
     out property <color> scrim-edge:     preset == "vidhub-dark" ? #0B0C0E   : preset == "vidhub-light" ? #F2F2F7   : dark ? #000000   : #FFFFFF;
     out property <color> scrim-mid:      preset == "vidhub-dark" ? #0B0C0E99 : preset == "vidhub-light" ? #F2F2F799 : dark ? #00000099 : #FFFFFF99;
     out property <color> scrim-clear:    preset == "vidhub-dark" ? #0B0C0E00 : preset == "vidhub-light" ? #F2F2F700 : dark ? #00000000 : #FFFFFF00;
-    out property <color> shadow-card:    dark ? #000000B0 : #00000028;
+    out property <color> scrim-modal:    dark ? #00000090 : #00000046;
+    out property <color> shadow-card:    dark ? #000000B0 : #00000024;
+    out property <color> shadow-modal:   dark ? #000000B8 : #00000032;
 
     // ── 动效时长与尺寸刻度(对齐 UI_PC.md §2.1) ───────────────────────
     out property <duration> dur-fast:    140ms;

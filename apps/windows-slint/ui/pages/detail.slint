@@ -15,6 +15,12 @@ component RectPlayButton inherits Rectangle {
     callback clicked();
     callback toggle-menu();
 
+    property <bool> use-brand-accent: Theme.preset == "vidhub-dark" || Theme.preset == "vidhub-light";
+    property <color> btn-bg: root.use-brand-accent ? Theme.primary-bg : (root.on-dark ? #FFFFFF : #1D1D1F);
+    property <color> btn-hover-bg: root.use-brand-accent ? Theme.primary-hover : (root.on-dark ? #E5E5EA : #323236);
+    property <color> btn-fg: root.use-brand-accent ? Theme.primary-text : (root.on-dark ? #000000 : #FFFFFF);
+    property <color> btn-sep: root.use-brand-accent ? #FFFFFF38 : (root.on-dark ? #00000024 : #FFFFFF30);
+
     height: 42px;
     width: max(156px, body.preferred-width);
     background: transparent;
@@ -24,9 +30,9 @@ component RectPlayButton inherits Rectangle {
         y: (ta.pressed || drop-ta.pressed) ? 2px : ((ta.has-hover || drop-ta.has-hover || root.menu-open) ? 0px : 1px);
         width: parent.width;
         height: 40px;
-        border-radius: 8px;
+        border-radius: 10px;
         clip: true;
-        background: root.on-dark ? #FFFFFF : #1D1D1F;
+        background: root.btn-bg;
         animate y { duration: 130ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
         HorizontalLayout {
@@ -37,7 +43,7 @@ component RectPlayButton inherits Rectangle {
                 horizontal-stretch: 1;
                 height: 40px;
                 background: ta.pressed || ta.has-hover
-                    ? (root.on-dark ? #E5E5EA : #323236)
+                    ? root.btn-hover-bg
                     : transparent;
                 animate background { duration: Theme.dur-fast; }
 
@@ -52,12 +58,12 @@ component RectPlayButton inherits Rectangle {
                             source: @image-url("../icons/play.svg");
                             width: 14px;
                             height: 14px;
-                            colorize: root.on-dark ? #000000 : #FFFFFF;
+                            colorize: root.btn-fg;
                         }
                     }
                     Text {
                         text: root.label;
-                        color: root.on-dark ? #000000 : #FFFFFF;
+                        color: root.btn-fg;
                         font-size: 13.5px;
                         font-weight: 700;
                         vertical-alignment: center;
@@ -75,7 +81,7 @@ component RectPlayButton inherits Rectangle {
                 width: 1px;
                 height: 20px;
                 y: 10px;
-                background: root.on-dark ? #00000024 : #FFFFFF30;
+                background: root.btn-sep;
             }
 
             // 右侧下拉切换区（展开切换内置 / 外部播放器）
@@ -83,7 +89,7 @@ component RectPlayButton inherits Rectangle {
                 width: 34px;
                 height: 40px;
                 background: root.menu-open || drop-ta.pressed || drop-ta.has-hover
-                    ? (root.on-dark ? #E5E5EA : #323236)
+                    ? root.btn-hover-bg
                     : transparent;
                 animate background { duration: Theme.dur-fast; }
 
@@ -93,7 +99,7 @@ component RectPlayButton inherits Rectangle {
                     height: 13px;
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
-                    colorize: root.on-dark ? #000000 : #FFFFFF;
+                    colorize: root.btn-fg;
                 }
 
                 drop-ta := TouchArea {
@@ -1011,7 +1017,7 @@ export component DetailPage inherits Rectangle {
                     Rectangle {
                         width: 232px;
                         height: 348px;
-                        border-radius: 8px;
+                        border-radius: Theme.radius-md;
                         clip: true;
                         background: Theme.placeholder-bg;
                         border-width: 1px;
@@ -1070,7 +1076,7 @@ export component DetailPage inherits Rectangle {
                                 y: 0;
                                 width: parent.width * clamp(root.progress, 0.0, 1.0);
                                 height: 100%;
-                                background: Theme.success;
+                                background: Theme.media-progress;
                             }
                         }
 
@@ -1083,7 +1089,7 @@ export component DetailPage inherits Rectangle {
                                 height: 48px;
                                 x: (parent.width - self.width) / 2;
                                 y: (parent.height - self.height) / 2;
-                                border-radius: 10px;
+                                border-radius: 24px;
                                 background: #FFFFFFF0;
                                 Image {
                                     source: @image-url("../icons/play.svg");
@@ -1950,7 +1956,7 @@ export component DetailPage inherits Rectangle {
         y: 0;
         width: 100%;
         height: 100%;
-        background: #00000088;
+        background: Theme.scrim-modal;
 
         // 点外部遮罩关闭弹窗
         TouchArea {
@@ -1973,12 +1979,12 @@ export component DetailPage inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: self.dlg-w;
             height: self.dlg-h;
-            border-radius: 12px;
+            border-radius: Theme.radius-lg;
             background: Theme.surface-card;
             border-width: 1px;
             border-color: Theme.border-strong;
             drop-shadow-blur: 32px;
-            drop-shadow-color: Theme.shadow-card;
+            drop-shadow-color: Theme.shadow-modal;
             clip: true;
 
             // 拦截弹窗内空白点击，防止穿透到外部遮罩

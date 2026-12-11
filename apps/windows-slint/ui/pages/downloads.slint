@@ -1,5 +1,5 @@
 import { Theme, DownloadItemData, DownloadGroupData } from "../tokens.slint";
-import { SmoothScroll } from "../components.slint";
+import { CircleIconButton, SmoothScroll } from "../components.slint";
 
 // ── 统一矩形圆角按钮（8px 圆角） ──────────────────────────────────────────────
 component DlRectBtn inherits Rectangle {
@@ -87,29 +87,32 @@ component DlMiniIconBtn inherits Rectangle {
 // ── 流媒体风格下载剧集/电影海报卡（2:3 海报 + 底部总进度条 + 剧名） ─────────────
 component DownloadPosterCard inherits Rectangle {
     in property <DownloadGroupData> group;
-    in property <length> card-width: 168px;
+    in property <length> card-width: 196px;
+    in property <bool> scrolling: false;
     callback clicked(string);
 
-    property <length> poster-h: root.card-width * 3 / 2;
-    property <length> box-y: ta.pressed ? 3px : (ta.has-hover ? 0px : 4px);
+    property <length> poster-h: root.card-width * 1.48;
+    property <bool> hovered: !root.scrolling && ta.has-hover;
+    property <length> box-y: ta.pressed ? 4px : (root.hovered ? 0px : 5px);
     animate box-y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
     width: root.card-width;
-    height: root.poster-h + 54px;
+    height: root.poster-h + 56px;
     background: transparent;
+    clip: true;
 
     Rectangle {
         x: 0;
         y: root.box-y;
         width: root.card-width;
         height: root.poster-h;
-        border-radius: 8px;
+        border-radius: Theme.radius-md;
         clip: true;
         background: Theme.placeholder-bg;
-        border-width: ta.has-hover ? 1.5px : 1px;
+        border-width: root.hovered ? 1.5px : 1px;
         border-color: root.group.active-downloading
             ? Theme.primary-bg
-            : (ta.has-hover ? Theme.border-strong : Theme.border);
+            : (root.hovered ? Theme.border-strong : Theme.border);
         animate border-color { duration: Theme.dur-fast; }
 
         if !root.group.has-poster: VerticalLayout {
@@ -172,7 +175,7 @@ component DownloadPosterCard inherits Rectangle {
                 width: parent.width * clamp(root.group.overall-progress, 0.02, 1.0);
                 background: root.group.completed-count == root.group.total-count && root.group.total-count > 0
                     ? Theme.success
-                    : #FFFFFF;
+                    : Theme.media-progress;
                 animate width { duration: 220ms; }
             }
         }
@@ -376,7 +379,7 @@ export component DownloadsPage inherits Rectangle {
 
     background: Theme.bg;
 
-    SmoothScroll {
+    dl-scroll := SmoothScroll {
         x: 0;
         y: Theme.topbar-h;
         width: root.width;
@@ -385,11 +388,11 @@ export component DownloadsPage inherits Rectangle {
         content-height: body.preferred-height + 56px;
 
         body := VerticalLayout {
-            padding-top: 24px;
-            padding-left: 38px;
-            padding-right: 38px;
+            padding-top: 20px;
+            padding-left: 24px;
+            padding-right: 24px;
             padding-bottom: 56px;
-            spacing: 22px;
+            spacing: 20px;
 
             HorizontalLayout {
                 alignment: space-between;
@@ -400,8 +403,8 @@ export component DownloadsPage inherits Rectangle {
                     Text {
                         text: "离线下载";
                         color: Theme.text;
-                        font-size: 24px;
-                        font-weight: 700;
+                        font-size: 26px;
+                        font-weight: 800;
                     }
                     Text {
                         text: "点击海报查看各集下载进度与离线播放";
@@ -422,37 +425,32 @@ export component DownloadsPage inherits Rectangle {
                             font-size: 12px;
                             vertical-alignment: center;
                         }
-                        for n in [1, 2, 3, 4]: DlRectBtn {
-                            label: n + "x";
-                            active: root.threads == n;
+                        for n in [1, 2, 3, 4]: VerticalLayout {
+                            alignment: center;
+                            DlRectBtn {
+                                label: n + "x";
+                                active: root.threads == n;
+                                btn-height: 32px;
+                                clicked => { root.set-threads(n); }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        DlRectBtn {
+                            label: "清除已完成记录";
                             btn-height: 32px;
-                            clicked => { root.set-threads(n); }
+                            clicked => { root.clear-completed(); }
                         }
                     }
 
-                    DlRectBtn {
-                        label: "清除已完成记录";
-                        btn-height: 32px;
-                        clicked => { root.clear-completed(); }
-                    }
-
-                    Rectangle {
-                        width: 32px;
-                        height: 32px;
-                        border-radius: 8px;
-                        background: ref-ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill;
-                        border-width: 1px;
-                        border-color: ref-ta.has-hover ? Theme.border-strong : Theme.border;
-                        Image {
-                            source: @image-url("../icons/refresh.svg");
-                            width: 14px;
-                            height: 14px;
-                            x: 9px;
-                            y: 9px;
-                            colorize: Theme.text;
-                        }
-                        ref-ta := TouchArea {
-                            mouse-cursor: pointer;
+                    VerticalLayout {
+                        alignment: center;
+                        CircleIconButton {
+                            icon: @image-url("../icons/refresh.svg");
+                            size: 34px;
+                            icon-size: 15px;
                             clicked => { root.refresh(); }
                         }
                     }
@@ -461,7 +459,7 @@ export component DownloadsPage inherits Rectangle {
 
             if root.groups.length == 0: Rectangle {
                 height: 220px;
-                border-radius: 10px;
+                border-radius: Theme.radius-md;
                 background: Theme.surface;
                 border-width: 1px;
                 border-color: Theme.border;
@@ -474,20 +472,21 @@ export component DownloadsPage inherits Rectangle {
                 }
             }
 
-            // 响应式流媒体海报网格
+            // 响应式流媒体海报网格（与全站 ResponsivePosterGrid 列宽算法对齐，自动等比铺满）
             if root.groups.length > 0: poster-grid := Rectangle {
-                property <length> card-w: 168px;
-                property <length> card-h: 306px;
                 property <length> gap: 18px;
-                property <int> cols: max(2, floor((max(360px, root.width - 76px) + self.gap) / (self.card-w + self.gap)));
+                property <int> cols: max(3, min(7, floor((self.width + self.gap) / (196px + self.gap))));
+                property <length> card-w: (self.width - self.gap * (self.cols - 1)) / self.cols;
+                property <length> card-h: self.card-w * 1.48 + 56px;
                 property <int> rows: floor((root.groups.length + self.cols - 1) / self.cols);
 
-                height: self.rows * (self.card-h + 18px);
+                height: self.rows > 0 ? (self.rows * self.card-h + (self.rows - 1) * 18px) : 0px;
                 background: transparent;
 
                 for grp[idx] in root.groups: DownloadPosterCard {
                     group: grp;
                     card-width: poster-grid.card-w;
+                    scrolling: dl-scroll.is-scrolling;
                     x: mod(idx, poster-grid.cols) * (poster-grid.card-w + poster-grid.gap);
                     y: floor(idx / poster-grid.cols) * (poster-grid.card-h + 18px);
                     clicked(k) => { root.open-group(k); }
@@ -502,7 +501,7 @@ export component DownloadsPage inherits Rectangle {
         y: 0;
         width: 100%;
         height: 100%;
-        background: #00000088;
+        background: Theme.scrim-modal;
 
         TouchArea {
             width: 100%;
@@ -524,12 +523,12 @@ export component DownloadsPage inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: self.dlg-w;
             height: self.dlg-h;
-            border-radius: 12px;
+            border-radius: Theme.radius-lg;
             background: Theme.surface-card;
             border-width: 1px;
             border-color: Theme.border-strong;
             drop-shadow-blur: 32px;
-            drop-shadow-color: Theme.shadow-card;
+            drop-shadow-color: Theme.shadow-modal;
             clip: true;
 
             TouchArea {

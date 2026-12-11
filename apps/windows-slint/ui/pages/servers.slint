@@ -102,7 +102,7 @@ export component ServersPage inherits Rectangle {
                         text: "添加与管理服务器";
                         color: Theme.text;
                         font-size: 26px;
-                        font-weight: 700;
+                        font-weight: 800;
                     }
                     Text {
                         text: "支持多 Emby 账号、UHD 原生模式、多线路测速切换、批量导入与本机文件夹";
@@ -594,7 +594,7 @@ export component ServersPage inherits Rectangle {
     if root.edit-modal-open: Rectangle {
         width: 100%;
         height: 100%;
-        background: #00000088;
+        background: Theme.scrim-modal;
         TouchArea { clicked => { root.edit-modal-open = false; } }
 
         Rectangle {
@@ -704,7 +704,7 @@ export component ServersPage inherits Rectangle {
     if root.lines-modal-open: Rectangle {
         width: 100%;
         height: 100%;
-        background: #00000088;
+        background: Theme.scrim-modal;
         TouchArea { clicked => { root.lines-modal-open = false; } }
 
         Rectangle {
@@ -837,7 +837,7 @@ export component ServersPage inherits Rectangle {
     if root.batch-modal-open: Rectangle {
         width: 100%;
         height: 100%;
-        background: #00000088;
+        background: Theme.scrim-modal;
         TouchArea { clicked => { root.batch-modal-open = false; } }
 
         Rectangle {

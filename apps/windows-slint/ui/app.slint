@@ -46,15 +46,14 @@ export {
 component WinControlBtn inherits Rectangle {
     in property <image> icon;
     in property <bool> is-close: false;
-    in property <bool> on-dark-hero: false;
     callback clicked();
 
     width: 34px;
     height: 30px;
     border-radius: Theme.radius-xs;
     background: ta.pressed
-        ? (root.is-close ? #D70015 : (root.on-dark-hero ? #FFFFFF28 : Theme.surface-hover))
-        : (ta.has-hover ? (root.is-close ? #FF453A : (root.on-dark-hero ? #FFFFFF18 : Theme.surface-pill-h)) : transparent);
+        ? (root.is-close ? #D70015 : Theme.surface-hover)
+        : (ta.has-hover ? (root.is-close ? #FF453A : Theme.surface-pill-h) : transparent);
     animate background { duration: 110ms; }
 
     Image {
@@ -65,7 +64,7 @@ component WinControlBtn inherits Rectangle {
         y: 9px;
         colorize: ta.has-hover && root.is-close
             ? #FFFFFF
-            : (root.on-dark-hero ? #E5E5EA : (ta.has-hover ? Theme.text : Theme.text-secondary));
+            : (ta.has-hover ? Theme.text : Theme.text-secondary);
     }
 
     ta := TouchArea {
@@ -98,7 +97,6 @@ export component MainWindow inherits Window {
     in-out property <bool> playing-active: false;
     in-out property <bool> update-available-badge: false;
     private property <bool> server-menu-open: false;
-    property <bool> over-hero: false;
 
     // 全局右键菜单 / Ctrl+K 搜索浮层 / Shift+? 快捷键一览 / ; 按键提示
     in-out property <bool> ctx-menu-open: false;
@@ -746,6 +744,12 @@ export component MainWindow inherits Window {
 
     public function focus-root() {
         root-focus.focus();
+    }
+
+    changed quick-search-open => {
+        if root.quick-search-open {
+            quick-search-overlay.focus-input();
+        }
     }
 
     // ── 全局键盘快捷键监听（走 ShortcutRegistry 动态绑定；播放态焦点落主窗时自动兜底转播放快捷键）──
@@ -1479,17 +1483,15 @@ export component MainWindow inherits Window {
             }
         }
 
-        // ── 顶部窗口栏(首页/常规页为有界实体底色+底部发丝线；仅详情页叠加暗幕) ──
+        // ── 顶部窗口栏（统一实体底色 + 底部发丝线） ──
         if !root.playing-active: Rectangle {
             x: 0;
             y: 0;
             width: root.width;
             height: Theme.topbar-h;
-            background: root.over-hero
-                ? @linear-gradient(180deg, #000000B0 0%, #00000050 75%, #00000000 100%)
-                : Theme.bg;
+            background: Theme.bg;
 
-            if !root.over-hero: Rectangle {
+            Rectangle {
                 x: 0;
                 y: parent.height - 1px;
                 width: parent.width;
@@ -1535,7 +1537,7 @@ export component MainWindow inherits Window {
                         }
                         Text {
                             text: "LinPlayer";
-                            color: root.over-hero ? #FFFFFF : Theme.text;
+                            color: Theme.text;
                             font-size: 15.5px;
                             font-weight: 800;
                             vertical-alignment: center;
@@ -1609,18 +1611,18 @@ export component MainWindow inherits Window {
                     (root.is-uhd-server && root.current-route == "uhd") ? 7 : -1;
                 property <length> tab-w: 58px;
 
-                x: max(136px, min((parent.width - self.width) / 2, parent.width - 372px - self.width));
+                x: max(136px, min((parent.width - self.width) / 2, parent.width - top-right-bar.width - 28px - self.width));
                 y: 9px;
                 height: 40px;
                 width: 8px + (root.is-uhd-server ? 8 : 7) * self.tab-w;
                 border-radius: Theme.radius-pill;
-                background: Theme.surface-glass;
+                background: Theme.surface-card;
                 border-width: 1px;
-                border-color: Theme.border-strong;
-                drop-shadow-blur: 16px;
+                border-color: Theme.border;
+                drop-shadow-blur: 10px;
                 drop-shadow-color: Theme.shadow-card;
 
-                // 主滑动高亮胶囊（320ms 明显平滑过渡）
+                // 主滑动高亮胶囊（320ms 平滑过渡）
                 Rectangle {
                     x: 4px + max(0, nav-dock.nav-idx) * nav-dock.tab-w;
                     y: 4px;
@@ -1629,22 +1631,9 @@ export component MainWindow inherits Window {
                     border-radius: Theme.radius-pill;
                     background: Theme.primary-bg;
                     opacity: nav-dock.nav-idx >= 0 ? 1.0 : 0.0;
-                    drop-shadow-blur: 8px;
+                    drop-shadow-blur: 6px;
                     drop-shadow-color: Theme.shadow-card;
                     animate x { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-                    animate opacity { duration: 180ms; }
-                }
-
-                // 底部跟随指示条（辅助视觉轨迹）
-                Rectangle {
-                    x: 4px + max(0, nav-dock.nav-idx) * nav-dock.tab-w + 15px;
-                    y: parent.height - 2.5px;
-                    width: nav-dock.tab-w - 30px;
-                    height: 2.5px;
-                    border-radius: 1.5px;
-                    background: Theme.text;
-                    opacity: nav-dock.nav-idx >= 0 ? 0.45 : 0.0;
-                    animate x { duration: 360ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
                     animate opacity { duration: 180ms; }
                 }
 
@@ -1717,8 +1706,8 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // 右区: 搜索(Ctrl+K) + 服务器快切 + 深浅主题 + 设置(带更新圆点) + 窗口控制
-            HorizontalLayout {
+            // 右区: 搜索(Ctrl+K) + 刷新 + 服务器快切 + 深浅主题 + 设置(带更新圆点) + 窗口控制
+            top-right-bar := HorizontalLayout {
                 x: parent.width - self.width - 14px;
                 y: 0;
                 width: self.preferred-width;
@@ -1732,7 +1721,6 @@ export component MainWindow inherits Window {
                         icon: @image-url("icons/search.svg");
                         size: 33px;
                         icon-size: 14px;
-                        on-dark-media: root.over-hero;
                         clicked => { root.server-menu-open = false; root.navigate("search"); }
                     }
                 }
@@ -1743,24 +1731,19 @@ export component MainWindow inherits Window {
                         icon: @image-url("icons/refresh.svg");
                         size: 33px;
                         icon-size: 14px;
-                        on-dark-media: root.over-hero;
                         clicked => { root.server-menu-open = false; root.refresh-current-page(); }
                     }
                 }
 
                 VerticalLayout {
                     alignment: center;
-                    Rectangle {
+                    srv-chip := Rectangle {
                         height: 33px;
                         width: self.preferred-width;
                         border-radius: Theme.radius-pill;
-                        background: root.over-hero
-                            ? (srv-ta.has-hover || root.server-menu-open ? #FFFFFF24 : #00000099)
-                            : (srv-ta.has-hover || root.server-menu-open ? Theme.surface-pill-h : Theme.chip-bg);
+                        background: srv-ta.has-hover || root.server-menu-open ? Theme.surface-pill-h : Theme.surface-card;
                         border-width: 1px;
-                        border-color: root.over-hero
-                            ? (root.server-menu-open ? #FFFFFF66 : #FFFFFF26)
-                            : (root.server-menu-open ? Theme.border-strong : Theme.border);
+                        border-color: root.server-menu-open ? Theme.border-strong : Theme.border;
                         animate background { duration: Theme.dur-fast; }
 
                         HorizontalLayout {
@@ -1778,7 +1761,7 @@ export component MainWindow inherits Window {
                             }
                             Text {
                                 text: root.has-server ? root.server-name : "添加服务器";
-                                color: root.over-hero ? #FFFFFF : Theme.text;
+                                color: Theme.text;
                                 font-size: 12px;
                                 font-weight: 600;
                                 vertical-alignment: center;
@@ -1791,7 +1774,7 @@ export component MainWindow inherits Window {
                                     source: @image-url("icons/chevron-down.svg");
                                     width: 12px;
                                     height: 12px;
-                                    colorize: root.over-hero ? #C7C7CC : Theme.text-muted;
+                                    colorize: Theme.text-muted;
                                 }
                             }
                         }
@@ -1815,7 +1798,6 @@ export component MainWindow inherits Window {
                         icon: root.dark-theme ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
                         size: 33px;
                         icon-size: 15px;
-                        on-dark-media: root.over-hero;
                         clicked => { root.set-dark-theme(!root.dark-theme); }
                     }
                 }
@@ -1830,7 +1812,6 @@ export component MainWindow inherits Window {
                             icon: @image-url("icons/settings.svg");
                             size: 33px;
                             icon-size: 15px;
-                            on-dark-media: root.over-hero;
                             clicked => { root.server-menu-open = false; root.navigate("settings"); }
                         }
                         if root.update-available-badge: Rectangle {
@@ -1849,27 +1830,26 @@ export component MainWindow inherits Window {
                     Rectangle {
                         width: 1px;
                         height: 16px;
-                        background: root.over-hero ? #FFFFFF28 : Theme.border-strong;
+                        background: Theme.border-strong;
                     }
                 }
 
                 HorizontalLayout {
                     spacing: 2px;
-                    VerticalLayout { alignment: center; WinControlBtn { icon: @image-url("icons/win-min.svg"); on-dark-hero: root.over-hero; clicked => { root.window-minimize(); } } }
+                    VerticalLayout { alignment: center; WinControlBtn { icon: @image-url("icons/win-min.svg"); clicked => { root.window-minimize(); } } }
                     VerticalLayout {
                         alignment: center;
                         WinControlBtn {
                             icon: root.is-maximized ? @image-url("icons/win-restore.svg") : @image-url("icons/win-max.svg");
-                            on-dark-hero: root.over-hero;
                             clicked => { root.window-toggle-maximize(); }
                         }
                     }
-                    VerticalLayout { alignment: center; WinControlBtn { icon: @image-url("icons/win-close.svg"); is-close: true; on-dark-hero: root.over-hero; clicked => { root.window-close(); } } }
+                    VerticalLayout { alignment: center; WinControlBtn { icon: @image-url("icons/win-close.svg"); is-close: true; clicked => { root.window-close(); } } }
                 }
             }
         }
 
-        // 服务器快切下拉菜单
+        // 服务器快切下拉菜单（动态右对齐服务器胶囊按钮，完全不透明防透字）
         if root.server-menu-open: TouchArea {
             width: 100%;
             height: 100%;
@@ -1877,7 +1857,8 @@ export component MainWindow inherits Window {
         }
 
         Rectangle {
-            x: parent.width - 396px;
+            // 服务器胶囊右缘距窗口右边界固定为 215px（14 边距 + 106 窗控 + 1 分割线 + 2×33 图标 + 4×7 间距）
+            x: clamp(parent.width - 215px - self.width, 12px, max(12px, parent.width - self.width - 12px));
             y: root.server-menu-open ? Theme.topbar-h + 4px : Theme.topbar-h - 4px;
             width: 252px;
             height: pop-col.preferred-height;
@@ -1886,7 +1867,8 @@ export component MainWindow inherits Window {
             border-width: 1px;
             border-color: Theme.border-strong;
             drop-shadow-blur: 24px;
-            drop-shadow-color: Theme.shadow-card;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.shadow-modal;
             opacity: root.server-menu-open ? 1.0 : 0.0;
             visible: self.opacity > 0.01;
             animate opacity { duration: Theme.dur-med; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
@@ -1966,7 +1948,7 @@ export component MainWindow inherits Window {
         }
 
         // ── Ctrl+K 快捷搜索浮层 ────────────────────────────────────────
-        QuickSearchOverlay {
+        quick-search-overlay := QuickSearchOverlay {
             open: root.quick-search-open;
             query <=> root.quick-search-query;
             history: root.search-history;

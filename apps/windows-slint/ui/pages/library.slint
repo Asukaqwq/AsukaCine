@@ -73,9 +73,9 @@ export component LibraryPage inherits Rectangle {
         local-wrap := VerticalLayout {
             x: 0px;
             width: root.width;
-            padding-top: Theme.topbar-h + 24px;
-            padding-left: 16px;
-            padding-right: 16px;
+            padding-top: Theme.topbar-h + 20px;
+            padding-left: 24px;
+            padding-right: 24px;
             padding-bottom: 48px;
             spacing: 20px;
 
@@ -236,9 +236,9 @@ export component LibraryPage inherits Rectangle {
         overview-wrap := VerticalLayout {
             x: 0px;
             width: root.width;
-            padding-top: Theme.topbar-h + 24px;
-            padding-left: 16px;
-            padding-right: 16px;
+            padding-top: Theme.topbar-h + 20px;
+            padding-left: 24px;
+            padding-right: 24px;
             padding-bottom: 48px;
             spacing: 22px;
 
@@ -252,7 +252,7 @@ export component LibraryPage inherits Rectangle {
                         text: "媒体库";
                         color: Theme.text;
                         font-size: 26px;
-                        font-weight: 700;
+                        font-weight: 800;
                     }
                     if root.counts-text != "": Text {
                         text: root.counts-text + " · 右键库卡片可屏蔽或解除屏蔽";
@@ -336,9 +336,9 @@ export component LibraryPage inherits Rectangle {
             browse-wrap := VerticalLayout {
                 x: 0px;
                 width: root.width;
-                padding-top: Theme.topbar-h + 22px;
-                padding-left: 16px;
-                padding-right: 16px;
+                padding-top: Theme.topbar-h + 20px;
+                padding-left: 24px;
+                padding-right: 24px;
                 padding-bottom: 56px;
                 spacing: 20px;
 
@@ -361,8 +361,8 @@ export component LibraryPage inherits Rectangle {
                         Text {
                             text: root.active-view-name != "" ? root.active-view-name : "媒体库";
                             color: Theme.text;
-                            font-size: 24px;
-                            font-weight: 700;
+                            font-size: 26px;
+                            font-weight: 800;
                             vertical-alignment: center;
                         }
                         if root.total-count > 0: Rectangle {
@@ -719,8 +719,8 @@ export component LibraryPage inherits Rectangle {
 
         // 排序下拉浮层(7 档服务端排序)
         if root.sort-menu-open: Rectangle {
-            x: max(16px, root.width - 310px);
-            y: Theme.topbar-h + 76px;
+            x: max(24px, root.width - 318px);
+            y: Theme.topbar-h + 74px;
             width: 186px;
             height: sort-pop.preferred-height + 14px;
             border-radius: Theme.radius-md;
@@ -729,7 +729,7 @@ export component LibraryPage inherits Rectangle {
             border-color: Theme.border-strong;
             drop-shadow-blur: 28px;
             drop-shadow-offset-y: 10px;
-            drop-shadow-color: Theme.shadow-card;
+            drop-shadow-color: Theme.shadow-modal;
 
             sort-pop := VerticalLayout {
                 x: 7px;
@@ -786,8 +786,8 @@ export component LibraryPage inherits Rectangle {
 
         // Emby 风格筛选浮层面板(观看状态 + 评分下限 + 类型/年代/标签分面 + 错误明示)
         if root.filter-panel-open: Rectangle {
-            x: max(16px, root.width - 414px);
-            y: Theme.topbar-h + 76px;
+            x: max(24px, root.width - 422px);
+            y: Theme.topbar-h + 74px;
             width: 398px;
             height: min(root.height - Theme.topbar-h - 104px, flt-pop.preferred-height + 28px);
             border-radius: Theme.radius-md;
@@ -796,7 +796,7 @@ export component LibraryPage inherits Rectangle {
             border-color: Theme.border-strong;
             drop-shadow-blur: 32px;
             drop-shadow-offset-y: 12px;
-            drop-shadow-color: Theme.shadow-card;
+            drop-shadow-color: Theme.shadow-modal;
 
             Flickable {
                 x: 16px;
