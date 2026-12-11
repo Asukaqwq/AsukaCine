@@ -669,7 +669,7 @@ pub fn query_page(
             let (its, u) = json_array_to_media_items(v, &s.server, false);
             let loaded = its.len() as i32;
             let eff_total = if total > 0 { total } else { loaded };
-            let (prefilled, missing_urls) = split_prefilled_posters(its, u, 330);
+            let (prefilled, missing_urls) = split_prefilled_posters(its, u, 450);
             let ui_weak = c.ui.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
@@ -686,7 +686,7 @@ pub fn query_page(
                     Priority::Primary,
                     missing_urls,
                     &c.core,
-                    330,
+                    450,
                     |ui| ui.get_library_items(),
                 );
             }
@@ -731,7 +731,7 @@ pub fn query_page(
                                     let loaded = its.len() as i32;
                                     let eff_total = if total > 0 { total } else { loaded };
                                     let (prefilled, missing_urls) =
-                                        split_prefilled_posters(its, u, 330);
+                                        split_prefilled_posters(its, u, 450);
                                     let ui_weak = c_bg.ui.clone();
                                     let _ = slint::invoke_from_event_loop(move || {
                                         if let Some(ui) = ui_weak.upgrade() {
@@ -747,7 +747,7 @@ pub fn query_page(
                                             Priority::Primary,
                                             missing_urls,
                                             &c_bg.core,
-                                            330,
+                                            450,
                                             |ui| ui.get_library_items(),
                                         );
                                     }
@@ -785,7 +785,7 @@ pub fn query_page(
                 } else {
                     (start_index + its.len()) as i32
                 };
-                let (pre, miss) = split_prefilled_posters(its, u, 330);
+                let (pre, miss) = split_prefilled_posters(its, u, 450);
                 let base_offset = if append { start_index } else { 0 };
                 let shifted: Vec<(usize, String)> = miss
                     .into_iter()
@@ -842,7 +842,7 @@ pub fn query_page(
                 if append { Priority::Normal } else { Priority::Primary },
                 shifted_missing,
                 &ctx.core,
-                330,
+                450,
                 |ui| ui.get_library_items(),
             );
         }

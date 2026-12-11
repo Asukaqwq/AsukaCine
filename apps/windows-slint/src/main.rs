@@ -1961,6 +1961,7 @@ fn main() -> Result<()> {
 
     // 显示无边框窗口 + 注入 Win11 圆角 / rcWork 防溢出 / 8向缩放 / 最大化态回读 / 拖放本地视频 / 任务栏大图标
     main_ui.show()?;
+    crate::core::images::set_display_scale(main_ui.window().scale_factor());
     main_ui.invoke_focus_root();
     {
         let install_once = |ui: &MainWindow,
@@ -2033,6 +2034,7 @@ fn main() -> Result<()> {
                                 },
                             );
                             if ok {
+                                crate::core::images::set_display_scale(ui.window().scale_factor());
                                 if let Some((wx, wy)) = want_pos {
                                     win_chrome::restore_window_pos(ui.window(), wx, wy);
                                 }

@@ -141,7 +141,7 @@ fn render_resume_value(ctx: &AppCtx, sess: &Session, combined: &Value) {
     let resume_res = combined.get("resume").unwrap_or(&Value::Null);
     let next_res = combined.get("next_up").unwrap_or(&Value::Null);
     let (merged_items, merged_urls) = merge_resume_and_next(resume_res, next_res, &sess.server);
-    let (prefilled, missing_urls) = split_prefilled_posters(merged_items, merged_urls, 330);
+    let (prefilled, missing_urls) = split_prefilled_posters(merged_items, merged_urls, 240);
     let ui_weak = ctx.ui.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
@@ -155,7 +155,7 @@ fn render_resume_value(ctx: &AppCtx, sess: &Session, combined: &Value) {
             Priority::Primary,
             missing_urls,
             &ctx.core,
-            360,
+            240,
             |ui| ui.get_home_resume(),
         );
     }

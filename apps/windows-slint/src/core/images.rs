@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -11,6 +12,18 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use super::CoreClient;
 
 const RUNGS: &[u32] = &[120, 180, 240, 330, 450, 600, 800, 1080, 1440, 1920];
+/// 当前显示器 DPI 缩放倍率 × 100（默认 125%，窗口就绪后由 main.rs 写入真实 scale_factor）。
+static DISPLAY_SCALE_X100: AtomicU32 = AtomicU32::new(125);
+
+pub fn set_display_scale(scale: f32) {
+    if scale.is_finite() && scale >= 0.75 && scale <= 4.0 {
+        DISPLAY_SCALE_X100.store((scale * 100.0).round() as u32, AtomicOrdering::Relaxed);
+    }
+}
+
+fn display_scale() -> f32 {
+    (DISPLAY_SCALE_X100.load(AtomicOrdering::Relaxed) as f32 / 100.0).clamp(1.0, 3.0)
+}
 const CACHE_MAX: usize = 720;
 /// 内存已解码 RGBA 纹理总字节上限（200 MB），与张数上限双重控内存。
 const CACHE_MAX_BYTES: usize = 200 * 1024 * 1024;
@@ -1360,10 +1373,10 @@ fn fetch_once_conn(
         return FetchOutcome::Failed;
     };
     let (orig_w, orig_h) = dyn_img.dimensions();
-    // 兼容极影视等忽略 maxHeight 直接下发巨图（含 WebP 等）的服务端：
-    // 将解码高度精准压到目标档位 rung（330~1200px），超 4× 巨图先做快速两阶段降采样再 CatmullRom 精修。
-    let target_h = rung.clamp(330, 1200);
-    if orig_h > target_h && orig_w > 0 && orig_h > 0 {
+    // 按当前显示器真实 DPI 缩放倍率计算物理目标高度（使显示尺寸与纹理像素保持 1.15×~1.45× 黄金区间）：
+    // 既避免 125%~200% 高分屏下把 600×905 海报硬压到 330px 再放大发糊，又避免 4K 原图无 Mipmap 缩小起锯齿。
+    let target_h = ((rung as f32) * display_scale()).round().clamp(240.0, 1600.0) as u32;
+    if orig_h > target_h.saturating_mul(115) / 100 && orig_w > 0 && orig_h > 0 {
         if orig_h > target_h.saturating_mul(4) {
             let mid_h = target_h.saturating_mul(2);
             let mid_w = ((orig_w as f64) * (mid_h as f64) / (orig_h as f64))

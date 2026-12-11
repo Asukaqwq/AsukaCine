@@ -287,10 +287,11 @@ export component LibraryPage inherits Rectangle {
             }
 
             if root.views.length > 0: Rectangle {
-                property <length> gap: 18px;
-                property <int> cols: max(2, min(4, floor((self.width + gap) / (360px + gap))));
-                property <length> card-w: (self.width - gap * (cols - 1)) / cols;
-                property <length> card-h: card-w * 0.56;
+                property <length> gap: 16px;
+                // 限制单张媒体库合集封面最大逻辑宽 320px，避免把服务端 640×360 四拼图拉成半屏巨卡发糊
+                property <int> cols: max(2, min(5, floor((self.width + gap) / (260px + gap))));
+                property <length> card-w: min(320px, (self.width - gap * (cols - 1)) / cols);
+                property <length> card-h: card-w * 0.5625;
                 property <int> rows: floor((root.views.length + cols - 1) / cols);
                 height: rows * (card-h + 6px) + max(0, rows - 1) * 18px;
                 background: transparent;
