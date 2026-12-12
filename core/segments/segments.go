@@ -32,6 +32,8 @@ type Meta struct {
 	Episode     int
 	// AbsEpisode 原始集号（长番跨季折算前，如龙珠 Z 的 126）。AniSkip 按 MAL 绝对集号查询时使用。
 	AbsEpisode  int
+	// PreferAnime 标记动画/动漫剧集：优先查询 AniSkip（带精确片长校验），避免 TheIntroDB 美版偏移时间轴截胡。
+	PreferAnime bool
 	RuntimeSecs float64
 	IsMovie     bool
 }
@@ -51,11 +53,17 @@ type source struct {
 	get  func(ctx context.Context, m Meta) (*Result, error)
 }
 
-func sources() []source {
+func sourcesFor(m Meta) []source {
+	if m.PreferAnime || m.MAL != "" {
+		return []source{
+			{"AniSkip", aniSkip},
+			{"TheIntroDB", theIntroDB},
+			{"IntroDB", introDB},
+		}
+	}
 	return []source{
 		{"IntroDB", introDB},
 		{"TheIntroDB", theIntroDB},
-		{"AniSkip", aniSkip},
 	}
 }
 
@@ -76,9 +84,13 @@ type cached struct {
 }
 
 func keyOf(m Meta) string {
+	pa := "0"
+	if m.PreferAnime {
+		pa = "1"
+	}
 	return strings.Join([]string{
 		m.IMDb, m.TMDb, m.TVDb, m.MAL,
-		itoa(m.Season), itoa(m.Episode), itoa(m.AbsEpisode),
+		itoa(m.Season), itoa(m.Episode), itoa(m.AbsEpisode), pa,
 	}, "|")
 }
 
@@ -100,7 +112,7 @@ func Lookup(ctx context.Context, m Meta) *Result {
 
 	out := &Result{}
 	var from []string
-	for _, s := range sources() {
+	for _, s := range sourcesFor(m) {
 		if out.Intro != nil && out.Outro != nil {
 			break
 		}

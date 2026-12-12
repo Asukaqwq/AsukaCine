@@ -239,18 +239,36 @@ func queryAniSkipOnce(ctx context.Context, malID string, epNo int, runtimeSecs f
 		return nil, nil
 	}
 	out := &Result{}
+	var mixedOp, mixedEd *Range
 	for _, r := range raw.Results {
-		seg := &Range{r.Interval.StartTime, r.Interval.EndTime}
+		seg := sane(&Range{r.Interval.StartTime, r.Interval.EndTime}, runtimeSecs)
+		if seg == nil {
+			continue
+		}
 		switch r.SkipType {
-		case "op", "mixed-op":
+		case "op":
 			if out.Intro == nil {
-				out.Intro = sane(seg, runtimeSecs)
+				out.Intro = seg
 			}
-		case "ed", "mixed-ed":
+		case "mixed-op":
+			if mixedOp == nil {
+				mixedOp = seg
+			}
+		case "ed":
 			if out.Outro == nil {
-				out.Outro = sane(seg, runtimeSecs)
+				out.Outro = seg
+			}
+		case "mixed-ed":
+			if mixedEd == nil {
+				mixedEd = seg
 			}
 		}
+	}
+	if out.Intro == nil {
+		out.Intro = mixedOp
+	}
+	if out.Outro == nil {
+		out.Outro = mixedEd
 	}
 	return out, nil
 }

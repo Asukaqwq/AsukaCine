@@ -572,27 +572,36 @@ func (c *Client) enrichSingleEpisodeWithTMDB(ctx context.Context, s *Session, se
 	}
 }
 
-// cacheProvidersFromDetail 在读取 Series 详情时顺手把 ProviderIds 喂进 provCache，省去后续查 TMDB ID 的额外往返。
+// cacheProvidersFromDetail 在读取 Series 详情时顺手把 ProviderIds 与是否动画喂进缓存，省去后续查 TMDB/动画判定的额外往返。
 func cacheProvidersFromDetail(s *Session, seriesID string, j map[string]any) {
 	if s == nil || seriesID == "" {
 		return
 	}
-	raw, ok := j["ProviderIds"].(map[string]any)
-	if !ok || len(raw) == 0 {
-		return
-	}
-	m := make(map[string]string, len(raw))
-	for k, v := range raw {
-		if sv, ok := v.(string); ok && strings.TrimSpace(sv) != "" {
-			m[k] = strings.TrimSpace(sv)
+	key := s.Server + "|" + seriesID
+	m := map[string]string{}
+	if raw, ok := j["ProviderIds"].(map[string]any); ok {
+		for k, v := range raw {
+			if sv, ok := v.(string); ok && strings.TrimSpace(sv) != "" {
+				m[k] = strings.TrimSpace(sv)
+			}
 		}
 	}
-	if len(m) == 0 {
-		return
+	var genres []string
+	if arr, ok := j["Genres"].([]any); ok {
+		for _, v := range arr {
+			if sv, ok := v.(string); ok && sv != "" {
+				genres = append(genres, sv)
+			}
+		}
 	}
-	key := s.Server + "|" + seriesID
+	isAnime := IsAnimeGenres(genres) || hasAnimeProvider(m)
 	tmdbMu.Lock()
-	provCache[key] = m
+	if len(m) > 0 {
+		provCache[key] = m
+	}
+	if len(genres) > 0 || isAnime {
+		animeCache[key] = isAnime
+	}
 	tmdbMu.Unlock()
 }
 

@@ -54,6 +54,10 @@ func skipKeyOf(ctx context.Context, s *emby.Session, itemID string, runtime floa
 	if m.MAL = emby.ProviderOf(ids, "MyAnimeList"); m.MAL == "" {
 		m.MAL = emby.ProviderOf(ids, "Mal")
 	}
+	// 动画/动漫优先查 AniSkip（日版精准片长匹配，避免 TheIntroDB 欧美剪辑时间轴整体偏移）
+	if !m.IsMovie {
+		m.PreferAnime = m.MAL != "" || emby.IsAnimeGenres(it.Genres) || prefsClient.SeriesIsAnime(ctx, s, owner)
+	}
 	// 长番全放在 S1 按绝对集号命名（如龙珠 Z S1E126）时：
 	// - AbsEpisode 保留 126 供 AniSkip 使用
 	// - Season / Episode 通过 TMDB 季结构折算为 S4E19 供 IntroDB / TheIntroDB 精准命中

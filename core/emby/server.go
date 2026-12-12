@@ -171,9 +171,29 @@ func (c *Client) ItemForHistory(ctx context.Context, s *Session, itemID string) 
 // ★ 键要带 server —— 同一个 seriesID 在两台服务器上不是同一部剧(分隔符用竖线:
 // 它不会出现在服务器地址里,而拼接时不加分隔的话 "a"+"bc" 和 "ab"+"c" 会撞成同一个键)。
 var (
-	tmdbMu    sync.Mutex
-	provCache = map[string]map[string]string{}
+	tmdbMu     sync.Mutex
+	provCache  = map[string]map[string]string{}
+	animeCache = map[string]bool{}
 )
+
+// IsAnimeGenres 判断 Emby 的 Genres 列表是否包含动画/动漫标签（中英文兼容）。
+func IsAnimeGenres(genres []string) bool {
+	for _, g := range genres {
+		lg := strings.ToLower(strings.TrimSpace(g))
+		if lg == "animation" || lg == "anime" || lg == "动画" || lg == "動畫" || lg == "动漫" || lg == "動漫" || lg == "番剧" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAnimeProvider(ids map[string]string) bool {
+	return ProviderOf(ids, "MyAnimeList") != "" ||
+		ProviderOf(ids, "Mal") != "" ||
+		ProviderOf(ids, "Bangumi") != "" ||
+		ProviderOf(ids, "Bgm") != "" ||
+		ProviderOf(ids, "AniList") != ""
+}
 
 // SeriesProviders 取某剧的外部 id 表(Tmdb / Imdb / Tvdb / MyAnimeList …)。
 //
@@ -193,8 +213,10 @@ func (c *Client) SeriesProviders(ctx context.Context, s *Session, seriesID strin
 	tmdbMu.Unlock()
 
 	var found map[string]string
+	var isAnime bool
 	if it, err := c.ItemForHistory(ctx, s, seriesID); err == nil && it != nil {
 		found = it.ProviderIDs
+		isAnime = IsAnimeGenres(it.Genres) || hasAnimeProvider(found)
 	} else if err != nil {
 		// ★ 网络错**不进缓存**:那不是「这剧没有外部 id」,是这次没问到。
 		//   记下来的话一次抖动会让这部剧到重启前都匹配不上。
@@ -203,8 +225,32 @@ func (c *Client) SeriesProviders(ctx context.Context, s *Session, seriesID strin
 
 	tmdbMu.Lock()
 	provCache[key] = found
+	animeCache[key] = isAnime
 	tmdbMu.Unlock()
 	return found
+}
+
+// SeriesIsAnime 判断某剧是否为动画/动漫（供片头片尾源选择：动漫优先 AniSkip，真人剧优先 IntroDB/TheIntroDB）。
+func (c *Client) SeriesIsAnime(ctx context.Context, s *Session, seriesID string) bool {
+	if s == nil || seriesID == "" {
+		return false
+	}
+	key := s.Server + "|" + seriesID
+	tmdbMu.Lock()
+	if v, ok := animeCache[key]; ok {
+		tmdbMu.Unlock()
+		return v
+	}
+	tmdbMu.Unlock()
+	// 未命中时触发一次 SeriesProviders（复用同一条 ItemForHistory，不发多余请求）
+	ids := c.SeriesProviders(ctx, s, seriesID)
+	tmdbMu.Lock()
+	v, ok := animeCache[key]
+	tmdbMu.Unlock()
+	if ok {
+		return v
+	}
+	return hasAnimeProvider(ids)
 }
 
 // ProviderOf 按名字取一个外部 id(大小写不敏感)。取不到回空串。
