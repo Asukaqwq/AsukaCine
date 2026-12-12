@@ -68,6 +68,9 @@ const Supported = true
 // NeedsRuntime 滤镜编在 libmpv 里,不用下载。
 const NeedsRuntime = false
 
+// SupportsTargetFPS 安卓 OpenCL 光流滤镜仅支持整数倍。
+const SupportsTargetFPS = false
+
 // algos 只有一种算法。高度交给滤镜(光流固定在 270p 上算,输出原分辨率)。
 var algos = []algo{
 	{"ocl", "OpenCL 光流", map[int]int{2: 0, 3: 0, 4: 0}},

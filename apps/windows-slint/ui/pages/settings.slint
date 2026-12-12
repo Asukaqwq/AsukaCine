@@ -772,7 +772,10 @@ export component SettingsPage inherits Rectangle {
     in property <bool> interp-trt-preparing: false;
     in property <string> interp-trt-size: "";
     in property <string> interp-progress: "";
+    in property <string> interp-current: "off";
     in property <[InterpLevelData]> interp-levels;
+    private property <string> custom-interp-algo: "drba";
+    private property <string> custom-interp-fps: "120";
 
     // 3: 弹幕
     in property <bool> danmaku-enabled: false;
@@ -2635,6 +2638,113 @@ export component SettingsPage inherits Rectangle {
                                         active: lv.selected;
                                         enabled: !lv.requires-runtime || (root.interp-supported && root.interp-installed);
                                         clicked => { root.select-interp-level(lv.id); }
+                                    }
+                                }
+
+                                // 自定义目标帧率（保留上方 2–4× 预设，额外支持 30–360 fps 指定帧率）
+                                if root.interp-supported: Rectangle {
+                                    property <bool> is-custom-active: root.interp-current != "" && root.interp-current != "off" && root.interp-current != "mpv_smooth"
+                                        && root.interp-current != "drba_2" && root.interp-current != "drba_3" && root.interp-current != "drba_4"
+                                        && root.interp-current != "rife_2" && root.interp-current != "rife_3" && root.interp-current != "rife_4";
+                                    border-radius: 10px;
+                                    background: is-custom-active ? Theme.surface-pill : Theme.surface-card;
+                                    border-width: 1px;
+                                    border-color: is-custom-active ? Theme.primary-bg : Theme.border;
+                                    HorizontalLayout {
+                                        padding: 12px;
+                                        spacing: 10px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 3px;
+                                            alignment: center;
+                                            Text {
+                                                text: "自定义目标帧率";
+                                                color: Theme.text;
+                                                font-size: 13.5px;
+                                                font-weight: 600;
+                                            }
+                                            Text {
+                                                text: is-custom-active
+                                                    ? ("当前生效：" + root.interp-current + "（输入 30–" + root.interp-display-hz + " fps 按需调整）")
+                                                    : ("按片源帧率自动换算分数倍（30–360 fps，上限 ≤ 屏幕 " + root.interp-display-hz + "Hz）");
+                                                color: Theme.text-muted;
+                                                font-size: 12px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                for alg in [
+                                                    { id: "drba", label: "DRBA" },
+                                                    { id: "rife", label: "RIFE" },
+                                                ]: Rectangle {
+                                                    width: 54px;
+                                                    height: 34px;
+                                                    border-radius: 7px;
+                                                    background: root.custom-interp-algo == alg.id
+                                                        ? Theme.primary-bg
+                                                        : (alg-ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill);
+                                                    border-width: 1px;
+                                                    border-color: root.custom-interp-algo == alg.id ? Theme.primary-bg : Theme.border;
+                                                    Text {
+                                                        text: alg.label;
+                                                        color: root.custom-interp-algo == alg.id ? Theme.primary-text : Theme.text;
+                                                        font-size: 12px;
+                                                        font-weight: 600;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                    alg-ta := TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => { root.custom-interp-algo = alg.id; }
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    width: 88px;
+                                                    height: 34px;
+                                                    border-radius: 7px;
+                                                    background: fps-ti.has-focus ? Theme.surface-card : Theme.input-bg;
+                                                    border-width: 1px;
+                                                    border-color: fps-ti.has-focus ? Theme.primary-bg : Theme.border;
+                                                    HorizontalLayout {
+                                                        padding-left: 8px;
+                                                        padding-right: 6px;
+                                                        spacing: 3px;
+                                                        fps-ti := TextInput {
+                                                            horizontal-stretch: 1;
+                                                            text <=> root.custom-interp-fps;
+                                                            color: Theme.text;
+                                                            font-size: 13px;
+                                                            font-weight: 600;
+                                                            vertical-alignment: center;
+                                                            horizontal-alignment: right;
+                                                            single-line: true;
+                                                            accepted => {
+                                                                if root.interp-installed {
+                                                                    root.select-interp-level(root.custom-interp-algo + "_fps" + root.custom-interp-fps);
+                                                                }
+                                                            }
+                                                        }
+                                                        Text {
+                                                            text: "fps";
+                                                            color: Theme.text-muted;
+                                                            font-size: 11.5px;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
+                                                SettingActionBtn {
+                                                    label: "应用";
+                                                    primary: true;
+                                                    enabled: root.interp-installed;
+                                                    clicked => {
+                                                        root.select-interp-level(root.custom-interp-algo + "_fps" + root.custom-interp-fps);
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

@@ -507,6 +507,9 @@ export component PlayerOverlayWindow inherits Window {
     in-out property <[StreamChoiceData]> version-choices;
     in-out property <[ServerLineItem]> drawer-lines;
     in-out property <[InterpLevelData]> drawer-interp-levels;
+    in-out property <string> drawer-interp-custom-algo: "drba";
+    in-out property <string> drawer-interp-custom-fps: "120";
+    in-out property <string> drawer-interp-custom-active: "";
     in-out property <[DanmakuSearchHit]> dm-search-hits;
     in-out property <[DanmakuEpisodeHit]> dm-episode-hits;
 
@@ -1955,6 +1958,107 @@ export component PlayerOverlayWindow inherits Window {
                                 active: lv.selected;
                                 clicked => { root.select-interp(lv.id); }
                                 hovered-move => { root.pointer-activity(); }
+                            }
+
+                            // 自定义目标帧率输入框（保留上方 2–4×，按需输入如 60 / 90 / 120 / 144 / 180）
+                            Rectangle {
+                                border-radius: 10px;
+                                background: root.drawer-interp-custom-active != "" ? #4E7EF220 : #FFFFFF0A;
+                                border-width: 1px;
+                                border-color: root.drawer-interp-custom-active != "" ? #4E7EF2AA : #FFFFFF1C;
+                                VerticalLayout {
+                                    padding: 10px;
+                                    spacing: 8px;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Text {
+                                            text: "自定义目标帧率";
+                                            color: #FFFFFF;
+                                            font-size: 12.5px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                        }
+                                        if root.drawer-interp-custom-active != "": Text {
+                                            text: root.drawer-interp-custom-active;
+                                            color: #82B1FF;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        OsdChipBtn {
+                                            label: "DRBA · 动画";
+                                            active: root.drawer-interp-custom-algo == "drba";
+                                            btn-height: 28px;
+                                            clicked => { root.drawer-interp-custom-algo = "drba"; }
+                                            hovered-move => { root.pointer-activity(); }
+                                        }
+                                        OsdChipBtn {
+                                            label: "RIFE · 通用";
+                                            active: root.drawer-interp-custom-algo == "rife";
+                                            btn-height: 28px;
+                                            clicked => { root.drawer-interp-custom-algo = "rife"; }
+                                            hovered-move => { root.pointer-activity(); }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Rectangle {
+                                            height: 32px;
+                                            horizontal-stretch: 1;
+                                            border-radius: 8px;
+                                            background: #FFFFFF12;
+                                            border-width: 1px;
+                                            border-color: custom-fps-in.has-focus ? #FFFFFF66 : #FFFFFF24;
+                                            animate border-color { duration: 120ms; }
+                                            if root.drawer-interp-custom-fps == "": Text {
+                                                x: 10px;
+                                                width: parent.width - 42px;
+                                                height: 100%;
+                                                text: "输入 30–360";
+                                                color: #8E8E93;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                            }
+                                            custom-fps-in := TextInput {
+                                                x: 10px;
+                                                width: parent.width - 42px;
+                                                height: 100%;
+                                                text <=> root.drawer-interp-custom-fps;
+                                                color: #FFFFFF;
+                                                font-size: 12.5px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                                single-line: true;
+                                                accepted => {
+                                                    root.select-interp(root.drawer-interp-custom-algo + "_fps" + root.drawer-interp-custom-fps);
+                                                }
+                                            }
+                                            Text {
+                                                x: parent.width - 30px;
+                                                width: 24px;
+                                                height: 100%;
+                                                text: "fps";
+                                                color: #AEAEB2;
+                                                font-size: 11px;
+                                                vertical-alignment: center;
+                                                horizontal-alignment: right;
+                                            }
+                                        }
+                                        OsdChipBtn {
+                                            label: "应用";
+                                            active: true;
+                                            btn-height: 32px;
+                                            clicked => {
+                                                root.select-interp(root.drawer-interp-custom-algo + "_fps" + root.drawer-interp-custom-fps);
+                                            }
+                                            hovered-move => { root.pointer-activity(); }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

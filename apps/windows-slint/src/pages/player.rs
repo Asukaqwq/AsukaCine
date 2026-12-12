@@ -1129,7 +1129,18 @@ impl PlayerController {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_select_interp(move |lvl| {
-                let l = lvl.to_string();
+                let raw = lvl.to_string();
+                let l = if let Some((algo, raw_fps)) = raw.split_once("_fps") {
+                    match raw_fps.trim().parse::<u32>() {
+                        Ok(fps) if (30..=360).contains(&fps) => format!("{algo}_fps{fps}"),
+                        _ => {
+                            ctx.toast("请输入 30–360 之间的整数目标帧率", true);
+                            return;
+                        }
+                    }
+                } else {
+                    raw
+                };
                 let c = ctx.clone();
                 let ctrl_bg = Arc::clone(&ctrl_c);
                 std::thread::spawn(move || match c.core.player_set_interp_level(json!({ "level": l })) {
@@ -1149,6 +1160,9 @@ impl PlayerController {
                             c.toast("已关闭补帧", false);
                         } else if l == "mpv_smooth" {
                             c.toast("已开启原生 GPU 时域平滑补帧", false);
+                        } else if let Some((algo, fps)) = l.split_once("_fps") {
+                            let name = if algo == "rife" { "RIFE" } else { "DRBA" };
+                            c.toast(format!("{name} 目标 {fps}fps 补帧已挂载，正在启动管线..."), false);
                         } else {
                             c.toast("AI 补帧已挂载，正在启动管线...", false);
                         }
@@ -3672,9 +3686,30 @@ impl PlayerController {
                     });
                 }
             }
+            let current = str_field(&st, "current");
+            let mut custom_active = String::new();
+            let mut sync_algo: Option<String> = None;
+            let mut sync_fps: Option<String> = None;
+            if let Some((algo, fps)) = current.split_once("_fps") {
+                let label = if algo == "rife" { "RIFE" } else { "DRBA" };
+                custom_active = format!("当前：{label} · {fps} fps");
+                sync_algo = Some(algo.to_string());
+                sync_fps = Some(fps.to_string());
+            } else if current.starts_with("rife_") {
+                sync_algo = Some("rife".to_string());
+            } else if current.starts_with("drba_") {
+                sync_algo = Some("drba".to_string());
+            }
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ov) = ov_weak.upgrade() {
                     ov.set_drawer_interp_levels(ModelRc::from(Rc::new(VecModel::from(rows))));
+                    ov.set_drawer_interp_custom_active(custom_active.into());
+                    if let Some(a) = sync_algo {
+                        ov.set_drawer_interp_custom_algo(a.into());
+                    }
+                    if let Some(f) = sync_fps {
+                        ov.set_drawer_interp_custom_fps(f.into());
+                    }
                 }
             });
         });
@@ -4807,7 +4842,37 @@ fn format_player_stats_rows(opts: &Value, speed: f64) -> Vec<(String, String)> {
     if !vf.is_empty() {
         let low = vf.to_lowercase();
         if low.contains("rife") || low.contains("vapoursynth") || low.contains("interp") {
-            enh.push("GPU 补帧运行中".into());
+            let mut algo = String::new();
+            let mut mult = String::new();
+            let mut tfps = String::new();
+            let mut be = String::new();
+            for part in low.split(|c: char| c == ';' || c == ':' || c == '%' || c == ',' || c == ' ') {
+                if let Some(v) = part.strip_prefix("algo=") {
+                    algo = v.to_uppercase();
+                } else if let Some(v) = part.strip_prefix("x=") {
+                    mult = v.to_string();
+                } else if let Some(v) = part.strip_prefix("tfps=") {
+                    tfps = v.to_string();
+                } else if let Some(v) = part.strip_prefix("be=") {
+                    be = v.to_uppercase();
+                }
+            }
+            let detail = if !algo.is_empty() && !tfps.is_empty() {
+                if !be.is_empty() {
+                    format!("{algo} 目标 {tfps}fps ({be})")
+                } else {
+                    format!("{algo} 目标 {tfps}fps")
+                }
+            } else if !algo.is_empty() && !mult.is_empty() {
+                if !be.is_empty() {
+                    format!("{algo} {mult}x ({be})")
+                } else {
+                    format!("{algo} {mult}x")
+                }
+            } else {
+                "GPU 补帧运行中".into()
+            };
+            enh.push(detail);
         } else {
             enh.push(vf);
         }

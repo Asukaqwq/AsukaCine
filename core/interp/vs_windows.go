@@ -18,6 +18,9 @@ const Supported = true
 // NeedsRuntime Windows 的补帧要先下载运行时(runtime.go)。
 const NeedsRuntime = true
 
+// SupportsTargetFPS Windows 的 VapourSynth 后端原生支持 fps_num/fps_den 分数倍自定义目标帧率。
+const SupportsTargetFPS = true
+
 // algos 两种算法各自补帧前降到的高度。
 //
 // ★ 针对桌面端中高端独显（如 RTX 4070 SUPER 12GB）调高补帧前高度上限：
@@ -43,8 +46,15 @@ func (s Spec) UserData(gpu int) string {
 		be = "dml"
 	}
 	h := s.Height
-	if th, ok := trtHeight[s.Multi]; ok && be == "trt" {
-		h = th
+	if be == "trt" {
+		if s.TargetFPS > 0 {
+			h = 1080
+		} else if th, ok := trtHeight[s.Multi]; ok {
+			h = th
+		}
+	}
+	if s.TargetFPS > 0 {
+		return fmt.Sprintf("algo=%s;tfps=%d;gpu=%d;h=%d;be=%s", s.Algo, s.TargetFPS, gpu, h, be)
 	}
 	return fmt.Sprintf("algo=%s;x=%d;gpu=%d;h=%d;be=%s", s.Algo, s.Multi, gpu, h, be)
 }

@@ -1,8 +1,9 @@
 # LinPlayer 补帧脚本。由 mpv 的 vf=vapoursynth 加载,参数从 user-data 传进来:
-#   algo=drba|rife  x=倍数  gpu=DXGI 适配器序号  h=补帧前降到的高度  be=dml|trt
+#   algo=drba|rife  x=倍数(或 tfps=目标帧率)  gpu=DXGI 适配器序号  h=补帧前降到的高度  be=dml|trt
 #
 # 不直接调 k7sfunc 的 DRBA_DML / RIFE_DML:它们把 gpu 钉死在 0/1/2 三个值,
 # 而机器上有虚拟显示适配器(远程桌面软件装的那种)时,独显的序号会排到 3 以后。
+from fractions import Fraction
 import os
 import subprocess
 import vapoursynth as vs
@@ -31,14 +32,24 @@ core.num_threads = vs_t_dft
 opt = dict(kv.split("=", 1) for kv in str(user_data).split(";") if "=" in kv)
 algo = opt.get("algo", "drba")
 multi = int(opt.get("x", "2"))
+target_fps = int(opt.get("tfps", "0"))
 gpu = int(opt.get("gpu", "0"))
 h_max = int(opt.get("h", "1080"))
 backend = opt.get("be", "dml")
 
 clip = video_in
 fps = float(container_fps)
+fps_num, fps_den = multi, 1
+if target_fps > 0 and fps > 0:
+    if target_fps <= fps + 0.5:
+        fps_num, fps_den = 1, 1
+    else:
+        # 限制分母 <=12: 既能让 23.976→60/90/120/144/180 贴合 NTSC 有理数倍(5/2, 15/4, 5/1, 6/1, 15/2),
+        # 又能避免大分子分母引发时间戳抖动或算力暴涨。
+        frac = Fraction(target_fps / fps).limit_denominator(12)
+        fps_num, fps_den = frac.numerator, frac.denominator
 # 高帧率片源原样放行。核心层已经不让选,这里是第二道:抛异常的话 mpv 会整条滤镜停掉并报错。
-if 0 < fps <= 32:
+if 0 < fps <= 32 and fps_num > fps_den:
     # 输出锁 8 位 420。10 位片源原样补出来是 10 位帧,LinPlayer 里渲染跟不上:
     # 同一段 HEVC 10bit 动画,RIFE 2 倍 2 秒丢 37 帧;锁 8 位后 8 秒丢 0 帧(mpv.exe 不渲染时两者都不丢)
     clip = FMT_CTRL(clip, h_max=h_max, fmt_pix=1)
@@ -58,20 +69,20 @@ if 0 < fps <= 32:
         if algo == "rife":
             # v4.26 而不是 v4.6:v4.6 的 onnx 在这版 TensorRT 下补出来是满屏黑线(fp32 也一样、
             # 上游完整包原样跑也一样,RTX 5060 实测);v4.26 正常。DirectML 那条仍用 v4.6,它没问题
-            clip = RIFE_NV(clip, model=426, turbo=2, fps_in=fps, fps_num=multi, fps_den=1, sc_mode=0, gpu=0, gpu_t=2)
+            clip = RIFE_NV(clip, model=426, turbo=2, fps_in=fps, fps_num=fps_num, fps_den=fps_den, sc_mode=0, gpu=0, gpu_t=2)
         else:
-            clip = DRBA_NV(clip, model=2, turbo=2, fps_in=fps, fps_num=multi, fps_den=1, sc_mode=0, gpu=0, gpu_t=2)
+            clip = DRBA_NV(clip, model=2, turbo=2, fps_in=fps, fps_num=fps_num, fps_den=fps_den, sc_mode=0, gpu=0, gpu_t=2)
         if (w, h) != (W, H):
             clip = core.std.Crop(clip, right=W - w, bottom=H - h)
     elif algo == "rife":
         clip = RIFE_ORT_HUB(
-            clip, model=46, turbo=True, fps_in=fps, fps_num=multi, fps_den=1, sc_mode=0, gpu_t=2,
+            clip, model=46, turbo=True, fps_in=fps, fps_num=fps_num, fps_den=fps_den, sc_mode=0, gpu_t=2,
             backend_type="dml", func_name="LinPlayer", vsmlrt=vsmlrt,
             backend_param=lambda ext: vsmlrt.BackendV2.ORT_DML(num_streams=2, fp16=bool(ext), device_id=gpu))
     else:
         # DRBA_HUB 只拿 gpu 做 0/1/2 校验,真正用的设备号在 backend_param 里
         clip = DRBA_HUB(
-            clip, model=2, turbo=2, fps_in=fps, fps_num=multi, fps_den=1, sc_mode=0, gpu=0, gpu_t=2,
+            clip, model=2, turbo=2, fps_in=fps, fps_num=fps_num, fps_den=fps_den, sc_mode=0, gpu=0, gpu_t=2,
             backend_type="dml", func_name="LinPlayer", vsmlrt=vsmlrt,
             backend_param=lambda *_: {"halfm": True, "backend": vsmlrt.BackendV2.ORT_DML(
                 num_streams=2, fp16=False, device_id=gpu)})

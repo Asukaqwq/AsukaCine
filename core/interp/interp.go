@@ -28,10 +28,34 @@ type Level struct {
 // Spec 一档实际交给滤镜的参数。
 type Spec struct {
 	Algo   string
-	Multi  int
-	Height int // 补帧前降到的高度;0 = 滤镜自己定
+	Multi  int // 整数倍(2/3/4); TargetFPS > 0 时为 0
+	// TargetFPS 自定义目标帧率(如 60/90/120/144/180); > 0 时由滤镜按片源帧率换算最简分数倍。
+	TargetFPS int
+	Height    int // 补帧前降到的高度;0 = 滤镜自己定
 	// Backend Windows 上的推理后端:"dml"(默认,任何 DX12 独显)/ "trt"(N 卡加速包装好之后)
 	Backend string
+}
+
+// 自定义目标帧率的允许区间。
+const (
+	MinTargetFPS = 30
+	MaxTargetFPS = 360
+)
+
+// Label 给提示/日志用的可读档位名。
+func (s Spec) Label() string {
+	if s.TargetFPS > 0 {
+		return fmt.Sprintf("目标 %d 帧", s.TargetFPS)
+	}
+	return MultiName(s.Multi)
+}
+
+// ExpectedFPS 这一档在给定片源帧率下的预期输出帧率。
+func (s Spec) ExpectedFPS(srcFPS float64) float64 {
+	if s.TargetFPS > 0 {
+		return float64(s.TargetFPS)
+	}
+	return srcFPS * float64(s.Multi)
 }
 
 // algo 平台后端提供的一种算法。height[倍数] 必须有键,那一档才存在。
@@ -72,13 +96,36 @@ func FPSNote(multi int, srcFPS float64) string {
 }
 
 // SpecOf 档位 id → 滤镜参数。认不出就报错,**不回落默认档** —— 回落等于用户选 A 实际跑 B。
+// 支持整数倍(`<algo>_2|3|4`)以及平台允许的自定义目标帧率(`<algo>_fps<30..360>`)。
 func SpecOf(id string) (Spec, error) {
 	if id == NativeSmoothID {
 		return Spec{Algo: "mpv", Multi: 1}, nil
 	}
 	name, n, ok := strings.Cut(id, "_")
+	if !ok {
+		return Spec{}, fmt.Errorf("未知的补帧档位:%s", id)
+	}
+	if SupportsTargetFPS && strings.HasPrefix(n, "fps") {
+		fps, err := strconv.Atoi(strings.TrimPrefix(n, "fps"))
+		if err != nil || fps < MinTargetFPS || fps > MaxTargetFPS {
+			return Spec{}, fmt.Errorf("目标帧率需在 %d-%d 之间:%s", MinTargetFPS, MaxTargetFPS, id)
+		}
+		for _, a := range algos {
+			if a.id == name {
+				// 按 24fps 片源等效倍率选高度上限: <=55 走 2x 档, <=80 走 3x 档, 其余走 4x 档
+				h := a.height[4]
+				if fps <= 55 {
+					h = a.height[2]
+				} else if fps <= 80 {
+					h = a.height[3]
+				}
+				return Spec{Algo: name, TargetFPS: fps, Height: h}, nil
+			}
+		}
+		return Spec{}, fmt.Errorf("未知的补帧算法:%s", id)
+	}
 	m, err := strconv.Atoi(n)
-	if ok && err == nil {
+	if err == nil {
 		for _, a := range algos {
 			if h, has := a.height[m]; a.id == name && has {
 				return Spec{Algo: name, Multi: m, Height: h}, nil
@@ -102,6 +149,16 @@ func WhyNot(spec Spec, srcFPS, displayHz float64) string {
 	}
 	if srcFPS > MaxSourceFPS {
 		return fmt.Sprintf("片源已经是 %.0f 帧,不需要补帧", srcFPS)
+	}
+	if spec.TargetFPS > 0 {
+		if srcFPS > 0 && float64(spec.TargetFPS) <= srcFPS+0.5 {
+			return fmt.Sprintf("目标帧率 %d 帧不高于片源帧率 %.0f 帧", spec.TargetFPS, srcFPS)
+		}
+		if displayHz > 0 && float64(spec.TargetFPS) > displayHz+1 {
+			return fmt.Sprintf("目标帧率 %d 帧超过了屏幕刷新率 %.0fHz,多出来的帧显示不出来",
+				spec.TargetFPS, displayHz)
+		}
+		return ""
 	}
 	if srcFPS > 0 && displayHz > 0 && srcFPS*float64(spec.Multi) > displayHz+1 {
 		return fmt.Sprintf("补到 %.0f 帧超过了屏幕刷新率 %.0fHz,多出来的帧显示不出来",

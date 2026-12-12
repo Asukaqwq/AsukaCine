@@ -46,6 +46,8 @@ type InterpState struct {
 	// Backend 现在补帧走哪条:"trt"(N 卡加速包 + 引擎都就绪)/ "dml" / 安卓为空
 	Backend   string  `json:"backend,omitempty"`
 	DisplayHz float64 `json:"display_hz,omitempty"`
+	// Current 当前生效(或已记住)的档位 id,含自定义目标帧率如 "drba_fps120" / "rife_fps60"
+	Current string `json:"current,omitempty"`
 	// TRT 只有 N 卡才给;A 卡 / I 卡为 null,界面上不提这件事
 	TRT *InterpTRT `json:"trt,omitempty"`
 }
@@ -261,8 +263,13 @@ func guardInterp(gen int64, level string, spec interp.Spec) {
 		}
 		playing += interpTick
 		out := propF("estimated-vf-fps")
+		expectFPS := spec.ExpectedFPS(src)
 		if !started {
-			if out > src*(float64(spec.Multi)-0.5) {
+			startFloor := src * (float64(spec.Multi) - 0.5)
+			if spec.TargetFPS > 0 {
+				startFloor = src + (expectFPS-src)*0.6
+			}
+			if out > startFloor {
 				started = true
 				dropBase = dc.read()
 				bus.Logf("info", "补帧:%s 起来了,输出 %.2f 帧(源 %.3f),播放 %v 后", level, out, src, playing)
@@ -274,7 +281,7 @@ func guardInterp(gen int64, level string, spec interp.Spec) {
 		}
 		measured += interpTick
 		lost := dc.read() - dropBase
-		want := measured.Seconds() * src * float64(spec.Multi)
+		want := measured.Seconds() * expectFPS
 		/* 明显跑不动的不等满量窗:实测跑不动时每秒只出 8 帧上下(应出 96),
 		   等 8 秒就是让用户看 8 秒幻灯片。2 秒后丢帧过四分之一就撤。 */
 		early := measured >= 2*time.Second && lost > want*interpEarlyDropRatio
@@ -283,8 +290,8 @@ func guardInterp(gen int64, level string, spec interp.Spec) {
 		}
 		bus.Logf("info", "补帧:%s 量了 %.0f 秒,丢 %.0f 帧 / 应出 %.0f 帧", level, measured.Seconds(), lost, want)
 		if lost > want*interpMaxDropRatio {
-			revertInterp(gen, level, fmt.Sprintf("显卡跟不上%s(%.0f 秒丢了 %.0f 帧),已退回关闭。可以试试低一档的倍数",
-				interp.MultiName(spec.Multi), measured.Seconds(), lost))
+			revertInterp(gen, level, fmt.Sprintf("显卡跟不上%s(%.0f 秒丢了 %.0f 帧),已退回关闭。可以试试降低目标帧率或倍数",
+				spec.Label(), measured.Seconds(), lost))
 		}
 		return
 	}
@@ -383,6 +390,7 @@ func registerInterp() {
 			}
 		}
 		cur := currentInterpLevel()
+		st.Current = cur
 		src, hz := propF("container-fps"), interp.DisplayHz()
 		for _, l := range interp.Levels() {
 			one := InterpLevel{ID: l.ID, Name: l.Name, Group: l.Group, Multi: l.Multi, Selected: l.ID == cur,

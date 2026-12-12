@@ -547,6 +547,7 @@ pub fn refresh_interp(ctx: &AppCtx) {
         let gpu = str_field(&st, "gpu");
         let reason = str_field(&st, "reason");
         let backend = str_field(&st, "backend");
+        let current = str_field(&st, "current");
         let display_hz = st
             .get("display_hz")
             .and_then(Value::as_i64)
@@ -618,6 +619,7 @@ pub fn refresh_interp(ctx: &AppCtx) {
                 ui.set_pref_interp_reason(reason.into());
                 ui.set_pref_interp_download_size(dl_size.into());
                 ui.set_pref_interp_backend(backend.into());
+                ui.set_pref_interp_current(current.into());
                 ui.set_pref_interp_display_hz(display_hz);
                 ui.set_pref_interp_trt_available(trt_available);
                 ui.set_pref_interp_trt_ready(trt_ready);
@@ -636,7 +638,19 @@ pub fn refresh_interp(ctx: &AppCtx) {
 
 pub fn select_interp_level(ctx: &AppCtx, level: String) {
     let ctx = ctx.clone();
-    std::thread::spawn(move || match ctx.core.player_set_interp_level(json!({ "level": level })) {
+    let normalized = if let Some((algo, raw_fps)) = level.split_once("_fps") {
+        let trimmed = raw_fps.trim();
+        match trimmed.parse::<u32>() {
+            Ok(fps) if (30..=360).contains(&fps) => format!("{algo}_fps{fps}"),
+            _ => {
+                ctx.toast("请输入 30–360 之间的整数目标帧率", true);
+                return;
+            }
+        }
+    } else {
+        level
+    };
+    std::thread::spawn(move || match ctx.core.player_set_interp_level(json!({ "level": normalized })) {
         Ok(v) => {
             let reverted = v.get("reverted").and_then(Value::as_bool).unwrap_or(false);
             let note = str_field(&v, "note");

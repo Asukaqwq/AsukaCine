@@ -392,6 +392,7 @@ export component MainWindow inherits Window {
     in-out property <bool> pref-interp-trt-preparing: false;
     in-out property <string> pref-interp-trt-size: "";
     in-out property <string> pref-interp-progress: "";
+    in-out property <string> pref-interp-current: "off";
     in-out property <[InterpLevelData]> pref-interp-levels;
 
     in-out property <[ShortcutRowData]> shortcuts-rows;
@@ -1353,6 +1354,7 @@ export component MainWindow inherits Window {
                 interp-trt-preparing: root.pref-interp-trt-preparing;
                 interp-trt-size: root.pref-interp-trt-size;
                 interp-progress: root.pref-interp-progress;
+                interp-current: root.pref-interp-current;
                 interp-levels: root.pref-interp-levels;
                 shortcuts-rows: root.shortcuts-rows;
                 danmaku-enabled: root.pref-danmaku-enabled;

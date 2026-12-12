@@ -10,6 +10,9 @@ const Supported = false
 // NeedsRuntime 见 vs_windows.go。
 const NeedsRuntime = false
 
+// SupportsTargetFPS 见 vs_windows.go。
+const SupportsTargetFPS = false
+
 var algos []algo
 
 // Device 见 vs_windows.go。

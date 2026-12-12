@@ -58,6 +58,35 @@ func TestTRT下高度贴着引擎档(t *testing.T) {
 	}
 }
 
+func Test自定义目标帧率解析与校验(t *testing.T) {
+	s, err := SpecOf("drba_fps120")
+	if err != nil || s.Algo != "drba" || s.TargetFPS != 120 || s.Multi != 0 || s.Height != 900 {
+		t.Fatalf("drba_fps120 解析错: %+v, err=%v", s, err)
+	}
+	if ud := s.UserData(0); ud != "algo=drba;tfps=120;gpu=0;h=900;be=dml" {
+		t.Fatalf("drba_fps120 UserData 错: %s", ud)
+	}
+	s.Backend = "trt"
+	if ud := s.UserData(0); ud != "algo=drba;tfps=120;gpu=0;h=1080;be=trt" {
+		t.Fatalf("drba_fps120 TRT UserData 错: %s", ud)
+	}
+	s60, err := SpecOf("rife_fps60")
+	if err != nil || s60.TargetFPS != 60 || s60.Height != 900 {
+		t.Fatalf("rife_fps60 解析错: %+v, err=%v", s60, err)
+	}
+	if why := WhyNot(s, 23.976, 180); why != "" {
+		t.Fatalf("120fps 在 180Hz 屏不该拦: %s", why)
+	}
+	if why := WhyNot(s, 23.976, 60); why == "" {
+		t.Fatal("120fps 超过 60Hz 屏应当拦")
+	}
+	for _, bad := range []string{"drba_fps", "drba_fps20", "drba_fps400", "unknown_fps60", "drba_fpsabc"} {
+		if _, err := SpecOf(bad); err == nil {
+			t.Errorf("%q 应当报错", bad)
+		}
+	}
+}
+
 func TestParseNvidiaSMI(t *testing.T) {
 	nv := parseNvidiaSMI("NVIDIA GeForce RTX 5060 Laptop GPU, 12.0, 610.62\r\n")
 	if nv.Name != "NVIDIA GeForce RTX 5060 Laptop GPU" || nv.ComputeCap != "12.0" || nv.Driver != 610.62 {
