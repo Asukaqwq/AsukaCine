@@ -336,8 +336,9 @@ fn run_player_window_mode(core: CoreClient, data_dir: PathBuf, spec_path: PathBu
     slint::run_event_loop()?;
     win_chrome::set_keep_awake_on_current_thread(false);
     player_ctrl.stop_for_exit(&ctx);
-    core.shutdown();
-    Ok(())
+    // 独立播放窗口已完成窗口记忆、本地历史落盘与 Emby 停播上报：直接交还操作系统毫秒级回收
+    // mpv / VapourSynth / DirectML / TensorRT 句柄，避免 mpv_terminate_destroy 阻塞 1–3 秒拖慢主界面弹回。
+    std::process::exit(0);
 }
 
 fn main() -> Result<()> {

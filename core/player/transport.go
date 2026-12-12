@@ -55,13 +55,16 @@ func registerTransport() {
 
 	bus.Register("player.stopPlayback", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		pos, _ := a["pos"].(float64)
+		fastExit, _ := a["fast_exit"].(bool)
 		s, err := sessionFrom(a)
 		if err != nil {
 			// 没有会话也要能停 —— 停播是本地动作,上报才需要会话
-			_ = command("stop")
+			if !fastExit {
+				_ = command("stop")
+			}
 			return map[string]any{"stopped": true, "reported": false}, nil
 		}
-		if err := Stop(ctx, s, pos); err != nil {
+		if err := stopWithOptions(ctx, s, pos, fastExit); err != nil {
 			return nil, err
 		}
 		return map[string]any{"stopped": true, "reported": true}, nil

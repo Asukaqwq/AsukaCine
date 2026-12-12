@@ -4008,6 +4008,14 @@ impl PlayerController {
     /// 进程退出路径：同步等待停播上报落盘（避免还没报完进度进程就退了）。
     pub fn stop_for_exit(&self, ctx: &AppCtx) {
         let pending_pos = self.pending_exit_stop_pos.lock().unwrap().take();
+        if self.is_standalone() {
+            if let Some(pos) = pending_pos {
+                let _ = ctx
+                    .core
+                    .player_stop_playback(json!({ "pos": pos, "fast_exit": true }));
+            }
+            return;
+        }
         if let Some(pos) = pending_pos {
             let _ = ctx.core.player_stop_playback(json!({ "pos": pos }));
             return;
@@ -4056,11 +4064,7 @@ impl PlayerController {
             ov.set_drawer_tab("".into());
             let _ = ov.hide();
         }
-        {
-            let mut host = self.host.lock().unwrap();
-            host.hide();
-            host.detach(&ctx.core);
-        }
+        // 先记录播放窗口位置/尺寸，随后 0ms 立即隐藏视频层与宿主窗（不等 mpv 排空 SwapChain/补帧管线）
         if let Some(hw) = self.host_ui.as_ref().and_then(|w| w.upgrade()) {
             if let Some((w, h, maxed)) = win_chrome::read_window_memory(hw.window()) {
                 let mut v = json!({
@@ -4076,7 +4080,17 @@ impl PlayerController {
                     let _ = std::fs::write(ctx.data_dir.join("player_window.json"), bytes);
                 }
             }
+            {
+                let host = self.host.lock().unwrap();
+                host.hide();
+            }
             let _ = hw.hide();
+        }
+        // 独立播放进程退出时会直接交还 OS 毫秒级回收 GPU/mpv/Python 句柄，无需在 UI 线程同步卡住 detach
+        if !self.is_standalone() {
+            let mut host = self.host.lock().unwrap();
+            host.hide();
+            host.detach(&ctx.core);
         }
         if let Some(ui) = ctx.ui.upgrade() {
             if let Some((w, h, maxed)) = win_chrome::read_window_memory(ui.window()) {

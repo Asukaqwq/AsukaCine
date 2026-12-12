@@ -388,6 +388,8 @@ func drainEvents(h unsafe.Pointer) {
 		switch int(C.lp_event_id(ev)) {
 		case evFileLoaded:
 			onFileLoaded()
+		case evPlaybackRestart:
+			triggerPendingInterp()
 		case evLogMessage:
 			if t := C.lp_event_log_text(ev); t != nil {
 				txt := C.GoString(t)

@@ -81,7 +81,52 @@ var (
 	interpInstMu   sync.Mutex
 	interpInstBusy atomic.Bool
 	interpWarming  atomic.Bool
+
+	// 首帧延迟挂补帧状态：起播先用原帧率秒出首帧，evPlaybackRestart 后再异步挂载 VapourSynth，
+	// 同时在起播前即后台预加载 Python/VSScript DLL 缩短整体冷启时间。
+	pendingInterpMu    sync.Mutex
+	pendingInterpLevel string
+	pendingInterpGen   atomic.Int64
 )
+
+func cancelPendingInterp() {
+	pendingInterpGen.Add(1)
+	pendingInterpMu.Lock()
+	pendingInterpLevel = ""
+	pendingInterpMu.Unlock()
+}
+
+// triggerPendingInterp 在首帧就绪(evPlaybackRestart)后被事件线程调用：
+// 仅触发一次，留 120ms 给首帧画面和音频稳稳上屏后再异步挂载 AI 补帧滤镜。
+func triggerPendingInterp() {
+	pendingInterpMu.Lock()
+	level := pendingInterpLevel
+	pendingInterpLevel = ""
+	gen := pendingInterpGen.Load()
+	pendingInterpMu.Unlock()
+	if level == "" {
+		return
+	}
+	go func() {
+		time.Sleep(120 * time.Millisecond)
+		if pendingInterpGen.Load() != gen || drainStop.Load() {
+			return
+		}
+		if spec, err := interp.SpecOf(level); err == nil {
+			if src := propF("container-fps"); src > 0 {
+				if why := interp.WhyNot(spec, src, interp.DisplayHz()); why != "" {
+					interpOff()
+					bus.Logf("info", "补帧:首帧后检查跳过 %s(%s)", level, why)
+					return
+				}
+			}
+		}
+		if why := mountInterp(level); why != "" {
+			interpOff()
+			bus.Logf("warn", "记住的补帧档位 %s 异步挂载失败:%s", level, why)
+		}
+	}()
+}
 
 func interpLevelFor(p config.Prefs, scope string) string {
 	return scopedLevel(p.InterpLevel, p.InterpBySeries, scope)
@@ -333,17 +378,48 @@ func revertInterp(gen int64, level, note string) {
 }
 
 // applySavedInterp 起播时把记住的档挂回去。挂不上只进日志,不改记住的值。
+// Windows AI 补帧(NeedsRuntime)改为：先保持无 vf + 预设 hwdec=auto-copy 让首帧秒出，
+// 同时后台预加载 Python/VSScript DLL，等首帧 evPlaybackRestart 后再异步挂入补帧滤镜。
 func applySavedInterp(level string) {
+	cancelPendingInterp()
 	if level == "" || level == "off" {
 		if v, _ := curInterp.Load().(string); v != "" && v != "off" {
 			interpOff()
 		}
 		return
 	}
-	if why := mountInterp(level); why != "" {
+	spec, err := interp.SpecOf(level)
+	if err != nil {
 		interpOff()
-		bus.Logf("warn", "记住的补帧档位 %s 挂不上:%s", level, why)
+		bus.Logf("warn", "记住的补帧档位 %s 无效:%v", level, err)
+		return
 	}
+	if spec.Algo == "mpv" || !interp.NeedsRuntime {
+		if why := mountInterp(level); why != "" {
+			interpOff()
+			bus.Logf("warn", "记住的补帧档位 %s 挂不上:%s", level, why)
+		}
+		return
+	}
+	if !interp.Installed() {
+		interpOff()
+		bus.Logf("warn", "记住的补帧档位 %s 挂不上:补帧组件还没下载", level)
+		return
+	}
+	// 清掉上一片可能残留的 vf，但预先切好 auto-copy 硬解，避免首帧后挂 VapourSynth 时重建硬解管线
+	interpOff()
+	if config.Current().PrefsOf().Hwdec != "no" {
+		setProp("hwdec", "auto-copy")
+	}
+	curInterp.Store(level)
+	pendingInterpMu.Lock()
+	pendingInterpLevel = level
+	pendingInterpMu.Unlock()
+	go func() {
+		_, _, _ = interp.Device()
+		_ = interp.Preload()
+	}()
+	bus.Logf("info", "补帧:起播先秒出首帧，已预约首帧后异步挂载 %s", level)
 }
 
 // ---------------------------------------------------------------- 命令
@@ -407,6 +483,7 @@ func registerInterp() {
 
 	bus.Register("player.setInterpLevel", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		noteDisplayHz(a)
+		cancelPendingInterp()
 		level, _ := a["level"].(string)
 		if level == "" || level == "off" {
 			interpOff()

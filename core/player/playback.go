@@ -227,10 +227,15 @@ func play(ctx context.Context, s *emby.Session, itemID string, resumeSecs float6
 		}
 	}
 
-	// 上报 start。★ 失败**不阻断播放** —— 上报是记账,播放是主线。
-	if err := prefsClient.ReportStart(ctx, s, target, resumeSecs); err != nil {
-		bus.Logf("warn", "report_start 失败(不影响播放): %v", err)
-	}
+	// 上报 start 放到后台异步执行，避免 HTTP 往返拖慢 player.play 返回与起播响应。
+	// ★ 失败**不阻断播放** —— 上报是记账,播放是主线。
+	go func(sess *emby.Session, tgt *emby.PlaybackTarget, pos float64) {
+		rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := prefsClient.ReportStart(rctx, sess, tgt, pos); err != nil {
+			bus.Logf("warn", "report_start 失败(不影响播放): %v", err)
+		}
+	}(s, target, resumeSecs)
 
 	return &PlayResult{
 		ResumeSecs:    resumeSecs,
@@ -405,16 +410,29 @@ func watchedNow(pos float64) bool {
 
 // Stop 停播并上报。pos 是停在哪一秒。
 func Stop(ctx context.Context, s *emby.Session, pos float64) error {
+	return stopWithOptions(ctx, s, pos, false)
+}
+
+// stopWithOptions 停播并上报。fastExit=true 仅供 Windows 独立播放进程退出时使用：
+// 先静音暂停、立刻落盘本地历史并向服务器完成停播上报（超时上限 2 秒），跳过阻塞 1–3 秒的 mpv/VapourSynth 卸载，
+// 随后由进程退出交还操作系统毫秒级回收句柄。
+func stopWithOptions(ctx context.Context, s *emby.Session, pos float64, fastExit bool) error {
 	cancelActiveTranslation()
+	cancelPendingInterp()
 	t := Current()
 	currentMu.Lock()
 	current = nil
 	pendingSubs = nil
 	currentMu.Unlock()
 	setShaderScope("")
-	_ = command("stop")
-	closeSharedProxy() // 停播就把代理停掉:端口、goroutine、缓存文件一起收
-	thumbs.close()     // 缩略图那个实例也收掉:它装的是这一片
+	if fastExit {
+		setProp("mute", "yes")
+		setProp("pause", "yes")
+	} else {
+		_ = command("stop")
+		closeSharedProxy() // 停播就把代理停掉:端口、goroutine、缓存文件一起收
+		thumbs.close()     // 缩略图那个实例也收掉:它装的是这一片
+	}
 	// ★ 停播这一下**必须落盘**(force):不 force 的话会被 10 秒节流吃掉,
 	//   最后那段进度就丢了 —— 而用户下次进来看到的正是那个旧位置。
 	captureHistory(pos, true)
@@ -425,6 +443,12 @@ func Stop(ctx context.Context, s *emby.Session, pos float64) error {
 	if t == nil {
 		return nil
 	}
+	reportCtx := ctx
+	var cancel context.CancelFunc
+	if fastExit {
+		reportCtx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+	}
 	/* ★★ 越过用户那条阈值就**明着告诉服务器已看完**。
 
 	   不能只靠 ReportStopped:服务器按**它自己**的阈值判(Emby 默认 90,
@@ -432,7 +456,7 @@ func Stop(ctx context.Context, s *emby.Session, pos float64) error {
 	   毫无影响 —— 一个设了没反应的开关。
 	   ★ 只往「已看完」一个方向写,不写 false:没到阈值不代表用户想取消已看标记。 */
 	if watched {
-		if err := prefsClient.SetPlayed(ctx, s, t.ItemID, true); err != nil {
+		if err := prefsClient.SetPlayed(reportCtx, s, t.ItemID, true); err != nil {
 			bus.Logf("warn", "标记已观看失败(不影响播放): %v", err)
 		} else {
 			bus.Logf("info", "看到 %.0fs 越过阈值,已标记为看完 item=%s", pos, t.ItemID)
@@ -440,12 +464,12 @@ func Stop(ctx context.Context, s *emby.Session, pos float64) error {
 	}
 	// ★ 上报失败不该让「停止播放」这个动作看起来失败了
 	if p := emby.BackendForSession(s); p != nil {
-		if err := p.ReportStopped(ctx, s, t, pos, watched); err != nil {
+		if err := p.ReportStopped(reportCtx, s, t, pos, watched); err != nil {
 			bus.Logf("warn", "report_stopped 失败: %v", err)
 		}
 		return nil
 	}
-	if err := prefsClient.ReportStopped(ctx, s, t, pos); err != nil {
+	if err := prefsClient.ReportStopped(reportCtx, s, t, pos); err != nil {
 		bus.Logf("warn", "report_stopped 失败: %v", err)
 	}
 	return nil
