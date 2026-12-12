@@ -20,19 +20,18 @@ const NeedsRuntime = true
 
 // algos 两种算法各自补帧前降到的高度。
 //
-// ★ 高度是按 RTX 5060 Laptop 实测定的(1080p24,DirectML):
-// DRBA 2 倍 1080p 不丢帧,3 倍 1080p 跟不上、720p 不丢,4 倍 720p 在 LinPlayer 里跑满 96 帧;
-// RIFE 比 DRBA 慢,2 倍 1080p 就跟不上、900p 不丢。RIFE 3/4 倍的 720/540 **没单独测过**,
-// 是按「倍数越高降得越多」推的 —— 跑不动由 core/player 的丢帧闸退回,不会卡着不动。
+// ★ 针对桌面端中高端独显（如 RTX 4070 SUPER 12GB）调高补帧前高度上限：
+// - 720p 片源在 DRBA / RIFE 的 2/3/4 倍下均不再被强行压到 540p，保持原始分辨率送入补帧与 Anime4K；
+// - 1080p 片源在 DirectML 下按算法与倍率给 1080/900/720p，保留 Anime4K 6 链并发余量；
+// - 跑不动时仍由 core/player 的丢帧闸自动退回，不会卡死。
 var algos = []algo{
-	{"drba", "DRBA · 动画", map[int]int{2: 1080, 3: 720, 4: 720}},
-	{"rife", "RIFE · 通用", map[int]int{2: 900, 3: 720, 4: 540}},
+	{"drba", "DRBA · 动画", map[int]int{2: 1080, 3: 1080, 4: 900}},
+	{"rife", "RIFE · 通用", map[int]int{2: 1080, 3: 900, 4: 720}},
 }
 
-// trtHeight TensorRT 下的高度。引擎只建 1080p / 720p 两档(interp.vpy 补黑边凑档),
-// 降到两档之间的高度只会被补回去:画质丢了、算力一分没省。
-// RTX 5060 Laptop 实测 RIFE v4.26:1080p 引擎每秒 46 次、720p 106 次;24 帧片 2/3/4 倍要 24/48/72 次。
-var trtHeight = map[int]int{2: 1080, 3: 720, 4: 720}
+// trtHeight TensorRT 下的高度。引擎只建 1080p / 720p 两档(interp.vpy 按 clip.height<=720 自动选 720p 引擎，
+// 其余选 1080p 引擎)，这里统一放宽到 1080p：720p 片源仍走高速 720p 引擎，1080p 片源 2/3/4 倍不降分辨率。
+var trtHeight = map[int]int{2: 1080, 3: 1080, 4: 1080}
 
 //go:embed files/interp.vpy
 var script []byte

@@ -40,19 +40,21 @@ func TestFilterString定长引用(t *testing.T) {
 	}
 }
 
-// TensorRT 的引擎只有 1080p / 720p 两档,降到两档之间只会被补黑边补回去:
-// 画质丢了、算力没省。所以 TRT 下 RIFE 2 倍不降(1080),4 倍降到 720 而不是 540。
+// TensorRT 的引擎只有 1080p / 720p 两档(interp.vpy 按源高度<=720 自动选 720p 引擎)。
+// 桌面端高算力 N 卡下 TRT 各倍均放宽至 1080p，DirectML 则按桌面端实测档位上限走。
 func TestTRT下高度贴着引擎档(t *testing.T) {
-	for m, want := range map[int]int{2: 1080, 3: 720, 4: 720} {
+	for m, want := range map[int]int{2: 1080, 3: 1080, 4: 1080} {
 		s, _ := SpecOf("rife_" + strconv.Itoa(m))
 		s.Backend = "trt"
 		if ud := s.UserData(0); !strings.Contains(ud, ";h="+strconv.Itoa(want)+";") {
 			t.Errorf("rife %d 倍 TRT:%s,要 h=%d", m, ud, want)
 		}
 	}
-	// DirectML 没有引擎档,照旧按实测降
-	if s, _ := SpecOf("rife_2"); !strings.Contains(s.UserData(0), ";h=900;") {
-		t.Errorf("DirectML 下 RIFE 2 倍应当还是 900:%s", s.UserData(0))
+	// DirectML 下 RIFE 2/3/4 倍分别为 1080/900/720
+	for m, want := range map[int]int{2: 1080, 3: 900, 4: 720} {
+		if s, _ := SpecOf("rife_" + strconv.Itoa(m)); !strings.Contains(s.UserData(0), ";h="+strconv.Itoa(want)+";") {
+			t.Errorf("DirectML 下 RIFE %d 倍应当是 %d:%s", m, want, s.UserData(0))
+		}
 	}
 }
 
