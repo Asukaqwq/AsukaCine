@@ -2511,8 +2511,8 @@ export component PlayerOverlayWindow inherits Window {
         Rectangle {
             x: 16px;
             y: root.top-bar-visible ? 68px : 16px;
-            width: min(332px, parent.width - 32px);
-            height: stats-col.preferred-height + 20px;
+            width: min(336px, parent.width - 32px);
+            height: stats-col.preferred-height + 24px;
             border-radius: 12px;
             background: #0B0D13CC;
             border-width: 1px;
@@ -2526,7 +2526,7 @@ export component PlayerOverlayWindow inherits Window {
 
             stats-col := VerticalLayout {
                 x: 12px;
-                y: 10px;
+                y: 12px;
                 width: parent.width - 24px;
                 spacing: 6px;
 
@@ -2579,6 +2579,7 @@ export component PlayerOverlayWindow inherits Window {
                 Rectangle { height: 1px; background: #FFFFFF1A; }
 
                 for row in root.stats-rows: HorizontalLayout {
+                    height: 18px;
                     spacing: 10px;
                     alignment: space-between;
                     Text {

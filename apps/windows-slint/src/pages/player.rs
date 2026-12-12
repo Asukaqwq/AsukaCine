@@ -4588,27 +4588,32 @@ impl PlayerController {
                 if !ctrl_c.stats_visible.load(Ordering::SeqCst) {
                     break;
                 }
-                if ctrl_c.overlay.upgrade().is_none() {
-                    break;
-                }
                 let speed_cur = ctrl_c.clock.lock().map(|c| c.speed).unwrap_or(1.0);
-                if let Ok(opts) = ctx_c.core.call("player.opts", json!({})) {
-                    let rows = format_player_stats_rows(&opts, speed_cur);
-                    let ov_w = ctrl_c.overlay.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ov) = ov_w.upgrade() {
-                            if ov.get_stats_visible() {
-                                let model: Vec<MediaInfoKv> = rows
-                                    .into_iter()
-                                    .map(|(k, v)| MediaInfoKv {
-                                        key: SharedString::from(k),
-                                        value: SharedString::from(v),
-                                    })
-                                    .collect();
-                                ov.set_stats_rows(ModelRc::from(Rc::new(VecModel::from(model))));
-                            }
+                let rows = match ctx_c.core.call("player.opts", json!({})) {
+                    Ok(opts) => format_player_stats_rows(&opts, speed_cur),
+                    Err(e) => vec![("读取失败".into(), e.advice().to_string())],
+                };
+                let ov_w = ctrl_c.overlay.clone();
+                let vis_flag = Arc::clone(&ctrl_c.stats_visible);
+                let post_ok = slint::invoke_from_event_loop(move || {
+                    if let Some(ov) = ov_w.upgrade() {
+                        if ov.get_stats_visible() {
+                            let model: Vec<MediaInfoKv> = rows
+                                .into_iter()
+                                .map(|(k, v)| MediaInfoKv {
+                                    key: SharedString::from(k),
+                                    value: SharedString::from(v),
+                                })
+                                .collect();
+                            ov.set_stats_rows(ModelRc::from(Rc::new(VecModel::from(model))));
                         }
-                    });
+                    } else {
+                        vis_flag.store(false, Ordering::SeqCst);
+                    }
+                })
+                .is_ok();
+                if !post_ok {
+                    break;
                 }
                 for _ in 0..10 {
                     if !ctrl_c.stats_visible.load(Ordering::SeqCst) {
