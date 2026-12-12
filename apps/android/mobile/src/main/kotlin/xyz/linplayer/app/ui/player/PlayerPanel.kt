@@ -83,6 +83,8 @@ fun PlayerPanel(
     // 搜索结果是「源 → 条目 → 集数」三层,一列 236dp 摊不开
     onSearch: () -> Unit = {},
     onSkipChanged: () -> Unit = {},
+    showStats: Boolean = false,
+    onToggleStats: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     val app = LocalApp.current
@@ -215,6 +217,7 @@ fun PlayerPanel(
                     Triple("danmaku", null, "弹幕"),
                     Triple("skip", null, "跳过片头片尾"),
                     Triple("substyle", null, "字幕样式"),
+                    Triple("stats", if (showStats) "已开启" else null, if (showStats) "隐藏实时统计" else "视频实时统计"),
                 )
             }
         }
@@ -293,7 +296,8 @@ fun PlayerPanel(
                         }
                         items(options, key = { it.first }) { (id, badge, label) ->
                             OptRow(label, {
-                                if (kind == "more" || id == "substyle") onOpen(id)
+                                if (id == "stats") { onToggleStats(); onClose() }
+                                else if (kind == "more" || id == "substyle") onOpen(id)
                                 else if (id == "interp:na") app.toast(label, ToastKind.Error)
                                 else if (kind == "ratio") { onFit(VideoFit.of(id)); onClose() }
                                 else {

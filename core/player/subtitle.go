@@ -190,8 +190,15 @@ func registerSubtitleCommands() {
 		out := map[string]any{}
 		for _, k := range []string{
 			"hwdec", "hwdec-current", "vo", "current-vo", "gpu-api", "gpu-context",
-			"video-codec", "audio-codec-name", "container-fps",
-			"dwidth", "dheight", "video-format",
+			"video-codec", "audio-codec-name", "container-fps", "estimated-vf-fps",
+			"display-fps", "dwidth", "dheight", "video-format",
+			"video-params/w", "video-params/h", "video-params/pixelformat",
+			"video-params/hw-pixelformat", "video-params/primaries", "video-params/gamma",
+			"video-bitrate", "audio-bitrate",
+			"audio-params/channel-count", "audio-params/samplerate",
+			"frame-drop-count", "decoder-frame-drop-count",
+			"demuxer-cache-duration", "avsync", "file-format",
+			"glsl-shaders", "vf",
 			"sub-scale", "sub-pos", "secondary-sub-ass-override", "speed", "volume",
 		} {
 			out[k] = Prop(k)

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -21,8 +22,8 @@ use crate::core::images;
 use crate::player::{DanmakuLayout, VideoSurfaceHost};
 use crate::{
     ChapterMarkData, DanmakuEpisodeHit, DanmakuLineData, DanmakuSearchHit, EpisodeItemData,
-    InterpLevelData, PlayerHostWindow, PlayerOverlayWindow, ServerLineItem, StreamChoiceData,
-    TrackItemData, win_chrome,
+    InterpLevelData, MediaInfoKv, PlayerHostWindow, PlayerOverlayWindow, ServerLineItem,
+    StreamChoiceData, TrackItemData, win_chrome,
 };
 
 use super::{AppCtx, str_field};
@@ -324,6 +325,9 @@ pub struct PlayerController {
     launch_prefs: Option<PlayerLaunchPrefs>,
     /// 退出软件前先在 UI 线程瞬时隐藏所有窗口并暂存待上报位置，由事件循环结束后的 stop_for_exit 同步落盘
     pending_exit_stop_pos: Mutex<Option<f64>>,
+    /// 左上角实时统计浮层显隐与后台 1Hz 轮询保护标志
+    stats_visible: Arc<AtomicBool>,
+    stats_loop_running: Arc<AtomicBool>,
 }
 
 impl PlayerController {
@@ -409,6 +413,8 @@ impl PlayerController {
             overlay_drop_installed: Mutex::new(false),
             launch_prefs,
             pending_exit_stop_pos: Mutex::new(None),
+            stats_visible: Arc::new(AtomicBool::new(false)),
+            stats_loop_running: Arc::new(AtomicBool::new(false)),
         });
 
         // 播放 / 暂停
@@ -971,6 +977,14 @@ impl PlayerController {
                         .core
                         .player_mpv_command(json!({ "args": ["keypress", mpv_key] }));
                 });
+            });
+        }
+
+        {
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_toggle_stats(move || {
+                ctrl_c.toggle_stats(&ctx);
             });
         }
 
@@ -1977,6 +1991,10 @@ impl PlayerController {
 
         if combo == "escape" {
             ov.invoke_close_player();
+            return true;
+        }
+        if combo == "tab" || combo == "i" {
+            ov.invoke_toggle_stats();
             return true;
         }
 
@@ -4541,6 +4559,277 @@ fn format_version_sublabel(container: &str, bitrate: i64, size_bytes: f64) -> St
         }
     }
     parts.join(" · ")
+}
+
+impl PlayerController {
+    fn toggle_stats(self: &Arc<Self>, ctx: &AppCtx) {
+        let next = !self.stats_visible.load(Ordering::SeqCst);
+        self.stats_visible.store(next, Ordering::SeqCst);
+        if let Some(ov) = self.overlay.upgrade() {
+            ov.set_stats_visible(next);
+            if next && ov.get_stats_rows().row_count() == 0 {
+                let loading = vec![MediaInfoKv {
+                    key: SharedString::from("状态"),
+                    value: SharedString::from("正在读取实时播放参数..."),
+                }];
+                ov.set_stats_rows(ModelRc::from(Rc::new(VecModel::from(loading))));
+            }
+        }
+        if !next {
+            return;
+        }
+        if self.stats_loop_running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let ctx_c = ctx.clone();
+        let ctrl_c = Arc::clone(self);
+        std::thread::spawn(move || {
+            loop {
+                if !ctrl_c.stats_visible.load(Ordering::SeqCst) {
+                    break;
+                }
+                if ctrl_c.overlay.upgrade().is_none() {
+                    break;
+                }
+                let speed_cur = ctrl_c.clock.lock().map(|c| c.speed).unwrap_or(1.0);
+                if let Ok(opts) = ctx_c.core.call("player.opts", json!({})) {
+                    let rows = format_player_stats_rows(&opts, speed_cur);
+                    let ov_w = ctrl_c.overlay.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ov) = ov_w.upgrade() {
+                            if ov.get_stats_visible() {
+                                let model: Vec<MediaInfoKv> = rows
+                                    .into_iter()
+                                    .map(|(k, v)| MediaInfoKv {
+                                        key: SharedString::from(k),
+                                        value: SharedString::from(v),
+                                    })
+                                    .collect();
+                                ov.set_stats_rows(ModelRc::from(Rc::new(VecModel::from(model))));
+                            }
+                        }
+                    });
+                }
+                for _ in 0..10 {
+                    if !ctrl_c.stats_visible.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            ctrl_c.stats_loop_running.store(false, Ordering::SeqCst);
+        });
+    }
+}
+
+fn opt_str(v: &Value, key: &str) -> String {
+    v.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "no" && *s != "none" && *s != "nil")
+        .unwrap_or("")
+        .to_string()
+}
+
+fn opt_f64(v: &Value, key: &str) -> Option<f64> {
+    v.get(key).and_then(|x| {
+        x.as_f64()
+            .or_else(|| x.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+    })
+}
+
+fn fmt_bitrate_bps(bps: f64) -> String {
+    if bps <= 0.0 {
+        return String::new();
+    }
+    if bps >= 1_000_000.0 {
+        format!("{:.2} Mbps", bps / 1_000_000.0)
+    } else {
+        format!("{:.0} kbps", bps / 1_000.0)
+    }
+}
+
+fn format_player_stats_rows(opts: &Value, speed: f64) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = Vec::new();
+
+    // 1. 视频编码 + 容器
+    let vcodec = opt_str(opts, "video-codec");
+    let vfmt = opt_str(opts, "video-format");
+    let ffmt = opt_str(opts, "file-format");
+    let codec_main = if !vcodec.is_empty() {
+        vcodec
+    } else {
+        vfmt.to_uppercase()
+    };
+    if !codec_main.is_empty() {
+        let mut s = codec_main;
+        if let Some(first_fmt) = ffmt.split(',').next().filter(|x| !x.is_empty()) {
+            if !s.to_lowercase().contains(&first_fmt.to_lowercase()) {
+                s = format!("{s} ({first_fmt})");
+            }
+        }
+        rows.push(("视频编码".into(), s));
+    }
+
+    // 2. 分辨率
+    let vw = opt_str(opts, "video-params/w");
+    let vh = opt_str(opts, "video-params/h");
+    let dw = opt_str(opts, "dwidth");
+    let dh = opt_str(opts, "dheight");
+    if !vw.is_empty() && !vh.is_empty() {
+        let res = if !dw.is_empty() && !dh.is_empty() && (dw != vw || dh != vh) {
+            format!("{vw}×{vh} → {dw}×{dh}")
+        } else {
+            format!("{vw}×{vh}")
+        };
+        rows.push(("画面分辨率".into(), res));
+    } else if !dw.is_empty() && !dh.is_empty() {
+        rows.push(("画面分辨率".into(), format!("{dw}×{dh}")));
+    }
+
+    // 3. 解码方式（硬解 / 软解）
+    let hwdec_cur = opt_str(opts, "hwdec-current");
+    let vo_cur = opt_str(opts, "current-vo");
+    let dec_str = if !hwdec_cur.is_empty() {
+        format!("{hwdec_cur}（硬解）")
+    } else {
+        "软解 (CPU)".into()
+    };
+    let dec_full = if !vo_cur.is_empty() {
+        format!("{dec_str} · {vo_cur}")
+    } else {
+        dec_str
+    };
+    rows.push(("解码 / 渲染".into(), dec_full));
+
+    // 4. 色彩与像素格式
+    let pix = {
+        let hw = opt_str(opts, "video-params/hw-pixelformat");
+        let sw = opt_str(opts, "video-params/pixelformat");
+        if !hw.is_empty() { hw } else { sw }
+    };
+    let prim = opt_str(opts, "video-params/primaries");
+    let gamma = opt_str(opts, "video-params/gamma");
+    let mut color_parts = Vec::new();
+    if !pix.is_empty() {
+        color_parts.push(pix);
+    }
+    if !prim.is_empty() || !gamma.is_empty() {
+        let hdr = matches!(gamma.as_str(), "pq" | "hlg" | "dovi");
+        let cg = match (prim.is_empty(), gamma.is_empty()) {
+            (false, false) => format!("{prim}/{gamma}"),
+            (false, true) => prim,
+            (true, false) => gamma,
+            _ => String::new(),
+        };
+        if hdr {
+            color_parts.push(format!("{cg} HDR"));
+        } else if !cg.is_empty() {
+            color_parts.push(cg);
+        }
+    }
+    if !color_parts.is_empty() {
+        rows.push(("像素 / 色彩".into(), color_parts.join(" · ")));
+    }
+
+    // 5. 帧率（原片 → 实时输出 / 屏幕刷新率）
+    let src_fps = opt_f64(opts, "container-fps").unwrap_or(0.0);
+    let out_fps = opt_f64(opts, "estimated-vf-fps").unwrap_or(0.0);
+    let disp_fps = opt_f64(opts, "display-fps").unwrap_or(0.0);
+    if src_fps > 0.0 || out_fps > 0.0 {
+        let mut s = if src_fps > 0.0 && out_fps > 0.0 {
+            format!("{src_fps:.2} → {out_fps:.2} fps")
+        } else if out_fps > 0.0 {
+            format!("{out_fps:.2} fps")
+        } else {
+            format!("{src_fps:.2} fps")
+        };
+        if disp_fps > 1.0 {
+            s.push_str(&format!("（屏 {:.0}Hz）", disp_fps));
+        }
+        rows.push(("帧率 (原→实)".into(), s));
+    }
+
+    // 6. 丢帧统计
+    let drop_vo = opt_f64(opts, "frame-drop-count").unwrap_or(0.0).round() as i64;
+    let drop_dec = opt_f64(opts, "decoder-frame-drop-count").unwrap_or(0.0).round() as i64;
+    rows.push(("丢帧统计".into(), format!("渲染 {drop_vo} · 解码 {drop_dec}")));
+
+    // 7. 实时码率
+    let vb = opt_f64(opts, "video-bitrate").unwrap_or(0.0);
+    let ab = opt_f64(opts, "audio-bitrate").unwrap_or(0.0);
+    if vb > 0.0 || ab > 0.0 {
+        let mut bp = Vec::new();
+        if vb > 0.0 {
+            bp.push(format!("视频 {}", fmt_bitrate_bps(vb)));
+        }
+        if ab > 0.0 {
+            bp.push(format!("音频 {}", fmt_bitrate_bps(ab)));
+        }
+        rows.push(("实时码率".into(), bp.join(" · ")));
+    }
+
+    // 8. 音频参数
+    let acodec = opt_str(opts, "audio-codec-name");
+    let ch = opt_str(opts, "audio-params/channel-count");
+    let sr = opt_f64(opts, "audio-params/samplerate").unwrap_or(0.0);
+    if !acodec.is_empty() {
+        let mut ap = vec![acodec.to_uppercase()];
+        if !ch.is_empty() {
+            ap.push(format!("{ch}ch"));
+        }
+        if sr > 0.0 {
+            ap.push(format!("{:.1} kHz", sr / 1000.0));
+        }
+        rows.push(("音频参数".into(), ap.join(" · ")));
+    }
+
+    // 9. 着色器 / 补帧滤镜状态
+    let shaders = opt_str(opts, "glsl-shaders");
+    let vf = opt_str(opts, "vf");
+    let mut enh = Vec::new();
+    if !shaders.is_empty() {
+        let cnt = shaders
+            .split(|c| c == ';' || c == ',')
+            .filter(|s| !s.trim().is_empty())
+            .count();
+        if shaders.to_lowercase().contains("anime4k") {
+            enh.push(format!("Anime4K ({cnt} 链)"));
+        } else {
+            enh.push(format!("着色器 ({cnt})"));
+        }
+    }
+    if !vf.is_empty() {
+        let low = vf.to_lowercase();
+        if low.contains("rife") || low.contains("vapoursynth") || low.contains("interp") {
+            enh.push("GPU 补帧运行中".into());
+        } else {
+            enh.push(vf);
+        }
+    }
+    rows.push((
+        "画质 / 补帧".into(),
+        if enh.is_empty() {
+            "未开启".into()
+        } else {
+            enh.join(" + ")
+        },
+    ));
+
+    // 10. 缓冲时长 + 音画同步 + 倍速
+    let cache_s = opt_f64(opts, "demuxer-cache-duration").unwrap_or(0.0);
+    let avsync_ms = opt_f64(opts, "avsync").unwrap_or(0.0) * 1000.0;
+    rows.push((
+        "缓冲 / 同步".into(),
+        format!(
+            "{:.1} 秒 · A/V {:+.0}ms · {:.2}x",
+            cache_s.max(0.0),
+            avsync_ms,
+            speed
+        ),
+    ));
+
+    rows
 }
 
 #[cfg(test)]

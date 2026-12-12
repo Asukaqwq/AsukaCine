@@ -1,6 +1,7 @@
 import {
     Theme, TrackItemData, DanmakuLineData, ChapterMarkData, EpisodeItemData,
-    StreamChoiceData, ServerLineItem, InterpLevelData, DanmakuSearchHit, DanmakuEpisodeHit
+    StreamChoiceData, ServerLineItem, InterpLevelData, DanmakuSearchHit, DanmakuEpisodeHit,
+    MediaInfoKv
 } from "../tokens.slint";
 import { SmoothScroll } from "../components.slint";
 
@@ -467,6 +468,8 @@ export component PlayerOverlayWindow inherits Window {
     in-out property <string> resume-prompt-text: "";
     in-out property <string> toast-message: "";
     in-out property <bool> toast-is-error: false;
+    in-out property <bool> stats-visible: false;
+    in-out property <[MediaInfoKv]> stats-rows;
     in-out property <bool> top-bar-visible: false;
     in-out property <bool> bottom-bar-visible: false;
     in-out property <string> drawer-tab: ""; // "" | episodes | versions | lines | audio | subtitle | danmaku | quality | more | keys | speed
@@ -581,6 +584,7 @@ export component PlayerOverlayWindow inherits Window {
     callback select-interp(string);
     callback take-screenshot();
     callback copy-current-time();
+    callback toggle-stats();
     callback mark-skip-point(string);
     callback set-skip-auto-mode(bool);
     callback preview-skip-range(string, float, float);
@@ -2170,6 +2174,7 @@ export component PlayerOverlayWindow inherits Window {
                         }
 
                         Text { text: "实用工具"; color: #8E8E93; font-size: 12px; font-weight: 600; }
+                        DrawerListRow { label: root.stats-visible ? "隐藏视频实时统计" : "显示视频实时统计"; badge: "Tab"; icon: @image-url("../icons/info.svg"); has-icon: true; active: root.stats-visible; clicked => { root.skip-section-expanded = false; root.toggle-stats(); } hovered-move => { root.pointer-activity(); } }
                         DrawerListRow { label: "复制当前时间"; badge: "Ctrl+Shift+C"; icon: @image-url("../icons/info.svg"); has-icon: true; clicked => { root.skip-section-expanded = false; root.copy-current-time(); } hovered-move => { root.pointer-activity(); } }
                         DrawerListRow { label: "画面截图"; badge: "S"; icon: @image-url("../icons/camera.svg"); has-icon: true; clicked => { root.skip-section-expanded = false; root.take-screenshot(); } hovered-move => { root.pointer-activity(); } }
                         DrawerListRow { label: "快捷键与手势一览"; icon: @image-url("../icons/keyboard.svg"); has-icon: true; clicked => { root.skip-section-expanded = false; root.open-drawer("keys"); } hovered-move => { root.pointer-activity(); } }
@@ -2188,6 +2193,7 @@ export component PlayerOverlayWindow inherits Window {
                             { k: "Enter", v: "跳过当前片头 / 片尾" },
                             { k: "[ / ] / Backspace", v: "倍速 ∓0.25x / 重置 1.0x" },
                             { k: "S / D", v: "截图 / 弹幕开关" },
+                            { k: "Tab / I", v: "显示 / 隐藏视频实时统计" },
                             { k: "E / V / L / A / C", v: "选集 / 版本 / 线路 / 音轨 / 字幕" },
                             { k: "U / R / O", v: "画质 / 倍速 / 更多面板" },
                             { k: "顶部 / 画面拖动", v: "调整窗口位置（双击全屏）" },
@@ -2496,6 +2502,101 @@ export component PlayerOverlayWindow inherits Window {
                             clicked => { root.open-drawer(root.drawer-tab == "more" ? "" : "more"); }
                             hovered-move => { root.pointer-activity(); }
                         }
+                    }
+                }
+            }
+        }
+
+        // ── 左上角实时播放统计浮层（Tab / I 一键开关，不拦截画布点击）──
+        Rectangle {
+            x: 16px;
+            y: root.top-bar-visible ? 68px : 16px;
+            width: min(332px, parent.width - 32px);
+            height: stats-col.preferred-height + 20px;
+            border-radius: 12px;
+            background: #0B0D13CC;
+            border-width: 1px;
+            border-color: #FFFFFF26;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: #00000077;
+            opacity: root.stats-visible ? 1.0 : 0.0;
+            visible: self.opacity > 0.02;
+            animate opacity { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+            stats-col := VerticalLayout {
+                x: 12px;
+                y: 10px;
+                width: parent.width - 24px;
+                spacing: 6px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "视频实时统计";
+                            color: #FFFFFF;
+                            font-size: 12.5px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            height: 18px;
+                            width: 32px;
+                            border-radius: 4px;
+                            background: #FFFFFF1A;
+                            Text {
+                                text: "Tab";
+                                color: #C7C7CC;
+                                font-size: 10px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        width: 22px;
+                        height: 22px;
+                        border-radius: 6px;
+                        background: st-close-ta.has-hover ? #FFFFFF26 : transparent;
+                        Image {
+                            source: @image-url("../icons/win-close.svg");
+                            width: 10px;
+                            height: 10px;
+                            x: 6px;
+                            y: 6px;
+                            colorize: #C7C7CC;
+                        }
+                        st-close-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-stats(); }
+                        }
+                    }
+                }
+
+                Rectangle { height: 1px; background: #FFFFFF1A; }
+
+                for row in root.stats-rows: HorizontalLayout {
+                    spacing: 10px;
+                    alignment: space-between;
+                    Text {
+                        text: row.key;
+                        color: #9A9AA6;
+                        font-size: 11.5px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: row.value;
+                        color: #F2F2F7;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        overflow: elide;
                     }
                 }
             }

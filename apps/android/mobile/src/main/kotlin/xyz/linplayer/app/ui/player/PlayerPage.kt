@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,6 +55,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -192,6 +194,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var osd by remember { mutableStateOf(true) }
     var locked by remember { mutableStateOf(false) }
     var panel by remember { mutableStateOf<String?>(null) }
+    var showStats by remember { mutableStateOf(false) }
+    var statsRows by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var dmSearch by remember { mutableStateOf(false) }
     var srcSwitch by remember { mutableStateOf(false) }
     /** 弹幕密度。空表 = 不画(关了热力图、或者这一集没弹幕)。 */
@@ -580,6 +584,20 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var netSpeed by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { sampleNetSpeed { netSpeed = it } }
 
+    // 实时播放统计（仅在浮层开启时 1Hz 采样，关闭零开销；同时兼容 mpv 与 ExoPlayer）
+    LaunchedEffect(showStats, engine, exo, route.itemId) {
+        if (!showStats) return@LaunchedEffect
+        while (true) {
+            statsRows = if (exo != null) {
+                buildExoStatsRows(exo, speed, netSpeed)
+            } else {
+                val opts = runCatching { app.call("player.opts") }.getOrNull().obj()
+                buildMpvStatsRows(opts, speed, netSpeed)
+            }
+            delay(1_000)
+        }
+    }
+
     // 跳过片头 / 片尾（支持 Emby 章节、在线库与本剧手动设定 skip_overrides）
     var introRange by remember(route.itemId) { mutableStateOf<ClosedFloatingPointRange<Double>?>(null) }
     var outroRange by remember(route.itemId) { mutableStateOf<ClosedFloatingPointRange<Double>?>(null) }
@@ -888,6 +906,21 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             }
         }
 
+        // 左上角实时播放统计浮层（「更多 → 视频实时统计」开关，不拦截画面点击）
+        AnimatedVisibility(
+            visible = showStats,
+            modifier = Modifier.align(Alignment.TopStart)
+                .safeDrawingPadding()
+                .padding(start = 14.dp, top = if (osd) 58.dp else 14.dp),
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            PlayerStatsOverlay(
+                rows = statsRows,
+                onClose = { showStats = false },
+            )
+        }
+
         panel?.let {
             PlayerPanel(
                 it, route.itemId, exo,
@@ -905,6 +938,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                     skipWhat = null
                     skipRefreshTick++
                 },
+                showStats = showStats,
+                onToggleStats = { showStats = !showStats },
                 /* mpv 那条路的比例在核心层改(keepaspect / video-aspect-override / panscan);
                    Exo 那条路在 Compose 侧改尺寸。**同一个档位表**,不给用户两套说法。 */
                 onFit = { f ->
@@ -1303,6 +1338,203 @@ private fun Marquee(text: String, m: Modifier = Modifier) {
  */
 private fun Modifier.basicMarqueeCompat(): Modifier =
     this.basicMarquee(iterations = Int.MAX_VALUE, repeatDelayMillis = 2000, velocity = 30.dp)
+
+@Composable
+private fun PlayerStatsOverlay(
+    rows: List<Pair<String, String>>,
+    onClose: () -> Unit,
+) {
+    Column(
+        Modifier.widthIn(min = 248.dp, max = 312.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xCC0B0D13))
+            .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                "视频实时统计",
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                "关闭",
+                Modifier.clip(RoundedCornerShape(6.dp))
+                    .background(Color.White.copy(alpha = 0.12f))
+                    .pressable(onClick = onClose)
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                color = Color(0xFFD1D1D6),
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(Color.White.copy(alpha = 0.12f)))
+        val list = if (rows.isEmpty()) listOf("状态" to "正在读取实时参数…") else rows
+        list.forEach { (k, v) ->
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    k,
+                    color = Color(0xFF9A9AA6),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    v,
+                    Modifier.weight(1f),
+                    color = Color(0xFFF2F2F7),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+private fun fmtStatsBitrate(bps: Double): String {
+    if (bps <= 0.0) return ""
+    return if (bps >= 1_000_000.0) String.format(java.util.Locale.US, "%.2f Mbps", bps / 1_000_000.0)
+    else String.format(java.util.Locale.US, "%.0f kbps", bps / 1_000.0)
+}
+
+private fun cleanOpt(o: JsonObject?, key: String): String =
+    o.str(key)?.trim()?.takeIf { it.isNotEmpty() && it != "no" && it != "none" && it != "nil" } ?: ""
+
+private fun optDouble(o: JsonObject?, key: String): Double =
+    o.dbl(key) ?: o.str(key)?.trim()?.toDoubleOrNull() ?: 0.0
+
+private fun buildMpvStatsRows(o: JsonObject?, speed: Double, netSpeed: String): List<Pair<String, String>> = buildList {
+    val hwdec = cleanOpt(o, "hwdec-current")
+    val vo = cleanOpt(o, "current-vo")
+    val dec = if (hwdec.isNotEmpty()) "$hwdec (硬解)" else "软解 (CPU)"
+    add("内核 / 解码" to listOfNotNull("mpv", dec, vo.takeIf { it.isNotEmpty() }).joinToString(" · "))
+
+    val vcodec = cleanOpt(o, "video-codec").ifEmpty { cleanOpt(o, "video-format").uppercase() }
+    val ffmt = cleanOpt(o, "file-format").substringBefore(",")
+    if (vcodec.isNotEmpty()) {
+        val label = if (ffmt.isNotEmpty() && !vcodec.contains(ffmt, ignoreCase = true)) "$vcodec ($ffmt)" else vcodec
+        add("视频编码" to label)
+    }
+
+    val vw = cleanOpt(o, "video-params/w").ifEmpty { cleanOpt(o, "dwidth") }
+    val vh = cleanOpt(o, "video-params/h").ifEmpty { cleanOpt(o, "dheight") }
+    if (vw.isNotEmpty() && vh.isNotEmpty()) add("画面分辨率" to "${vw}×${vh}")
+
+    val pix = cleanOpt(o, "video-params/hw-pixelformat").ifEmpty { cleanOpt(o, "video-params/pixelformat") }
+    val prim = cleanOpt(o, "video-params/primaries")
+    val gamma = cleanOpt(o, "video-params/gamma")
+    val color = buildList {
+        if (pix.isNotEmpty()) add(pix)
+        val cg = listOf(prim, gamma).filter { it.isNotEmpty() }.joinToString("/")
+        if (cg.isNotEmpty()) {
+            val hdr = gamma in setOf("pq", "hlg", "dovi")
+            add(if (hdr) "$cg HDR" else cg)
+        }
+    }.joinToString(" · ")
+    if (color.isNotEmpty()) add("像素 / 色彩" to color)
+
+    val srcFps = optDouble(o, "container-fps")
+    val outFps = optDouble(o, "estimated-vf-fps")
+    if (srcFps > 0.0 || outFps > 0.0) {
+        val fpsText = when {
+            srcFps > 0.0 && outFps > 0.0 -> String.format(java.util.Locale.US, "%.2f → %.2f fps", srcFps, outFps)
+            outFps > 0.0 -> String.format(java.util.Locale.US, "%.2f fps", outFps)
+            else -> String.format(java.util.Locale.US, "%.2f fps", srcFps)
+        }
+        add("帧率 (原→实)" to fpsText)
+    }
+
+    val dropVo = optDouble(o, "frame-drop-count").toLong()
+    val dropDec = optDouble(o, "decoder-frame-drop-count").toLong()
+    add("丢帧统计" to "渲染 $dropVo · 解码 $dropDec")
+
+    val vb = optDouble(o, "video-bitrate")
+    val ab = optDouble(o, "audio-bitrate")
+    val rates = buildList {
+        if (vb > 0.0) add("视频 ${fmtStatsBitrate(vb)}")
+        if (ab > 0.0) add("音频 ${fmtStatsBitrate(ab)}")
+    }.joinToString(" · ")
+    if (rates.isNotEmpty()) add("实时码率" to rates)
+
+    val acodec = cleanOpt(o, "audio-codec-name")
+    val ch = cleanOpt(o, "audio-params/channel-count")
+    val sr = optDouble(o, "audio-params/samplerate")
+    if (acodec.isNotEmpty()) {
+        val ap = buildList {
+            add(acodec.uppercase())
+            if (ch.isNotEmpty()) add("${ch}ch")
+            if (sr > 0.0) add(String.format(java.util.Locale.US, "%.1f kHz", sr / 1000.0))
+        }.joinToString(" · ")
+        add("音频参数" to ap)
+    }
+
+    val shaders = cleanOpt(o, "glsl-shaders")
+    val vf = cleanOpt(o, "vf")
+    val enh = buildList {
+        if (shaders.isNotEmpty()) {
+            val cnt = shaders.split(';', ',').count { it.trim().isNotEmpty() }
+            add(if (shaders.contains("anime4k", ignoreCase = true)) "Anime4K ($cnt 链)" else "着色器 ($cnt)")
+        }
+        if (vf.isNotEmpty()) {
+            add(if (vf.contains("interp", ignoreCase = true) || vf.contains("rife", ignoreCase = true)) "补帧运行中" else vf)
+        }
+    }.joinToString(" + ").ifEmpty { "未开启" }
+    add("画质 / 补帧" to enh)
+
+    val cacheS = optDouble(o, "demuxer-cache-duration").coerceAtLeast(0.0)
+    val tail = buildList {
+        add(String.format(java.util.Locale.US, "缓冲 %.1fs", cacheS))
+        if (netSpeed.isNotBlank()) add(netSpeed)
+        add(String.format(java.util.Locale.US, "%.2fx", speed))
+    }.joinToString(" · ")
+    add("缓冲 / 速率" to tail)
+}
+
+private fun buildExoStatsRows(
+    exo: androidx.media3.exoplayer.ExoPlayer,
+    speed: Double,
+    netSpeed: String,
+): List<Pair<String, String>> = buildList {
+    add("播放内核" to "ExoPlayer (Media3)")
+    val vf = exo.videoFormat
+    if (vf != null) {
+        val codec = (vf.sampleMimeType ?: vf.codecs ?: "").substringAfter("/").uppercase()
+        if (codec.isNotEmpty()) add("视频编码" to codec)
+        if (vf.width > 0 && vf.height > 0) add("画面分辨率" to "${vf.width}×${vf.height}")
+        if (vf.frameRate > 0f) add("视频帧率" to String.format(java.util.Locale.US, "%.2f fps", vf.frameRate))
+        if (vf.bitrate > 0) add("视频码率" to fmtStatsBitrate(vf.bitrate.toDouble()))
+    }
+    val af = exo.audioFormat
+    if (af != null) {
+        val ac = (af.sampleMimeType ?: af.codecs ?: "").substringAfter("/").uppercase()
+        val parts = buildList {
+            if (ac.isNotEmpty()) add(ac)
+            if (af.channelCount > 0) add("${af.channelCount}ch")
+            if (af.sampleRate > 0) add(String.format(java.util.Locale.US, "%.1f kHz", af.sampleRate / 1000.0))
+        }.joinToString(" · ")
+        if (parts.isNotEmpty()) add("音频参数" to parts)
+    }
+    val bufSec = ((exo.bufferedPosition - exo.currentPosition).coerceAtLeast(0L)) / 1000.0
+    val tail = buildList {
+        add(String.format(java.util.Locale.US, "缓冲 %.1fs", bufSec))
+        if (netSpeed.isNotBlank()) add(netSpeed)
+        add(String.format(java.util.Locale.US, "%.2fx", speed))
+    }.joinToString(" · ")
+    add("缓冲 / 速率" to tail)
+}
 
 /**
  * 起播失败时回读一次播放器的真实状态。
