@@ -30,6 +30,8 @@ type Meta struct {
 	MAL         string // MyAnimeList id,AniSkip 唯一认的 id
 	Season      int
 	Episode     int
+	// AbsEpisode 原始集号（长番跨季折算前，如龙珠 Z 的 126）。AniSkip 按 MAL 绝对集号查询时使用。
+	AbsEpisode  int
 	RuntimeSecs float64
 	IsMovie     bool
 }
@@ -76,7 +78,7 @@ type cached struct {
 func keyOf(m Meta) string {
 	return strings.Join([]string{
 		m.IMDb, m.TMDb, m.TVDb, m.MAL,
-		itoa(m.Season), itoa(m.Episode),
+		itoa(m.Season), itoa(m.Episode), itoa(m.AbsEpisode),
 	}, "|")
 }
 
@@ -182,11 +184,17 @@ func itoa(n int) string {
 // ★ 没有这个钩子的话,跨包(core/player)的三层优先级就只能靠打真外网来测,
 // 而那种测试要么慢要么假绿 —— 于是那段代码等于没有测试。
 func SetEndpointsForTest(introDB, theIntroDB, aniSkip string) func() {
-	old := [3]string{introDBBase, theIntroDBBase, aniSkipBase}
-	introDBBase, theIntroDBBase, aniSkipBase = introDB, theIntroDB, aniSkip
+	old := [4]string{introDBBase, theIntroDBBase, aniSkipBase, armBase}
+	introDBBase, theIntroDBBase, aniSkipBase, armBase = introDB, theIntroDB, aniSkip, ""
 	Clear()
+	malMu.Lock()
+	malCache = map[string]malMemEntry{}
+	malMu.Unlock()
 	return func() {
-		introDBBase, theIntroDBBase, aniSkipBase = old[0], old[1], old[2]
+		introDBBase, theIntroDBBase, aniSkipBase, armBase = old[0], old[1], old[2], old[3]
 		Clear()
+		malMu.Lock()
+		malCache = map[string]malMemEntry{}
+		malMu.Unlock()
 	}
 }

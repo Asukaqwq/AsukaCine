@@ -596,6 +596,19 @@ func cacheProvidersFromDetail(s *Session, seriesID string, j map[string]any) {
 	tmdbMu.Unlock()
 }
 
+// ResolveTMDBSeasonEpisode 将本地 (seasonNo, episodeNo) 按 TMDB 常规季集数折算为真实分季分集。
+// 用于长番全放 S1 按绝对集号命名（如龙珠 Z S1E126 → S4E19）时，让 IntroDB / TheIntroDB 能精准命中。
+// 若未配置 TMDB Key 或无跨季越界，原样返回 (localSeason, localEp)。
+func ResolveTMDBSeasonEpisode(ctx context.Context, tmdbID string, localSeason, localEp int) (int, int) {
+	if localEp <= 0 || strings.TrimSpace(tmdbID) == "" || !secrets.TMDBConfigured() {
+		return localSeason, localEp
+	}
+	meta := getTMDBSeriesMeta(ctx, tmdbID)
+	if ts, te, ok := mapToTMDBSeasonEpisode(meta, localSeason, localEp); ok {
+		return ts, te
+	}
+	return localSeason, localEp
+}
 // resetTMDBEpisodeCacheForTest 仅用于单元测试重置内存缓存。
 func resetTMDBEpisodeCacheForTest() {
 	tmdbEpMu.Lock()

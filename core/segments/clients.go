@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	"linplayer/core/bus"
 	"linplayer/core/httpx"
@@ -35,7 +36,9 @@ func logSourceErr(name string, err error) {
 
 // get 打一个 JSON 接口。404 当「这一集没有数据」,回 (nil, nil)。
 func get(ctx context.Context, u string) ([]byte, error) {
-	b, code, err := httpx.GetJSON(ctx, httpx.Client(), u, http.Header{})
+	reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	b, code, err := httpx.GetJSON(reqCtx, httpx.Client(), u, http.Header{})
 	if err != nil {
 		return nil, err
 	}
@@ -175,16 +178,46 @@ func firstRange(list []msRange, runtimeSecs float64) *Range {
 // 漏了它整条请求 400,而 400 长得跟「这一集没有数据」很像。
 // ★ 判有没有看 found 字段,不是看 HTTP 码。
 func aniSkip(ctx context.Context, m Meta) (*Result, error) {
-	if m.MAL == "" || m.Episode <= 0 {
+	if m.Episode <= 0 && m.AbsEpisode <= 0 {
 		return nil, nil
 	}
+	malIDs := resolveMALCandidates(ctx, m)
+	if len(malIDs) == 0 {
+		return nil, nil
+	}
+	// AniSkip 对单季长番（如龙珠 Z MAL 813）用绝对集号，对分季番用季内集号；先试绝对集号再兜底季内集号
+	epCandidates := make([]int, 0, 2)
+	if m.AbsEpisode > 0 {
+		epCandidates = append(epCandidates, m.AbsEpisode)
+	}
+	if m.Episode > 0 && m.Episode != m.AbsEpisode {
+		epCandidates = append(epCandidates, m.Episode)
+	}
+
+	var lastErr error
+	for _, malID := range malIDs {
+		for _, epNo := range epCandidates {
+			res, err := queryAniSkipOnce(ctx, malID, epNo, m.RuntimeSecs)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			if res != nil && (res.Intro != nil || res.Outro != nil) {
+				return res, nil
+			}
+		}
+	}
+	return nil, lastErr
+}
+
+func queryAniSkipOnce(ctx context.Context, malID string, epNo int, runtimeSecs float64) (*Result, error) {
 	q := url.Values{}
 	for _, t := range []string{"op", "ed", "mixed-op", "mixed-ed"} {
 		q.Add("types", t)
 	}
-	q.Set("episodeLength", strconv.FormatFloat(m.RuntimeSecs, 'f', 3, 64))
+	q.Set("episodeLength", strconv.FormatFloat(runtimeSecs, 'f', 3, 64))
 	u := fmt.Sprintf("%s/skip-times/%s/%d?%s",
-		aniSkipBase, url.PathEscape(m.MAL), m.Episode, q.Encode())
+		aniSkipBase, url.PathEscape(malID), epNo, q.Encode())
 	b, err := get(ctx, u)
 	if b == nil || err != nil {
 		return nil, err
@@ -211,11 +244,11 @@ func aniSkip(ctx context.Context, m Meta) (*Result, error) {
 		switch r.SkipType {
 		case "op", "mixed-op":
 			if out.Intro == nil {
-				out.Intro = sane(seg, m.RuntimeSecs)
+				out.Intro = sane(seg, runtimeSecs)
 			}
 		case "ed", "mixed-ed":
 			if out.Outro == nil {
-				out.Outro = sane(seg, m.RuntimeSecs)
+				out.Outro = sane(seg, runtimeSecs)
 			}
 		}
 	}
