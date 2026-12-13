@@ -919,7 +919,7 @@ export component DetailPage inherits Rectangle {
     private property <string> open-selector: ""; // "" | "line" | "version" | "audio" | "sub"
     private property <bool> compact-episodes: false;
 
-    property <length> backdrop-h: clamp(root.width * 0.36, 440px, 560px);
+    property <length> backdrop-h: round(clamp(root.width * 0.36, 440px, 560px) / 1px) * 1px;
     // 有 Backdrop 时顶部标题/元信息区恒由深色渐变幕布护底，无论深浅主题与明暗海报均清晰可读
     property <bool> hero-on-dark: root.has-backdrop ? true : Theme.dark;
 
@@ -999,8 +999,10 @@ export component DetailPage inherits Rectangle {
 
             Image {
                 source: root.backdrop;
+                x: 0;
+                y: 0;
                 width: 100%;
-                height: 100%;
+                height: max(0px, parent.height - 2px);
                 image-fit: cover;
                 horizontal-alignment: center;
                 vertical-alignment: top;
@@ -1008,7 +1010,7 @@ export component DetailPage inherits Rectangle {
                 animate opacity { duration: Theme.dur-slow; }
             }
 
-            // 深色模式：柔和深幕护读 + 底部无缝融入封面深主色
+            // 深色模式：柔和深幕护读 + 底部提前 6% 达到完全不透明封面深主色，杜绝高 DPI 亚像素漏边
             if Theme.dark: Rectangle {
                 x: 0;
                 y: 0;
@@ -1018,11 +1020,12 @@ export component DetailPage inherits Rectangle {
                     #00000028 0%,
                     #00000018 30%,
                     root.anim-tone-top.with-alpha(0.66) 58%,
-                    root.anim-tone-top.with-alpha(0.94) 86%,
+                    root.anim-tone-top.with-alpha(0.95) 84%,
+                    root.anim-tone-top 94%,
                     root.anim-tone-top 100%);
             }
 
-            // 浅色模式：在标题/元信息叠加带铺设顺滑影院暗幕保障白字清晰，底缘柔和羽化无缝融入封面浅主色
+            // 浅色模式：在标题/元信息叠加带铺设顺滑影院暗幕保障白字清晰，底部提前 6% 达到完全不透明浅主色，杜绝高 DPI 亚像素漏边
             if !Theme.dark: Rectangle {
                 x: 0;
                 y: 0;
@@ -1032,9 +1035,9 @@ export component DetailPage inherits Rectangle {
                     #00000010 0%,
                     #00000022 28%,
                     #00000084 50%,
-                    #0000009E 70%,
-                    root.anim-tone-top.with-alpha(0.65) 85%,
-                    root.anim-tone-top.with-alpha(0.96) 95%,
+                    #0000009E 68%,
+                    root.anim-tone-top.with-alpha(0.70) 83%,
+                    root.anim-tone-top 94%,
                     root.anim-tone-top 100%);
             }
 
