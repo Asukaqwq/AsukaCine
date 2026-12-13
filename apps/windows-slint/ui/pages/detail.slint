@@ -967,7 +967,7 @@ export component DetailPage inherits Rectangle {
         root.open-selector = "";
     }
 
-    background: @linear-gradient(180deg, root.anim-tone-top 0%, root.anim-tone-mid 46%, Theme.bg 100%);
+    background: Theme.bg;
 
     // 滚动视口从顶栏正下方开始，Backdrop 与顶栏彻底分离，绝不被顶栏遮挡
     SmoothScroll {
@@ -978,6 +978,15 @@ export component DetailPage inherits Rectangle {
         content-y <=> root.scroll-y;
         content-width: root.width;
         content-height: max(self.height, col.preferred-height + 40px);
+
+        // ── 0) 随滚动同步衔接的封面主色画布（与 Backdrop 底缘像素级同色重叠 2px，彻底杜绝横向白线接缝） ──
+        Rectangle {
+            x: 0;
+            y: root.backdrop-h - 2px;
+            width: root.width;
+            height: max(0px, max(parent.height, col.preferred-height + 40px) - root.backdrop-h + 2px);
+            background: @linear-gradient(180deg, root.anim-tone-top 0%, root.anim-tone-mid 28%, Theme.bg 100%);
+        }
 
         // ── 1) VidHub 封面主色沉浸 Backdrop 舞台（顶部清晰通透 · 文字区恒定柔暗护读 · 底部无缝融色） ──
         Rectangle {
@@ -1013,18 +1022,19 @@ export component DetailPage inherits Rectangle {
                     root.anim-tone-top 100%);
             }
 
-            // 浅色模式：在标题/元信息叠加带（44%~86%）铺设顺滑影院暗幕保障白字清晰，底缘自然过渡到封面浅主色
+            // 浅色模式：在标题/元信息叠加带铺设顺滑影院暗幕保障白字清晰，底缘柔和羽化无缝融入封面浅主色
             if !Theme.dark: Rectangle {
                 x: 0;
                 y: 0;
                 width: 100%;
                 height: 100%;
                 background: @linear-gradient(180deg,
-                    #00000012 0%,
-                    #00000024 30%,
-                    #0000008C 54%,
-                    #000000BA 78%,
-                    #00000072 90%,
+                    #00000010 0%,
+                    #00000022 28%,
+                    #00000084 50%,
+                    #0000009E 70%,
+                    root.anim-tone-top.with-alpha(0.65) 85%,
+                    root.anim-tone-top.with-alpha(0.96) 95%,
                     root.anim-tone-top 100%);
             }
 
@@ -1171,111 +1181,134 @@ export component DetailPage inherits Rectangle {
                         wrap: word-wrap;
                     }
 
-                    // 2) 单行元信息条（年份 · 时长 · 分级 · 完结状态 · 季数 · 评分，自动适配背景明暗）
-                    HorizontalLayout {
-                        spacing: 12px;
-                        alignment: start;
+                    // 2) 单行元信息条（年份 · 时长 · 分级 · 完结状态 · 季数 · 评分 + 多源专业评分同行紧跟）
+                    Flickable {
+                        height: 26px;
+                        interactive: true;
+                        content-height: 26px;
+                        content-width: meta-row.preferred-width;
 
-                        if root.year != "": Text {
-                            text: root.year;
-                            color: root.hero-on-dark ? #E5E5EA : #3A3A3C;
-                            font-size: 14px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
+                        meta-row := HorizontalLayout {
+                            height: 26px;
+                            spacing: 12px;
+                            alignment: start;
 
-                        if root.duration != "": Text {
-                            text: root.duration;
-                            color: root.hero-on-dark ? #E5E5EA : #3A3A3C;
-                            font-size: 14px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-
-                        if root.official-rating != "": VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                height: 23px;
-                                width: or-lbl.preferred-width + 12px;
-                                border-radius: 6px;
-                                background: root.hero-on-dark ? #12151ED4 : #FFFFFFEB;
-                                border-width: 1px;
-                                border-color: root.hero-on-dark ? #FFFFFF3D : #00000028;
-                                or-lbl := Text {
-                                    text: root.official-rating;
-                                    color: root.hero-on-dark ? #FFFFFF : #1D1D1F;
-                                    font-size: 11px;
-                                    font-weight: 700;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
+                            if root.year != "": Text {
+                                text: root.year;
+                                color: root.hero-on-dark ? #E5E5EA : #3A3A3C;
+                                font-size: 14px;
+                                font-weight: 600;
+                                vertical-alignment: center;
                             }
-                        }
 
-                        if root.status != "": VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                height: 23px;
-                                width: st-row.preferred-width;
-                                border-radius: 6px;
-                                background: root.status == "连载中"
-                                    ? (root.hero-on-dark ? #112A19E6 : #EBF9EFEF)
-                                    : (root.hero-on-dark ? #12151ED4 : #FFFFFFEB);
-                                border-width: 1px;
-                                border-color: root.status == "连载中"
-                                    ? (root.hero-on-dark ? #30D158 : #248A3D)
-                                    : (root.hero-on-dark ? #FFFFFF3D : #00000028);
-                                st-row := HorizontalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 8px;
-                                    spacing: 5px;
-                                    alignment: center;
-                                    if root.status == "连载中": VerticalLayout {
-                                        alignment: center;
-                                        Rectangle {
-                                            width: 6px;
-                                            height: 6px;
-                                            border-radius: 2px;
-                                            background: root.hero-on-dark ? #30D158 : #248A3D;
-                                        }
-                                    }
-                                    Text {
-                                        text: root.status;
-                                        color: root.status == "连载中"
-                                            ? (root.hero-on-dark ? #32D74B : #248A3D)
-                                            : (root.hero-on-dark ? #FFFFFF : #1D1D1F);
+                            if root.duration != "": Text {
+                                text: root.duration;
+                                color: root.hero-on-dark ? #E5E5EA : #3A3A3C;
+                                font-size: 14px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+
+                            if root.official-rating != "": VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 23px;
+                                    width: or-lbl.preferred-width + 12px;
+                                    border-radius: 6px;
+                                    background: root.hero-on-dark ? #12151ED4 : #FFFFFFEB;
+                                    border-width: 1px;
+                                    border-color: root.hero-on-dark ? #FFFFFF3D : #00000028;
+                                    or-lbl := Text {
+                                        text: root.official-rating;
+                                        color: root.hero-on-dark ? #FFFFFF : #1D1D1F;
                                         font-size: 11px;
-                                        font-weight: 600;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
                                         vertical-alignment: center;
                                     }
                                 }
                             }
-                        }
 
-                        if root.item-type == "Series" && root.seasons.length > 0: Text {
-                            text: "共 " + root.seasons.length + " 季";
-                            color: root.hero-on-dark ? #E5E5EA : #3A3A3C;
-                            font-size: 14px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
+                            if root.status != "": VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 23px;
+                                    width: st-row.preferred-width;
+                                    border-radius: 6px;
+                                    background: root.status == "连载中"
+                                        ? (root.hero-on-dark ? #112A19E6 : #EBF9EFEF)
+                                        : (root.hero-on-dark ? #12151ED4 : #FFFFFFEB);
+                                    border-width: 1px;
+                                    border-color: root.status == "连载中"
+                                        ? (root.hero-on-dark ? #30D158 : #248A3D)
+                                        : (root.hero-on-dark ? #FFFFFF3D : #00000028);
+                                    st-row := HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        spacing: 5px;
+                                        alignment: center;
+                                        if root.status == "连载中": VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 6px;
+                                                height: 6px;
+                                                border-radius: 2px;
+                                                background: root.hero-on-dark ? #30D158 : #248A3D;
+                                            }
+                                        }
+                                        Text {
+                                            text: root.status;
+                                            color: root.status == "连载中"
+                                                ? (root.hero-on-dark ? #32D74B : #248A3D)
+                                                : (root.hero-on-dark ? #FFFFFF : #1D1D1F);
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
 
-                        if root.rating != "": HorizontalLayout {
-                            spacing: 4px;
-                            alignment: start;
-                            Text {
-                                text: "★";
-                                color: root.hero-on-dark ? #F0C66E : #A67312;
+                            if root.item-type == "Series" && root.seasons.length > 0: Text {
+                                text: "共 " + root.seasons.length + " 季";
+                                color: root.hero-on-dark ? #E5E5EA : #3A3A3C;
                                 font-size: 14px;
-                                font-weight: 700;
+                                font-weight: 600;
                                 vertical-alignment: center;
                             }
-                            Text {
-                                text: root.rating;
-                                color: root.hero-on-dark ? #FFFFFF : #1D1D1F;
-                                font-size: 14px;
-                                font-weight: 700;
+
+                            if root.rating != "": HorizontalLayout {
+                                spacing: 4px;
+                                alignment: start;
+                                Text {
+                                    text: "★";
+                                    color: root.hero-on-dark ? #F0C66E : #A67312;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: root.rating;
+                                    color: root.hero-on-dark ? #FFFFFF : #1D1D1F;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            if root.ext-ratings.length > 0 && (root.rating != "" || root.year != "" || root.duration != ""): Text {
+                                text: "|";
+                                color: root.hero-on-dark ? #FFFFFF44 : #00000028;
+                                font-size: 12px;
                                 vertical-alignment: center;
+                            }
+
+                            if root.ext-ratings.length > 0: VerticalLayout {
+                                alignment: center;
+                                RatingBadgesRow {
+                                    ratings: root.ext-ratings;
+                                    on-dark: root.hero-on-dark;
+                                }
                             }
                         }
                     }
@@ -1608,9 +1641,9 @@ export component DetailPage inherits Rectangle {
                         }
                     }
 
-                    // 6) 标语（若有）+ 剧情简介 + VidHub 风格小巧多源专业评分行（IMDb · Trakt · 烂番茄 · 爆米花 · TMDB · MAL）
-                    if root.tagline != "" || root.overview != "" || root.ext-ratings.length > 0: VerticalLayout {
-                        spacing: 9px;
+                    // 6) 标语（若有）+ 剧情简介
+                    if root.tagline != "" || root.overview != "": VerticalLayout {
+                        spacing: 7px;
                         padding-top: 2px;
 
                         if root.tagline != "": Text {
@@ -1651,11 +1684,6 @@ export component DetailPage inherits Rectangle {
                                     }
                                 }
                             }
-                        }
-
-                        if root.ext-ratings.length > 0: RatingBadgesRow {
-                            ratings: root.ext-ratings;
-                            on-dark: Theme.dark;
                         }
                     }
                 }
