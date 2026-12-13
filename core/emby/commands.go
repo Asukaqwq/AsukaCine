@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -185,6 +186,24 @@ func RegisterCommands(version string) {
 	})
 	list("emby.listRandom", func(ctx context.Context, s *Session, a map[string]any) (any, error) {
 		return defaultClient.RandomPicks(ctx, s, intArg(a, "limit", 8))
+	})
+	bus.Register("emby.ratings", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+		mt := str(a, "media_type")
+		if mt == "" {
+			mt = str(a, "type_")
+		}
+		tmdbID := str(a, "tmdb_id")
+		if tmdbID == "" {
+			if n := intArg(a, "tmdb_id", 0); n > 0 {
+				tmdbID = strconv.Itoa(n)
+			}
+		}
+		imdbID := str(a, "imdb_id")
+		ratings := FetchExternalRatings(ctx, mt, tmdbID, imdbID)
+		if ratings == nil {
+			ratings = []ExternalRating{}
+		}
+		return map[string]any{"ratings": ratings}, nil
 	})
 	list("emby.getFilters", func(ctx context.Context, s *Session, a map[string]any) (any, error) {
 		return defaultClient.FiltersOf(ctx, s, str(a, "parent_id"))

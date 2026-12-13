@@ -101,6 +101,18 @@ type ItemDetail struct {
 	NextUpLabel    string `json:"next_up_label,omitempty"`
 	TMDBID         *int64 `json:"tmdb_id,omitempty"`
 	IMDBID         string `json:"imdb_id,omitempty"`
+	PremiereDate   string `json:"premiere_date,omitempty"`
+}
+
+func providerIDFromMap(j map[string]any, target string) string {
+	for k, v := range jmap(j, "ProviderIds") {
+		if strings.EqualFold(k, target) {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	return ""
 }
 
 // bgmFromProviders 从 Emby 的 ProviderIds 里抠 Bangumi 条目号。
@@ -341,6 +353,32 @@ func (c *Client) Detail(ctx context.Context, s *Session, itemID string, withChil
 		c.enrichSingleEpisodeWithTMDB(ctx, s, jstr(j, "SeriesId"), detailSeasonNo, detailEpisodeNo, &detailName, &detailOverview, &detailPosterURL)
 	}
 
+	tmdbStr := providerIDFromMap(j, "tmdb")
+	imdbStr := providerIDFromMap(j, "imdb")
+	if (typ == "Episode" || typ == "Season") && tmdbStr == "" && imdbStr == "" {
+		if sid := jstr(j, "SeriesId"); sid != "" {
+			if pm := c.SeriesProviders(ctx, s, sid); len(pm) > 0 {
+				for k, v := range pm {
+					if strings.EqualFold(k, "tmdb") && tmdbStr == "" {
+						tmdbStr = strings.TrimSpace(v)
+					} else if strings.EqualFold(k, "imdb") && imdbStr == "" {
+						imdbStr = strings.TrimSpace(v)
+					}
+				}
+			}
+		}
+	}
+	var tmdbIDPtr *int64
+	if tmdbStr != "" {
+		if n, err := strconv.ParseInt(tmdbStr, 10, 64); err == nil && n > 0 {
+			tmdbIDPtr = &n
+		}
+	}
+	premiereDate := ""
+	if pd := jstr(j, "PremiereDate"); len(pd) >= 10 {
+		premiereDate = strings.ReplaceAll(pd[:10], "-", "/")
+	}
+
 	return &ItemDetail{
 		ID:              id,
 		Tags:            jstrList(j, "Tags"),
@@ -379,6 +417,9 @@ func (c *Client) Detail(ctx context.Context, s *Session, itemID string, withChil
 		AdditionalParts: addParts,
 		People:          people,
 		PosterURL:       detailPosterURL,
+		TMDBID:          tmdbIDPtr,
+		IMDBID:          imdbStr,
+		PremiereDate:    premiereDate,
 	}, nil
 }
 

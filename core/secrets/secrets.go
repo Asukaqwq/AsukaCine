@@ -26,6 +26,7 @@ var (
 	dandanAppID     string
 	dandanSecretEnc string
 	tmdbKeyEnc      string
+	mdblistKeyEnc   string
 )
 
 // 内置默认 TMDB 混淆载荷(AES-256-CBC/PKCS7,可由编译期 -ldflags tmdbKeyEnc 覆盖)。
@@ -124,3 +125,9 @@ func TMDBKey() string {
 // TMDBConfigured 这个构建带没带 TMDB 密钥。判据是**解得出明文**:密文非空但解不开时
 // 说「配了」,请求就会带着空 key 出去,拿回一句看不懂的鉴权失败。
 func TMDBConfigured() bool { return TMDBKey() != "" }
+
+// MDBListKey MDBList 多源评分密钥(编译期密文注入)。空 = 未配置。
+func MDBListKey() string { return decrypt(mdblistKeyEnc) }
+
+// MDBListConfigured 这个构建带没带 MDBList 密钥。
+func MDBListConfigured() bool { return MDBListKey() != "" }

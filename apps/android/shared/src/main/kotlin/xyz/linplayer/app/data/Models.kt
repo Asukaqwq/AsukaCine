@@ -73,6 +73,8 @@ data class Item(
     /** 可选直连图片地址（UHD 等原生后端填充；Emby 留空回落 /Items/{id}/Images/...）。 */
     val posterUrl: String? = null,
     val backdropUrl: String? = null,
+    val tmdbId: String? = null,
+    val imdbId: String? = null,
 ) {
     val isSeries: Boolean get() = type == "Series"
     val isEpisode: Boolean get() = type == "Episode"
@@ -104,6 +106,11 @@ data class Item(
         fun from(e: JsonElement?): Item? {
             val o = e.obj() ?: return null
             val id = o.str("id") ?: return null
+            val pids = o["provider_ids"].obj()
+            val tmdbId = pids?.entries?.firstOrNull { it.key.equals("tmdb", ignoreCase = true) }
+                ?.value?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            val imdbId = pids?.entries?.firstOrNull { it.key.equals("imdb", ignoreCase = true) }
+                ?.value?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
             return Item(
                 id = id,
                 name = o.str("name") ?: "",
@@ -124,6 +131,8 @@ data class Item(
                 bitrate = o.long("bitrate"),
                 posterUrl = o.str("poster_url")?.takeIf { it.isNotBlank() },
                 backdropUrl = o.str("backdrop_url")?.takeIf { it.isNotBlank() },
+                tmdbId = tmdbId,
+                imdbId = imdbId,
             )
         }
 
@@ -152,6 +161,26 @@ data class Page(val items: List<Item>, val total: Long?) {
         fun from(e: JsonElement?): Page {
             val o = e.obj() ?: return Page(Item.list(e), null)
             return Page(Item.list(o["items"]), o.long("total"))
+        }
+    }
+}
+
+/** MDBList 多源外部专业评分（IMDb / Trakt / 烂番茄 / 爆米花 / TMDB / MAL）。 */
+@Immutable
+data class ExternalRating(
+    val source: String,
+    val label: String,
+    val text: String,
+) {
+    companion object {
+        fun list(e: JsonElement?): List<ExternalRating> {
+            val arr = (e as? JsonObject)?.get("ratings") ?: e
+            return arr.arr().mapNotNull { el ->
+                val o = el.obj() ?: return@mapNotNull null
+                val src = o.str("source")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val txt = o.str("text")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                ExternalRating(src, o.str("label") ?: src.uppercase(), txt)
+            }
         }
     }
 }

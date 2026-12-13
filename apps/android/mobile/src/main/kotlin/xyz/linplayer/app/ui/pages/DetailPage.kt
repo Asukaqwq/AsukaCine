@@ -86,8 +86,10 @@ import xyz.linplayer.app.ui.components.LpRow
 import xyz.linplayer.app.ui.components.NetImage
 import xyz.linplayer.app.ui.components.OptRow
 import xyz.linplayer.app.ui.components.PrimaryAction
+import xyz.linplayer.app.ui.components.RatingBadgesRow
 import xyz.linplayer.app.ui.components.SectionTitle
 import xyz.linplayer.app.ui.components.ToneChip
+import xyz.linplayer.app.ui.components.rememberExternalRatings
 import xyz.linplayer.app.ui.plugin.Anchored
 import xyz.linplayer.app.ui.plugin.LocalAnchors
 import xyz.linplayer.app.ui.plugin.PluginAnchors
@@ -97,6 +99,7 @@ import xyz.linplayer.app.ui.components.dissolve
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.toneScene
 import xyz.linplayer.app.ui.theme.Dim
+import xyz.linplayer.app.ui.theme.LpDarkOverlay
 import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.Lp
@@ -282,9 +285,11 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     val ver = versions.firstOrNull { it.id == pickedVersion }
         ?: defaultVersion(versions) ?: versions.firstOrNull()
 
-    // 取色直接来自详情页展示的 Backdrop 横图，让整页底色与主视觉自然统一（VidHub 风格）
+    // 取色直接来自详情页展示的 Backdrop 横图，让整页底色与主视觉自然统一（VidHub 封面主色沉浸质感）
     val visualId = if (isEpisode) d.str("series_id")?.takeIf { it.isNotBlank() } ?: route.itemId else route.itemId
-    val tone = rememberTone(app.imageUrl(visualId, "Backdrop", 330), c.acc.copy(alpha = .9f))
+    val tmdbIdStr = d.long("tmdb_id")?.toString() ?: d.str("tmdb_id")
+    val imdbIdStr = d.str("imdb_id")
+    val extRatings = rememberExternalRatings(app, route.type, tmdbIdStr, imdbIdStr)
 
     val toPlayer: (String, String?) -> Unit = { target, engine ->
         nav.navigate(Route.Player(
@@ -292,38 +297,19 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             ar = if (target == route.itemId) arOf(ver) else 0f))
     }
 
+    LpDarkOverlay {
+    val tone = rememberTone(app.imageUrl(visualId, "Backdrop", 330), Color(0xFF2B3548))
+    val baseDark = Color(0xFF101217)
+    val topToneBg = androidx.compose.ui.graphics.lerp(baseDark, tone, 0.56f)
+    val midToneBg = androidx.compose.ui.graphics.lerp(baseDark, tone, 0.42f)
+    val botToneBg = androidx.compose.ui.graphics.lerp(baseDark, tone, 0.22f)
+
     LpImmersive(bar = {
-        // 无厚重灰底圆圈，轻盈白图标浮于顶部柔暗渐变之上（Hills / VidHub 风格）
+        // VidHub 轻盈顶栏：左侧返回，右侧换源与更多（收藏/已看/下载/音轨集中放在主播放按钮下方操作行）
         DetailTopIcon(LpIcons.back, "返回", Color.White) { nav.popBackStack() }
         Spacer(Modifier.weight(1f))
         if (!isBoxSet) {
             DetailTopIcon(LpIcons.search, "换源", Color.White) { switching = true }
-            DetailTopIcon(
-                LpIcons.check,
-                if (played) "标未看" else "标已看",
-                if (played) Color(0xFF30D158) else Color.White,
-            ) {
-                scope.launch {
-                    val want = !played
-                    played = want
-                    runCatching {
-                        app.call("emby.setPlayed", args("item_id" to route.itemId, "played" to want))
-                    }.onFailure { played = !want; app.report(it) }
-                }
-            }
-            DetailTopIcon(
-                if (favorite) LpIcons.heartOn else LpIcons.heart,
-                "收藏",
-                if (favorite) Color(0xFFFF453A) else Color.White,
-            ) {
-                scope.launch {
-                    val want = !favorite
-                    favorite = want
-                    runCatching {
-                        app.call("emby.setFavorite", args("item_id" to route.itemId, "fav" to want))
-                    }.onFailure { favorite = !want; app.report(it) }
-                }
-            }
         }
         DetailTopIcon(LpIcons.more, "更多", Color.White) { sheet = "more" }
     }) { pad ->
@@ -338,9 +324,9 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             LocalAnchors provides if (d == null) xyz.linplayer.app.ui.plugin.AnchorScope() else anchors
         ) {
         val pageBgBrush = Brush.verticalGradient(
-            0.00f to androidx.compose.ui.graphics.lerp(c.bg, tone, if (c.isDark) 0.44f else 0.24f),
-            0.42f to androidx.compose.ui.graphics.lerp(c.bg, tone, if (c.isDark) 0.28f else 0.14f),
-            1.00f to androidx.compose.ui.graphics.lerp(c.bg, tone, if (c.isDark) 0.16f else 0.08f),
+            0.00f to topToneBg,
+            0.46f to midToneBg,
+            1.00f to botToneBg,
         )
         Box(Modifier.fillMaxSize().background(pageBgBrush)) {
             LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
@@ -353,6 +339,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                             ver = ver,
                             seasonCount = seasons.size,
                             isEpisode = isEpisode,
+                            toneBg = topToneBg,
                             list = list,
                             onSeries = {
                                 d.str("series_id")?.let { sid ->
@@ -372,58 +359,87 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                     val nextEp = episodes.firstOrNull { !it.played } ?: episodes.firstOrNull()
                     val playTarget = if (isSeries) (nextEp?.id ?: route.itemId) else route.itemId
                     val progress = if (runtime > 0 && resume > 0) (resume / runtime).toFloat().coerceIn(0f, 1f) else 0f
-                    val primaryText = when {
-                        resume > 0 && runtime > resume -> "继续播放 ${fmtTime(resume)}"
+                    val primaryTitle = when {
+                        resume > 0 && runtime > resume -> "继续播放"
                         isSeries && nextEp != null -> "播放 S${nextEp.seasonNo ?: 1}E${nextEp.episodeNo ?: 1}"
-                        else -> "播放"
+                        else -> "立即播放"
                     }
-                    Column(Modifier.padding(top = Sp.x10)) {
-                        // Hills 风格紧凑播放选项卡（版本 / 音轨 / 字幕）
-                        if (!isSeries && ver != null) {
-                            HillsPlaybackCard(
-                                ver = ver,
-                                versionCount = versions.size,
-                                audioLabel = trackLabel(ver.of("Audio"), audioLang),
-                                canPickAudio = ver.of("Audio").size > 1,
-                                subLabel = trackLabel(ver.of("Subtitle"), subLang, subOff = subLang == ""),
-                                hasSubs = ver.of("Subtitle").isNotEmpty(),
-                                onPickVersion = { sheet = "version" },
-                                onPickAudio = { sheet = "audio" },
-                                onPickSub = { sheet = "sub" },
-                            )
-                            Spacer(Modifier.height(12.dp))
-                        }
+                    val primarySub = when {
+                        resume > 0 && runtime > resume -> "上次播放到: ${fmtTime(resume)}"
+                        isSeries && nextEp != null && nextEp.name.isNotBlank() -> nextEp.name
+                        else -> null
+                    }
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = Sp.x12),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        // VidHub 标志性大胶囊双行主播放按钮（直接居中于 Logo 与元信息下方）
+                        VidHubPlayButton(
+                            title = primaryTitle,
+                            subtitle = primarySub,
+                            progress = progress,
+                            m = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                            onLongClick = { toPlayer(playTarget, xyz.linplayer.app.data.UiPrefs.otherEngine()) },
+                            onClick = { toPlayer(playTarget, null) },
+                        )
 
-                        // Hills 风格纤细播放条（44dp）+ 右侧圆钮下载
+                        Spacer(Modifier.height(14.dp))
+
+                        // 轻盈图标操作栏（收藏 / 已看 / 下载 / 版本与音轨字幕选择）
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = Sp.x16),
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            HillsPlayButton(
-                                text = primaryText,
-                                progress = progress,
-                                m = Modifier.weight(1f),
-                                onLongClick = { toPlayer(playTarget, xyz.linplayer.app.data.UiPrefs.otherEngine()) },
-                                onClick = { toPlayer(playTarget, null) },
-                            )
-                            Box(
-                                Modifier.size(44.dp)
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .background(c.s1.copy(alpha = if (c.isDark) 0.65f else 0.85f))
-                                    .border(0.5.dp, c.line, RoundedCornerShape(22.dp))
-                                    .pressable(onClick = {
-                                        scope.launch {
-                                            runCatching {
-                                                app.call("download.enqueue", args("item_id" to route.itemId))
-                                            }.onSuccess {
-                                                app.toast("已加入下载队列", xyz.linplayer.app.data.ToastKind.Ok)
-                                            }.onFailure { app.report(it) }
-                                        }
-                                    }),
-                                contentAlignment = Alignment.Center,
+                            DetailActionIcon(
+                                icon = if (favorite) LpIcons.heartOn else LpIcons.heart,
+                                desc = "收藏",
+                                tint = if (favorite) Color(0xFFFF453A) else Color.White.copy(alpha = 0.90f),
                             ) {
-                                Icon(LpIcons.download, "下载", Modifier.size(19.dp), tint = c.fg)
+                                scope.launch {
+                                    val want = !favorite
+                                    favorite = want
+                                    runCatching {
+                                        app.call("emby.setFavorite", args("item_id" to route.itemId, "fav" to want))
+                                    }.onFailure { favorite = !want; app.report(it) }
+                                }
+                            }
+                            DetailActionIcon(
+                                icon = LpIcons.check,
+                                desc = if (played) "标未看" else "标已看",
+                                tint = if (played) Color(0xFF30D158) else Color.White.copy(alpha = 0.90f),
+                            ) {
+                                scope.launch {
+                                    val want = !played
+                                    played = want
+                                    runCatching {
+                                        app.call("emby.setPlayed", args("item_id" to route.itemId, "played" to want))
+                                    }.onFailure { played = !want; app.report(it) }
+                                }
+                            }
+                            if (!isSeries && ver != null && versions.size > 1) {
+                                DetailActionIcon(LpIcons.version, "版本", Color.White.copy(alpha = 0.90f)) {
+                                    sheet = "version"
+                                }
+                            }
+                            if (!isSeries && ver != null && ver.of("Audio").size > 1) {
+                                DetailActionIcon(LpIcons.audio, "音轨", Color.White.copy(alpha = 0.90f)) {
+                                    sheet = "audio"
+                                }
+                            }
+                            if (!isSeries && ver != null && ver.of("Subtitle").isNotEmpty()) {
+                                DetailActionIcon(LpIcons.sub, "字幕", Color.White.copy(alpha = 0.90f)) {
+                                    sheet = "sub"
+                                }
+                            }
+                            DetailActionIcon(LpIcons.download, "下载", Color.White.copy(alpha = 0.90f)) {
+                                scope.launch {
+                                    runCatching {
+                                        app.call("download.enqueue", args("item_id" to route.itemId))
+                                    }.onSuccess {
+                                        app.toast("已加入下载队列", xyz.linplayer.app.data.ToastKind.Ok)
+                                    }.onFailure { app.report(it) }
+                                }
                             }
                         }
                     }
@@ -432,8 +448,21 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                 item("overview") { Anchored(PluginAnchors.DETAIL_OVERVIEW, Modifier.padding(horizontal = Sp.x16)) {
                     val ov = d.str("overview")?.takeIf { it.isNotBlank() }
                     val rating = d.dbl("rating")?.takeIf { it > 0 }
-                    if (ov != null || rating != null) {
-                        VidHubOverview(ov, rating)
+                    val leadTitle = when {
+                        isEpisode -> listOfNotNull(
+                            d.str("series_name")?.takeIf { it.isNotBlank() },
+                            d.long("season_no")?.let { "第${it}季" },
+                            d.long("episode_no")?.let { "第${it}集" },
+                        ).joinToString("·").takeIf { it.isNotBlank() }
+                        else -> d.str("name")?.takeIf { it.isNotBlank() }
+                    }
+                    if (ov != null || extRatings.isNotEmpty() || rating != null) {
+                        VidHubOverview(
+                            text = ov,
+                            leadTitle = leadTitle,
+                            extRatings = extRatings,
+                            fallbackRating = rating,
+                        )
                     }
                 } }
 
@@ -574,6 +603,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             }
         }
     }
+    }
 }
 
 private suspend fun savePrefs(app: xyz.linplayer.app.data.AppState, audio: String?, sub: String?) {
@@ -619,29 +649,30 @@ private fun VidHubDetailHead(
     ver: Version?,
     seasonCount: Int,
     isEpisode: Boolean,
+    toneBg: Color,
     list: androidx.compose.foundation.lazy.LazyListState,
     onSeries: () -> Unit,
 ) {
-    val c = Lp.colors
     val seriesId = d.str("series_id")?.takeIf { it.isNotBlank() }
     val visualId = if (isEpisode && seriesId != null) seriesId else id
     val bgUrl = app.imageUrl(visualId, "Backdrop", 720)
     val logoUrl = app.imageUrl(visualId, "Logo", 360)
     val mainTitle = if (isEpisode) (d.str("series_name") ?: d.str("name") ?: "") else (d.str("name") ?: "")
 
+    val datePart = d.str("premiere_date")?.takeIf { it.isNotBlank() } ?: d.long("year")?.toString()
     val metaLine1 = listOfNotNull(
-        d.long("year")?.toString(),
-        d.strList("genres").take(4).joinToString(" / ").takeIf { it.isNotEmpty() },
-    ).joinToString("  |  ")
+        datePart,
+        d.strList("genres").take(4).joinToString(",").takeIf { it.isNotEmpty() },
+    ).joinToString(" | ")
 
     val videoStream = ver?.of("Video")?.firstOrNull()
     val resCodec = listOfNotNull(
         videoStream?.height?.let { "${it}P" },
         videoStream?.codec?.takeIf { it.isNotBlank() }?.uppercase(),
     ).joinToString(" ").takeIf { it.isNotEmpty() }
-    val runtimeMin = d.dbl("runtime_secs")?.takeIf { it > 0 }?.let { "${(it / 60).toInt()} 分钟" }
+    val runtimeMin = d.dbl("runtime_secs")?.takeIf { it > 0 }?.let { "${(it / 60).toInt()}分钟" }
     val metaLine2 = listOfNotNull(
-        seasonCount.takeIf { it > 0 }?.let { "共 $it 季" },
+        seasonCount.takeIf { it > 0 }?.let { "共${it}季" },
         runtimeMin,
         fmtSize(ver?.sizeBytes),
         resCodec,
@@ -649,22 +680,22 @@ private fun VidHubDetailHead(
 
     Box(Modifier.fillMaxWidth()) {
         Box(
-            Modifier.fillMaxWidth().height(320.dp)
+            Modifier.fillMaxWidth().height(360.dp)
                 .graphicsLayer {
                     val off = if (list.firstVisibleItemIndex == 0)
-                        list.firstVisibleItemScrollOffset.toFloat() else 320.dp.toPx()
+                        list.firstVisibleItemScrollOffset.toFloat() else 360.dp.toPx()
                     translationY = off * 0.35f
-                }
-                .dissolve(0.48f, 0.99f),
+                },
         ) {
             NetImage(bgUrl, null, Modifier.fillMaxSize(), 0.dp)
             Box(
                 Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
-                        0.00f to Color.Black.copy(alpha = 0.42f),
-                        0.30f to Color.Transparent,
-                        0.72f to c.bg.copy(alpha = 0.50f),
-                        1.00f to c.bg.copy(alpha = 0.92f),
+                        0.00f to Color.Black.copy(alpha = 0.38f),
+                        0.28f to Color.Transparent,
+                        0.58f to toneBg.copy(alpha = 0.52f),
+                        0.84f to toneBg.copy(alpha = 0.92f),
+                        1.00f to toneBg,
                     )
                 )
             )
@@ -672,7 +703,7 @@ private fun VidHubDetailHead(
 
         Column(
             Modifier.fillMaxWidth()
-                .padding(top = 186.dp, start = Sp.x20, end = Sp.x20, bottom = Sp.x6),
+                .padding(top = 204.dp, start = Sp.x20, end = Sp.x20, bottom = Sp.x4),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             DetailArtTitle(logoUrl, mainTitle)
@@ -689,7 +720,7 @@ private fun VidHubDetailHead(
                     Text(
                         text,
                         if (seriesId != null) Modifier.clickable(onClick = onSeries) else Modifier,
-                        color = c.acc,
+                        color = Color.White.copy(alpha = 0.92f),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
@@ -700,12 +731,12 @@ private fun VidHubDetailHead(
             }
 
             if (metaLine1.isNotEmpty()) {
-                Spacer(Modifier.height(Sp.x8))
+                Spacer(Modifier.height(Sp.x10))
                 Text(
                     metaLine1,
-                    color = c.fg.copy(alpha = 0.88f),
+                    color = Color.White.copy(alpha = 0.94f),
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -715,7 +746,7 @@ private fun VidHubDetailHead(
                 Spacer(Modifier.height(Sp.x4))
                 Text(
                     metaLine2,
-                    color = c.fg2,
+                    color = Color.White.copy(alpha = 0.72f),
                     fontSize = 12.sp,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
@@ -728,19 +759,18 @@ private fun VidHubDetailHead(
 
 @Composable
 private fun DetailArtTitle(logoUrl: String?, fallback: String) {
-    val c = Lp.colors
     val painter = rememberAsyncImagePainter(model = logoUrl, filterQuality = FilterQuality.High)
     val st by painter.state.collectAsState()
     val sz = painter.intrinsicSize
     if (st is AsyncImagePainter.State.Success) {
-        val (w, h) = artLogoSize(sz.width, sz.height, 280f, 84f)
+        val (w, h) = artLogoSize(sz.width, sz.height, 290f, 88f)
         androidx.compose.foundation.Image(
             painter, fallback, Modifier.size(w.dp, h.dp), contentScale = ContentScale.Fit,
         )
     } else {
         Text(
             fallback,
-            color = c.fg,
+            color = Color.White,
             fontSize = 27.sp,
             fontWeight = FontWeight.Bold,
             lineHeight = 32.sp,
@@ -751,7 +781,7 @@ private fun DetailArtTitle(logoUrl: String?, fallback: String) {
     }
 }
 
-/** 轻盈无边框顶栏图标按钮（Hills / VidHub 风格，不垫突兀灰圈）。 */
+/** 轻盈无边框顶栏图标按钮（VidHub 风格，不垫突兀灰圈）。 */
 @Composable
 private fun DetailTopIcon(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -769,184 +799,113 @@ private fun DetailTopIcon(
     }
 }
 
-/** Hills 风格紧凑播放选项卡（版本规格 / 音轨 / 字幕）。 */
+/** 主播放按钮下方轻盈操作图标（收藏 / 已看 / 音轨 / 字幕 / 版本 / 下载）。 */
 @Composable
-private fun HillsPlaybackCard(
-    ver: Version,
-    versionCount: Int,
-    audioLabel: String,
-    canPickAudio: Boolean,
-    subLabel: String,
-    hasSubs: Boolean,
-    onPickVersion: () -> Unit,
-    onPickAudio: () -> Unit,
-    onPickSub: () -> Unit,
+private fun DetailActionIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    desc: String,
+    tint: Color,
+    onClick: () -> Unit,
 ) {
-    val c = Lp.colors
-    val video = ver.of("Video").firstOrNull()
-    val specLine = listOfNotNull(
-        listOfNotNull(video?.height?.let { "${it}P" }, video?.codec?.takeIf { it.isNotBlank() }?.uppercase())
-            .joinToString(" ").takeIf { it.isNotEmpty() },
-        fmtSize(ver.sizeBytes),
-        fmtRate(ver.bitrate),
-    ).joinToString(" / ")
-
-    Column(
-        Modifier.fillMaxWidth()
-            .padding(horizontal = Sp.x16)
-            .clip(RoundedCornerShape(14.dp))
-            .background(c.s1.copy(alpha = if (c.isDark) 0.56f else 0.78f))
-            .border(0.5.dp, c.line, RoundedCornerShape(14.dp)),
+    Box(
+        Modifier.size(40.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .pressable(onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        // 版本 + 规格行
-        Row(
-            Modifier.fillMaxWidth()
-                .then(if (versionCount > 1) Modifier.pressable(onClick = onPickVersion) else Modifier)
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(LpIcons.version, null, Modifier.size(18.dp), tint = c.fg2)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    ver.name,
-                    color = c.fg,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (specLine.isNotEmpty()) {
-                    Spacer(Modifier.height(2.dp))
-                    Text(specLine, color = c.fg2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            if (versionCount > 1) {
-                Icon(LpIcons.chevD, null, Modifier.size(16.dp), tint = c.fg3)
-            }
-        }
-
-        // 音轨行
-        Box(Modifier.fillMaxWidth().padding(start = 44.dp).height(0.5.dp).background(c.line))
-        Row(
-            Modifier.fillMaxWidth()
-                .then(if (canPickAudio) Modifier.pressable(onClick = onPickAudio) else Modifier)
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(LpIcons.audio, null, Modifier.size(18.dp), tint = c.fg2)
-            Spacer(Modifier.width(12.dp))
-            Text(
-                audioLabel,
-                Modifier.weight(1f),
-                color = c.fg,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (canPickAudio) {
-                Icon(LpIcons.chevD, null, Modifier.size(16.dp), tint = c.fg3)
-            }
-        }
-
-        // 字幕行（仅有字幕轨时显示，保持简洁）
-        if (hasSubs) {
-            Box(Modifier.fillMaxWidth().padding(start = 44.dp).height(0.5.dp).background(c.line))
-            Row(
-                Modifier.fillMaxWidth()
-                    .pressable(onClick = onPickSub)
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(LpIcons.sub, null, Modifier.size(18.dp), tint = c.fg2)
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    subLabel,
-                    Modifier.weight(1f),
-                    color = c.fg,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Icon(LpIcons.chevD, null, Modifier.size(16.dp), tint = c.fg3)
-            }
-        }
+        Icon(icon, desc, Modifier.size(22.dp), tint = tint)
     }
 }
 
-/** Hills 风格纤细进度播放按钮（44dp 高度，单行紧凑清晰）。 */
+/** VidHub 风格大胶囊主播放按钮（磨砂柔白底 + 深色播放图标与双行文案 + 轻盈进度指示）。 */
 @Composable
-private fun HillsPlayButton(
-    text: String,
+private fun VidHubPlayButton(
+    title: String,
+    subtitle: String?,
     progress: Float,
     m: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    val c = Lp.colors
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(27.dp)
     Box(
-        m.height(44.dp)
+        m.height(54.dp)
             .clip(shape)
-            .background(if (progress > 0f) c.acc.copy(alpha = 0.78f) else c.acc)
+            .background(Color(0xFFEBECEF).copy(alpha = 0.88f))
             .pressable(onClick, onLongClick),
         contentAlignment = Alignment.Center,
     ) {
         if (progress > 0f) {
             Box(
                 Modifier.align(Alignment.CenterStart)
-                    .fillMaxWidth(progress.coerceIn(0.06f, 1f))
-                    .height(44.dp)
-                    .background(c.acc),
+                    .fillMaxWidth(progress.coerceIn(0.05f, 1f))
+                    .height(54.dp)
+                    .background(Color.White.copy(alpha = 0.42f)),
             )
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = Sp.x16),
+            modifier = Modifier.padding(horizontal = Sp.x20),
         ) {
-            Icon(LpIcons.play, null, Modifier.size(17.dp), tint = c.accFg)
-            Spacer(Modifier.width(8.dp))
-            Text(text, color = c.accFg, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Icon(LpIcons.play, null, Modifier.size(19.dp), tint = Color(0xFF14161A))
+            Spacer(Modifier.width(10.dp))
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    title,
+                    color = Color(0xFF14161A),
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        subtitle,
+                        color = Color(0xFF454A54),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun VidHubOverview(text: String?, rating: Double?) {
-    val c = Lp.colors
+private fun VidHubOverview(
+    text: String?,
+    leadTitle: String?,
+    extRatings: List<xyz.linplayer.app.data.ExternalRating>,
+    fallbackRating: Double?,
+) {
     var expand by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().padding(start = Sp.x20, end = Sp.x20, top = Sp.x16)) {
-        if (!text.isNullOrBlank()) {
+    val displayText = remember(text, leadTitle) {
+        val body = text?.trim().orEmpty()
+        if (body.isEmpty()) ""
+        else if (!leadTitle.isNullOrBlank() && !body.startsWith("「")) "「$leadTitle」 $body"
+        else body
+    }
+    Column(Modifier.fillMaxWidth().padding(start = Sp.x20, end = Sp.x20, top = Sp.x12)) {
+        if (displayText.isNotEmpty()) {
             Text(
-                text,
+                displayText,
                 Modifier.fillMaxWidth().pressable(onClick = { expand = !expand }),
-                color = c.fg2,
+                color = Color.White.copy(alpha = 0.88f),
                 fontSize = 13.5.sp,
                 lineHeight = 21.sp,
                 maxLines = if (expand) Int.MAX_VALUE else 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (rating != null) {
-            Spacer(Modifier.height(Sp.x10))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    Modifier.clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFFF5C518))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text("评分", color = Color(0xFF141414), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                }
-                Spacer(Modifier.width(6.dp))
-                Text("%.1f".format(rating), color = c.fg, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            }
+        if (extRatings.isNotEmpty() || (fallbackRating != null && fallbackRating > 0.0)) {
+            Spacer(Modifier.height(14.dp))
+            RatingBadgesRow(
+                ratings = extRatings,
+                fallbackRating = fallbackRating,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }

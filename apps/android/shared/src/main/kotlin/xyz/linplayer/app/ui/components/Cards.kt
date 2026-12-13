@@ -2,6 +2,7 @@ package xyz.linplayer.app.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -180,21 +181,68 @@ fun MediaCard(
                     }
                 }
 
-                // 播放进度:仅在有进度时出现（加粗圆角进度条，更贴合 VidHub 观感）
-                if (item.progress > 0f) Box(
-                    Modifier.align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .padding(horizontal = Sp.x6, vertical = Sp.x6)
-                        .height(3.5.dp)
-                        .clip(RoundedCornerShape(R.pill))
-                        .background(Color.Black.copy(alpha = 0.45f))
-                ) {
+                // 继续观看 16:9 剧照卡：VidHub 风格居中半透明播放钮 + 右下角精确时间 + 细白进度条
+                if (thumb && item.progress > 0f) {
                     Box(
-                        Modifier.fillMaxWidth(item.progress)
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(R.pill))
-                            .background(c.acc)
+                        Modifier.fillMaxSize().background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                0.35f to Color.Transparent,
+                                1.00f to Color.Black.copy(alpha = 0.74f),
+                            )
+                        )
                     )
+                    Box(
+                        Modifier.align(Alignment.Center)
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color.Black.copy(alpha = 0.42f))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.88f), RoundedCornerShape(20.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(LpIcons.play, null, Modifier.size(20.dp), tint = Color.White)
+                    }
+                    if (item.runtimeSecs > 0.0) {
+                        Text(
+                            "${fmtClock(item.resumeSecs)} / ${fmtClock(item.runtimeSecs)}",
+                            Modifier.align(Alignment.BottomEnd)
+                                .padding(end = Sp.x8, bottom = 14.dp),
+                            color = Color.White.copy(alpha = 0.92f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                    Box(
+                        Modifier.align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(horizontal = Sp.x8, vertical = 7.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(R.pill))
+                            .background(Color.White.copy(alpha = 0.28f))
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth(item.progress)
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(R.pill))
+                                .background(Color.White)
+                        )
+                    }
+                } else if (item.progress > 0f) {
+                    Box(
+                        Modifier.align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(horizontal = Sp.x6, vertical = Sp.x6)
+                            .height(3.5.dp)
+                            .clip(RoundedCornerShape(R.pill))
+                            .background(Color.Black.copy(alpha = 0.45f))
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth(item.progress)
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(R.pill))
+                                .background(c.acc)
+                        )
+                    }
                 }
             }
             if (menu != null) CardMenu(menuOpen, { menuOpen = false }, menu)
@@ -335,4 +383,12 @@ private fun RowHeader(title: String, onMore: (() -> Unit)?) {
             Icon(LpIcons.chevR, null, Modifier.size(15.dp), tint = Lp.colors.fg3)
         }
     }))
+}
+
+private fun fmtClock(secs: Double): String {
+    val total = secs.toLong().coerceAtLeast(0L)
+    val h = total / 3600L
+    val m = (total % 3600L) / 60L
+    val s = total % 60L
+    return if (h > 0L) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
 }

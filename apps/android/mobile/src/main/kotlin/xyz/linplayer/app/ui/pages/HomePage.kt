@@ -82,11 +82,15 @@ import xyz.linplayer.app.ui.components.LpImmersive
 import xyz.linplayer.app.ui.components.LpRow
 import xyz.linplayer.app.ui.components.LpRowSkeleton
 import xyz.linplayer.app.ui.components.NetImage
+import xyz.linplayer.app.ui.components.RatingBadgesRow
 import xyz.linplayer.app.ui.components.SectionTitle
 import xyz.linplayer.app.ui.components.Skeleton
 import xyz.linplayer.app.ui.components.pressable
+import xyz.linplayer.app.ui.components.rememberExternalRatings
 import xyz.linplayer.app.ui.theme.Dim
+import xyz.linplayer.app.ui.theme.LpDarkOverlay
 import xyz.linplayer.app.ui.theme.heroHeight
+import xyz.linplayer.app.ui.theme.rememberTone
 import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.Lp
@@ -210,6 +214,16 @@ fun HomePage(nav: NavController) {
         }
     }
 
+    var activeHeroBackdrop by remember { mutableStateOf<String?>(null) }
+
+    LpDarkOverlay {
+    val heroTone = rememberTone(activeHeroBackdrop, Color(0xFF1A2232))
+    val cinemaBase = Color(0xFF0A0B0E)
+    val homeBgBrush = Brush.verticalGradient(
+        0.00f to androidx.compose.ui.graphics.lerp(cinemaBase, heroTone, 0.36f),
+        0.42f to androidx.compose.ui.graphics.lerp(cinemaBase, heroTone, 0.16f),
+        1.00f to cinemaBase,
+    )
     LpImmersive(bar = {
         /* ☠ **胶囊必须由 Row 给它定宽**【用户定 2026-09-07】。
            原来它后面跟一个 `Spacer(weight(1f))`,自己不带权重 —— Row 先按
@@ -244,10 +258,18 @@ fun HomePage(nav: NavController) {
                 refreshing = true
                 reload++
             },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().background(homeBgBrush),
         ) {
         LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
-            item("hero") { Hero(hero, list, open) }
+            item("hero") {
+                Hero(
+                    block = hero,
+                    list = list,
+                    toneBg = androidx.compose.ui.graphics.lerp(cinemaBase, heroTone, 0.22f),
+                    onActiveBackdrop = { activeHeroBackdrop = it },
+                    open = open,
+                )
+            }
 
             // 顺序:Hero → 继续观看 → 接下来看 → 媒体库 → 各库最新 → 合集(放最下面)
             item("resume") {
@@ -295,6 +317,7 @@ fun HomePage(nav: NavController) {
             item("tail") { Spacer(Modifier.height(Sp.x26)) }
         }
         }
+    }
     }
 
 }
@@ -414,9 +437,15 @@ private fun RowBlock(
  * ★ 元信息只有「评分 · 年份 · 类型」——**画质标签整个去掉**【用户定 2026-07-28】。
  */
 @Composable
-private fun Hero(block: Block<List<Item>>, list: LazyListState, open: (Item) -> Unit) {
+private fun Hero(
+    block: Block<List<Item>>,
+    list: LazyListState,
+    toneBg: Color,
+    onActiveBackdrop: (String?) -> Unit,
+    open: (Item) -> Unit,
+) {
     val c = Lp.colors
-    val h = heroHeight()
+    val h = maxOf(heroHeight(), 520.dp)
     when (block) {
         is Block.Loading -> Skeleton(Modifier.fillMaxWidth().height(h), R.none)
         is Block.Fail -> Unit
@@ -429,6 +458,11 @@ private fun Hero(block: Block<List<Item>>, list: LazyListState, open: (Item) -> 
             /* 手动翻过就不再自动轮播。**一次就够,不设「几秒后恢复」**——
                定时恢复的表现是:用户翻到想看的那张、看了两眼,它又自己走掉。 */
             var manual by remember { mutableStateOf(false) }
+
+            val currentItem = items.getOrNull(pager.currentPage)
+            LaunchedEffect(currentItem?.id) {
+                onActiveBackdrop(currentItem?.let { app.imageUrl(it.id, "Backdrop", 330) })
+            }
 
             /* 视差:往下滚时整块跟着走一半、并且淡出。
                ★ 读滚动位置只能在 `graphicsLayer` 的 lambda 里读 —— 它在 draw 阶段求值,
@@ -451,65 +485,100 @@ private fun Hero(block: Block<List<Item>>, list: LazyListState, open: (Item) -> 
                    预挂一页,图在上一页还在看的时候就取好了。 */
                 HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
                     val cur = items[page]
+                    val extRatings = rememberExternalRatings(app, cur.type, cur.tmdbId, cur.imdbId)
                     Box(Modifier.fillMaxSize().pressable({ open(cur) })) {
-                        /* ☠ **封面上不许再有任何常驻动效**【用户定 2026-09-07】。
-                           先后去掉的是翻页视差(挪出去的部分底下是空的,露出幕布)和
-                           Ken Burns 缓推(用户原话「为什么封面右边会有自动推拉」)。
-                           到点换一张,换的过程是一次推拉,此外画面不动。 */
                         NetImage(
                             app.imageUrl(cur.id, "Backdrop", 720), null,
                             Modifier.fillMaxSize(), corner = 0.dp, scale = ContentScale.Crop,
                         )
-                        /* 上下两头压暗:上头给状态栏的时间和信号留可读性(**不是给它留黑底**),
-                           下头把图化进页面底色 —— 中间那 26% 完全不压,画面要露出来 */
+                        // VidHub 影院深色渐变：顶部轻压保状态栏清晰，中段通透露海报，底部平滑融入封面主色暗底
                         Box(
                             Modifier.fillMaxSize().background(
                                 Brush.verticalGradient(
-                                    0.00f to c.bg.copy(alpha = .60f),
-                                    0.14f to c.bg.copy(alpha = .30f),
-                                    0.40f to Color.Transparent,
-                                    0.72f to c.bg.copy(alpha = .62f),
-                                    0.99f to c.bg,
+                                    0.00f to Color.Black.copy(alpha = 0.56f),
+                                    0.18f to Color.Black.copy(alpha = 0.22f),
+                                    0.44f to Color.Transparent,
+                                    0.66f to toneBg.copy(alpha = 0.72f),
+                                    0.86f to toneBg.copy(alpha = 0.94f),
+                                    1.00f to toneBg,
                                 )
                             )
                         )
                         Column(
                             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                                .padding(start = Sp.x20, end = Sp.x20, top = Sp.x10, bottom = 38.dp),
+                                .padding(start = Sp.x20, end = Sp.x20, top = Sp.x10, bottom = 36.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            ArtTitle(app.imageUrl(cur.id, "Logo", 240), cur.cardTitle)
-                            Spacer(Modifier.height(Sp.x8))
+                            ArtTitle(app.imageUrl(cur.id, "Logo", 360), cur.cardTitle)
+                            Spacer(Modifier.height(10.dp))
+                            val curRating = cur.rating?.takeIf { r -> r > 0 }
+                            val curOverview = cur.overview?.takeIf { it.isNotBlank() }
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                cur.rating?.takeIf { r -> r > 0 }?.let { r ->
-                                    Text("★ %.1f".format(r), color = c.acc, fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold)
+                                curRating?.let { r ->
+                                    Text(
+                                        "★ %.1f".format(r),
+                                        color = Color(0xFFF5C518),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
                                 }
-                                listOfNotNull(
+                                val metaParts = listOfNotNull(
                                     cur.year?.toString(),
-                                    cur.genres.take(2).joinToString(" ").takeIf { g -> g.isNotEmpty() },
-                                ).forEach { Text(it, color = c.fg2, fontSize = 12.sp, maxLines = 1) }
+                                    cur.genres.take(3).joinToString(",").takeIf { g -> g.isNotEmpty() },
+                                )
+                                metaParts.forEachIndexed { idx, part ->
+                                    if (idx > 0 || curRating != null) {
+                                        Text("|", color = Color.White.copy(alpha = 0.35f), fontSize = 12.sp)
+                                    }
+                                    Text(
+                                        part,
+                                        color = Color.White.copy(alpha = 0.90f),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (curOverview != null) {
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    curOverview,
+                                    Modifier.fillMaxWidth(),
+                                    color = Color.White.copy(alpha = 0.82f),
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 18.5.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (extRatings.isNotEmpty()) {
+                                Spacer(Modifier.height(10.dp))
+                                RatingBadgesRow(
+                                    ratings = extRatings,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                         }
                     }
                 }
                 // 点位:选中那颗**长成一条**。★ 画在 pager 外面 —— 跟着翻页一起滑走就没人看得见
                 Row(
-                    Modifier.align(Alignment.BottomCenter).padding(bottom = Sp.x16),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     items.indices.forEach { i ->
                         val on = i == pager.currentPage
                         val w by animateDpAsState(
-                            if (on) 17.dp else 5.dp,
+                            if (on) 18.dp else 5.dp,
                             lpTween(T.T6, LpEasing.emphasizedDecelerate), label = "dotW",
                         )
                         Box(
                             Modifier.size(w, 5.dp).clip(RoundedCornerShape(R.pill))
-                                .background(if (on) c.fg else c.fg.copy(alpha = .38f))
+                                .background(if (on) Color.White else Color.White.copy(alpha = .35f))
                                 .pressable({ manual = true; scope.launch { pager.animateScrollToPage(i) } })
                         )
                     }
