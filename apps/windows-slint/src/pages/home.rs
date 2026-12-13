@@ -11,8 +11,9 @@ use crate::core::{Session, metacache};
 use crate::{HeroSlideData, HomeShelfData, LibraryViewData, MediaItemData};
 
 use super::{
-    AppCtx, MediaCardDto, build_prefilled_model, json_array_to_media_items, library,
-    patch_model_poster_scoped, split_prefilled_posters, str_field, to_slint_model,
+    AppCtx, MediaCardDto, build_prefilled_model, fetch_external_ratings_cached, id_field,
+    json_array_to_media_items, library, patch_model_poster_scoped, split_prefilled_posters,
+    str_field, to_slint_model, to_slint_ratings, try_cached_external_ratings,
 };
 
 const HOME_RESUME_FRESH: Duration = Duration::from_secs(45);
@@ -24,6 +25,9 @@ const HOME_COLLECTIONS_FRESH: Duration = Duration::from_secs(600);
 #[derive(Clone, Default)]
 pub struct HeroSlideDto {
     pub id: String,
+    pub item_type: String,
+    pub tmdb_id: String,
+    pub imdb_id: String,
     pub title: String,
     pub overview: String,
     pub year: String,
@@ -69,6 +73,12 @@ fn parse_hero_slides(raw: &Value, sess: &Session) -> Vec<HeroSlideDto> {
         if id.is_empty() {
             continue;
         }
+        let item_type = {
+            let t = str_field(it, "type_");
+            if t.is_empty() { "Movie".to_string() } else { t }
+        };
+        let tmdb_id = id_field(it, "tmdb_id");
+        let imdb_id = str_field(it, "imdb_id");
         let title = str_field(it, "name");
         let year = it
             .get("year")
@@ -126,6 +136,9 @@ fn parse_hero_slides(raw: &Value, sess: &Session) -> Vec<HeroSlideDto> {
             fallback_url,
             logo_url,
             id,
+            item_type,
+            tmdb_id,
+            imdb_id,
             title,
             overview,
             year,
@@ -589,7 +602,7 @@ fn load_with_mode(ctx: &AppCtx, force_refresh: bool) {
     {
         let ctx = ctx.clone();
         let sess = sess.clone();
-        let hero_key = format!("{scope_id}|home:hero");
+        let hero_key = format!("{scope_id}|home:hero_v2");
         std::thread::spawn(move || {
             if images::current_generation(Scope::Home) != home_gen {
                 return;
@@ -1125,6 +1138,10 @@ pub fn show_hero_with_slot(
         .or_else(|| images::try_cached_best(&slide.fallback_url, 800));
     let main_bg_exact = pre_main_bg.as_ref().is_some_and(CachedMatch::is_exact);
     let pre_main_bg_img = pre_main_bg.map(CachedMatch::into_image);
+    let pre_main_tone = pre_main_bg_img.as_ref().map(|d| d.dominant_tone_colors());
+    let pre_main_ratings =
+        try_cached_external_ratings(&slide.item_type, &slide.tmdb_id, &slide.imdb_id);
+    let need_main_ratings = pre_main_ratings.is_none();
     let pre_main_logo = images::try_cached_best(&slide.logo_url, 240);
     let main_logo_exact = pre_main_logo.as_ref().is_some_and(CachedMatch::is_exact);
     let pre_main_logo_img = pre_main_logo.map(CachedMatch::into_image);
@@ -1192,6 +1209,15 @@ pub fn show_hero_with_slot(
                 })
                 .collect();
 
+            if let Some((tone_top, _)) = pre_main_tone {
+                ui.set_home_hero_tone(tone_top);
+            }
+            if let Some(ref rs) = pre_main_ratings {
+                ui.set_home_hero_ratings(to_slint_ratings(rs));
+            } else {
+                ui.set_home_hero_ratings(to_slint_ratings(&[]));
+            }
+
             let should_anim = animate
                 && !old_hero.id.is_empty()
                 && old_hero.id.as_str() != next_hero.id.as_str()
@@ -1217,6 +1243,26 @@ pub fn show_hero_with_slot(
         }
     });
 
+    // 异步拉取当前 Hero 的多源专业评分（IMDb / Trakt / 烂番茄 / 爆米花 / TMDB / MAL）
+    if need_main_ratings && (!slide.tmdb_id.is_empty() || !slide.imdb_id.is_empty()) {
+        let core_r = ctx.core.clone();
+        let ui_r = ctx.ui.clone();
+        let want_id_r = slide.id.clone();
+        let media_type_r = slide.item_type.clone();
+        let tmdb_r = slide.tmdb_id.clone();
+        let imdb_r = slide.imdb_id.clone();
+        std::thread::spawn(move || {
+            let ratings = fetch_external_ratings_cached(&core_r, &media_type_r, &tmdb_r, &imdb_r);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_r.upgrade() {
+                    if ui.get_home_hero().id.as_str() == want_id_r {
+                        ui.set_home_hero_ratings(to_slint_ratings(&ratings));
+                    }
+                }
+            });
+        });
+    }
+
     // 最高优拉取主图高清 Backdrop (1280px)
     if !main_bg_exact {
         let want_id = slide.id.clone();
@@ -1230,6 +1276,7 @@ pub fn show_hero_with_slot(
             slide.fallback_url,
             800,
             move |decoded| {
+                let (tone_top, _) = decoded.dominant_tone_colors();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_weak.upgrade() {
                         if ui.get_home_hero().id.as_str() == want_id {
@@ -1237,6 +1284,7 @@ pub fn show_hero_with_slot(
                             cur.backdrop = decoded.to_slint();
                             cur.has_backdrop = true;
                             ui.set_home_hero(cur);
+                            ui.set_home_hero_tone(tone_top);
                         }
                     }
                 });

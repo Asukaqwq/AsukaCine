@@ -1,6 +1,6 @@
-import { Theme, MediaItemData, HeroSlideData, LibraryViewData, HomeShelfData } from "../tokens.slint";
+import { Theme, MediaItemData, HeroSlideData, ExternalRatingData, LibraryViewData, HomeShelfData } from "../tokens.slint";
 import {
-    CinemaPlayButton, GlassButton, CircleIconButton, MetaTag,
+    CinemaPlayButton, GlassButton, CircleIconButton, MetaTag, RatingBadgesRow,
     CinemaPosterCard, CinemaContinueCard, CinemaLibraryBanner, ShelfHeader, SmoothScroll
 } from "../components.slint";
 
@@ -64,6 +64,11 @@ export component HomePage inherits Rectangle {
     in property <[HeroSlideData]> hero-slides;
     in property <int> hero-count: 0;
     in property <int> hero-index: 0;
+    in property <color> hero-tone: #161C28;
+    in property <[ExternalRatingData]> hero-ratings;
+
+    private property <color> anim-hero-tone: root.hero-tone;
+    animate anim-hero-tone { duration: 480ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
     // ── Hero 双阶段影院动效引擎（920ms，清晰可见「右侧起飞 → 移至左侧中央 → 满幅展开」+ 右侧卡片顺滑上移补位）──
     private property <float> hero-raw: root.hero-flip ? 1.0 : 0.0;
@@ -109,7 +114,9 @@ export component HomePage inherits Rectangle {
     callback open-local-folder();
     callback context-requested(string, string, string, length, length, bool);
 
-    background: Theme.bg;
+    background: Theme.dark
+        ? @linear-gradient(180deg, root.anim-hero-tone 0%, Theme.bg 46%, Theme.bg 100%)
+        : Theme.bg;
 
     // ── 未连接服务器时的极简画廊欢迎态 ─────────────────────────────────────
     if !root.has-server: VerticalLayout {
@@ -254,21 +261,26 @@ export component HomePage inherits Rectangle {
                         image-fit: cover;
                     }
 
-                    // 左下定向暗幕：保证文字高可读，同时右上方原画通透呈现
+                    // 左下定向暗幕：保证文字高可读，底部柔和衔接封面主色，右上方原画通透呈现
                     Rectangle {
                         x: 0;
                         y: 0;
-                        width: parent.width * 0.58;
+                        width: parent.width * 0.62;
                         height: parent.height;
-                        background: @linear-gradient(90deg, #000000A6 0%, #00000042 56%, #00000000 100%);
+                        background: @linear-gradient(90deg, #000000B0 0%, #00000050 56%, #00000000 100%);
                     }
 
                     Rectangle {
                         x: 0;
-                        y: parent.height * 0.36;
+                        y: parent.height * 0.34;
                         width: parent.width;
-                        height: parent.height * 0.64;
-                        background: @linear-gradient(180deg, #00000000 0%, #0000006B 52%, #000000E0 100%);
+                        height: parent.height * 0.66;
+                        background: @linear-gradient(
+                            180deg,
+                            #00000000 0%,
+                            (Theme.dark ? root.anim-hero-tone.with-alpha(0.62) : #0000006B) 54%,
+                            (Theme.dark ? root.anim-hero-tone.with-alpha(0.95) : #000000E4) 100%
+                        );
                     }
 
                     // 右上角轻量切页控制组（刷新已常驻全局顶栏）
@@ -297,27 +309,17 @@ export component HomePage inherits Rectangle {
                         }
                     }
 
-                    // 左下主视觉信息块（静止时满不透明展示，飞卡展开尾段顺滑上浮淡入）
+                    // 左下主视觉信息块（VidHub 风格：大艺术字 Logo + 干净元信息行 + 简介 + 精致多源评分 + 播放胶囊）
                     if !root.hero-animating: VerticalLayout {
                         x: 30px;
-                        y: parent.height - self.preferred-height - 28px;
+                        y: parent.height - self.preferred-height - 26px;
                         width: min(640px, parent.width - 60px);
                         height: self.preferred-height;
-                        spacing: 11px;
-
-                        HorizontalLayout {
-                            spacing: 7px;
-                            alignment: start;
-                            MetaTag { label: "精选推荐"; accent: true; on-dark-media: true; }
-                            if root.hero.year != "": MetaTag { label: root.hero.year; on-dark-media: true; }
-                            if root.hero.rating != "": MetaTag { label: "★ " + root.hero.rating; gold: true; }
-                            if root.hero.runtime != "": MetaTag { label: root.hero.runtime; on-dark-media: true; }
-                            if root.hero.genres != "": MetaTag { label: root.hero.genres; on-dark-media: true; }
-                        }
+                        spacing: 10px;
 
                         if root.hero.has-logo: Rectangle {
-                            width: min(380px, parent.width);
-                            height: 82px;
+                            width: min(400px, parent.width);
+                            height: 88px;
                             background: transparent;
                             Image {
                                 source: root.hero.logo;
@@ -336,13 +338,69 @@ export component HomePage inherits Rectangle {
                             overflow: elide;
                         }
 
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            if root.hero.rating != "": Text {
+                                text: "★ " + root.hero.rating;
+                                color: #F5C518;
+                                font-size: 13.5px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            if root.hero.rating != "" && (root.hero.year != "" || root.hero.genres != "" || root.hero.runtime != ""): Text {
+                                text: "|";
+                                color: #FFFFFF55;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            if root.hero.year != "": Text {
+                                text: root.hero.year;
+                                color: #F2F2F7EB;
+                                font-size: 13px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            if root.hero.year != "" && (root.hero.genres != "" || root.hero.runtime != ""): Text {
+                                text: "|";
+                                color: #FFFFFF55;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            if root.hero.genres != "": Text {
+                                text: root.hero.genres;
+                                color: #F2F2F7EB;
+                                font-size: 13px;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                            }
+                            if root.hero.genres != "" && root.hero.runtime != "": Text {
+                                text: "|";
+                                color: #FFFFFF55;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            if root.hero.runtime != "": Text {
+                                text: root.hero.runtime;
+                                color: #D1D1D6;
+                                font-size: 12.5px;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                            }
+                        }
+
                         if root.hero.overview != "": Text {
                             text: root.hero.overview;
-                            color: #E5E5EA;
+                            color: #E5E5EAE6;
                             font-size: 13.5px;
                             wrap: word-wrap;
-                            height: 40px;
+                            max-height: 58px;
                             overflow: elide;
+                        }
+
+                        if root.hero-ratings.length > 0: RatingBadgesRow {
+                            ratings: root.hero-ratings;
+                            on-dark: true;
                         }
 
                         if root.hero.id != "": HorizontalLayout {
@@ -531,28 +589,18 @@ export component HomePage inherits Rectangle {
                         background: @linear-gradient(180deg, #00000000 0%, #0000006B 52%, #000000E0 100%);
                     }
 
-                    // 卡片展开后半段平滑上浮淡入新片信息
+                    // 卡片展开后半段平滑上浮淡入新片信息（与静止态 VidHub 视觉完全一致）
                     if root.hero-text-t > 0.01: VerticalLayout {
                         x: 30px;
-                        y: parent.height - self.preferred-height - 28px + (1.0 - root.hero-text-ease) * 16px;
+                        y: parent.height - self.preferred-height - 26px + (1.0 - root.hero-text-ease) * 16px;
                         width: min(640px, max(160px, parent.width - 60px));
                         height: self.preferred-height;
-                        spacing: 11px;
+                        spacing: 10px;
                         opacity: root.hero-text-ease;
 
-                        HorizontalLayout {
-                            spacing: 7px;
-                            alignment: start;
-                            MetaTag { label: "精选推荐"; accent: true; on-dark-media: true; }
-                            if root.hero.year != "": MetaTag { label: root.hero.year; on-dark-media: true; }
-                            if root.hero.rating != "": MetaTag { label: "★ " + root.hero.rating; gold: true; }
-                            if root.hero.runtime != "": MetaTag { label: root.hero.runtime; on-dark-media: true; }
-                            if root.hero.genres != "": MetaTag { label: root.hero.genres; on-dark-media: true; }
-                        }
-
                         if root.hero.has-logo: Rectangle {
-                            width: min(380px, parent.width);
-                            height: 82px;
+                            width: min(400px, parent.width);
+                            height: 88px;
                             background: transparent;
                             Image {
                                 source: root.hero.logo;
@@ -571,13 +619,44 @@ export component HomePage inherits Rectangle {
                             overflow: elide;
                         }
 
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            if root.hero.rating != "": Text {
+                                text: "★ " + root.hero.rating;
+                                color: #F5C518;
+                                font-size: 13.5px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            if root.hero.year != "": Text {
+                                text: root.hero.year;
+                                color: #F2F2F7EB;
+                                font-size: 13px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            if root.hero.genres != "": Text {
+                                text: root.hero.genres;
+                                color: #F2F2F7EB;
+                                font-size: 13px;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                            }
+                        }
+
                         if root.hero.overview != "": Text {
                             text: root.hero.overview;
-                            color: #E5E5EA;
+                            color: #E5E5EAE6;
                             font-size: 13.5px;
                             wrap: word-wrap;
-                            height: 40px;
+                            max-height: 58px;
                             overflow: elide;
+                        }
+
+                        if root.hero-ratings.length > 0: RatingBadgesRow {
+                            ratings: root.hero-ratings;
+                            on-dark: true;
                         }
 
                         if root.hero.id != "": HorizontalLayout {

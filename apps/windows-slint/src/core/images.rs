@@ -150,6 +150,100 @@ impl DecodedImage {
         }
         (lum_sum / (count as f64)) < 0.54
     }
+
+    /// 提取封面主色调并返回适配暗色影院沉浸背景的 `(top_tone, mid_tone)` 双层色彩。
+    /// 优先加权有色彩饱和度且明暗适中的区域，再与深影院底色柔和混色，避免高饱和刺眼或灰泥发脏。
+    pub fn dominant_tone_colors(&self) -> (slint::Color, slint::Color) {
+        let w = self.buf.width() as usize;
+        let h = self.buf.height() as usize;
+        let fallback = (
+            slint::Color::from_rgb_u8(24, 30, 42),
+            slint::Color::from_rgb_u8(16, 20, 28),
+        );
+        if w == 0 || h == 0 {
+            return fallback;
+        }
+
+        let step_x = (w / 32).max(1);
+        let step_y = (h / 24).max(1);
+        let pixels = self.buf.as_slice();
+
+        let mut r_sum = 0.0_f64;
+        let mut g_sum = 0.0_f64;
+        let mut b_sum = 0.0_f64;
+        let mut w_sum = 0.0_f64;
+
+        let mut y = 0usize;
+        while y < h {
+            let row_off = y * w;
+            let mut x = 0usize;
+            while x < w {
+                let p = pixels[row_off + x];
+                let rf = p.r as f64 / 255.0;
+                let gf = p.g as f64 / 255.0;
+                let bf = p.b as f64 / 255.0;
+                let max_c = rf.max(gf).max(bf);
+                let min_c = rf.min(gf).min(bf);
+                let chroma = max_c - min_c;
+                let lum = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+
+                // 排除极黑/过曝噪点，优先提炼具有代表性的主色像素
+                let wt = if (0.10..=0.86).contains(&lum) {
+                    if chroma > 0.14 {
+                        0.4 + chroma * chroma * 6.0
+                    } else {
+                        0.15
+                    }
+                } else {
+                    0.03
+                };
+                r_sum += rf * wt;
+                g_sum += gf * wt;
+                b_sum += bf * wt;
+                w_sum += wt;
+                x += step_x;
+            }
+            y += step_y;
+        }
+
+        if w_sum <= 0.001 {
+            return fallback;
+        }
+
+        let mut rf = (r_sum / w_sum).clamp(0.0, 1.0);
+        let mut gf = (g_sum / w_sum).clamp(0.0, 1.0);
+        let mut bf = (b_sum / w_sum).clamp(0.0, 1.0);
+
+        // 将主色亮度收敛在均衡的影院色域区间，避免亮海报发白或暗海报全黑
+        let lum = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+        if lum > 0.56 {
+            let s = 0.56 / lum;
+            rf *= s;
+            gf *= s;
+            bf *= s;
+        } else if lum > 0.02 && lum < 0.22 {
+            let s = (0.22 / lum).min(2.2);
+            rf = (rf * s).min(1.0);
+            gf = (gf * s).min(1.0);
+            bf = (bf * s).min(1.0);
+        }
+
+        let lerp_u8 = |base: f64, tone: f64, t: f64| -> u8 {
+            ((base + (tone - base) * t) * 255.0).round().clamp(0.0, 255.0) as u8
+        };
+        let (br, bg, bb) = (13.0 / 255.0, 15.0 / 255.0, 20.0 / 255.0);
+        let top = slint::Color::from_rgb_u8(
+            lerp_u8(br, rf, 0.54),
+            lerp_u8(bg, gf, 0.54),
+            lerp_u8(bb, bf, 0.54),
+        );
+        let mid = slint::Color::from_rgb_u8(
+            lerp_u8(br, rf, 0.28),
+            lerp_u8(bg, gf, 0.28),
+            lerp_u8(bb, bf, 0.28),
+        );
+        (top, mid)
+    }
 }
 
 #[derive(Clone)]
@@ -1824,6 +1918,23 @@ mod tests {
         // 明亮白色/浅暖色背景 → 判定为亮背景（前景使用深色）
         assert!(!make_solid(245, 242, 236).hero_region_is_dark());
         assert!(!make_solid(205, 190, 175).hero_region_is_dark());
+    }
+
+    #[test]
+    fn dominant_tone_extracts_saturated_cinema_tint() {
+        let make_solid = |r: u8, g: u8, b: u8| -> DecodedImage {
+            let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(64, 36);
+            for p in buf.make_mut_slice() {
+                *p = Rgba8Pixel { r, g, b, a: 255 };
+            }
+            DecodedImage { buf }
+        };
+        let (red_top, red_mid) = make_solid(180, 40, 48).dominant_tone_colors();
+        assert!(red_top.red() > red_top.blue() + 15);
+        assert!(red_top.red() >= red_mid.red());
+
+        let (blue_top, _) = make_solid(36, 96, 178).dominant_tone_colors();
+        assert!(blue_top.blue() > blue_top.red() + 15);
     }
 
     #[test]

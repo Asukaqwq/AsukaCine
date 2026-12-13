@@ -13,7 +13,7 @@ pub mod uhd;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, AtomicU64};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use linplayer_core::LinPlayerCommands;
@@ -22,7 +22,9 @@ use slint::{Image, Model, ModelRc, SharedString, VecModel};
 
 use crate::core::{CoreClient, Session, images, metacache};
 use crate::shortcuts::ShortcutRegistry;
-use crate::{ContextMenuAction, MainWindow, MediaItemData, PlayerOverlayWindow};
+use crate::{
+    ContextMenuAction, ExternalRatingData, MainWindow, MediaItemData, PlayerOverlayWindow,
+};
 
 #[derive(Clone, Default)]
 pub struct ContextTarget {
@@ -134,7 +136,7 @@ impl AppCtx {
     pub fn invalidate_detail_cache(&self, _server: &str, item_id: &str) {
         if let Some(sess) = self.current_session() {
             let scope = sess.cache_scope();
-            metacache::invalidate(&format!("{scope}|detail_v3:{item_id}"));
+            metacache::invalidate(&format!("{scope}|detail_v4:{item_id}"));
             metacache::invalidate(&format!("{scope}|seasons:{item_id}"));
             metacache::invalidate(&format!("{scope}|eps_v3:{item_id}"));
             metacache::invalidate(&format!("{scope}|home:resume"));
@@ -147,7 +149,7 @@ impl AppCtx {
             let scope = sess.cache_scope();
             metacache::invalidate(&format!("{scope}|home:views"));
             metacache::invalidate(&format!("{scope}|home:counts"));
-            metacache::invalidate(&format!("{scope}|home:hero"));
+            metacache::invalidate(&format!("{scope}|home:hero_v2"));
             metacache::invalidate_prefix(&format!("{scope}|home:shelf:"));
         }
     }
@@ -629,6 +631,121 @@ pub fn str_field(v: &Value, k: &str) -> String {
         .to_string()
 }
 
+/// 读取可能是字符串或整数的 ID 字段（例如 `tmdb_id`）。
+pub fn id_field(v: &Value, k: &str) -> String {
+    match v.get(k) {
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+pub fn fmt_clock(secs: f64) -> String {
+    let total = secs.max(0.0) as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ExternalRatingDto {
+    pub source: String,
+    pub text: String,
+}
+
+fn ratings_mem_cache() -> &'static RwLock<HashMap<String, Vec<ExternalRatingDto>>> {
+    static CACHE: OnceLock<RwLock<HashMap<String, Vec<ExternalRatingDto>>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn ratings_cache_key(media_type: &str, tmdb_id: &str, imdb_id: &str) -> String {
+    let tid = tmdb_id.trim();
+    let iid = imdb_id.trim();
+    if tid.is_empty() && iid.is_empty() {
+        String::new()
+    } else {
+        format!("{media_type}|{tid}|{iid}")
+    }
+}
+
+pub fn try_cached_external_ratings(
+    media_type: &str,
+    tmdb_id: &str,
+    imdb_id: &str,
+) -> Option<Vec<ExternalRatingDto>> {
+    let key = ratings_cache_key(media_type, tmdb_id, imdb_id);
+    if key.is_empty() {
+        return Some(Vec::new());
+    }
+    ratings_mem_cache().read().ok()?.get(&key).cloned()
+}
+
+pub fn fetch_external_ratings_cached(
+    core: &CoreClient,
+    media_type: &str,
+    tmdb_id: &str,
+    imdb_id: &str,
+) -> Vec<ExternalRatingDto> {
+    let key = ratings_cache_key(media_type, tmdb_id, imdb_id);
+    if key.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(g) = ratings_mem_cache().read() {
+        if let Some(hit) = g.get(&key) {
+            return hit.clone();
+        }
+    }
+    let mut args = serde_json::Map::new();
+    args.insert("media_type".into(), json!(media_type));
+    if !tmdb_id.trim().is_empty() {
+        args.insert("tmdb_id".into(), json!(tmdb_id.trim()));
+    }
+    if !imdb_id.trim().is_empty() {
+        args.insert("imdb_id".into(), json!(imdb_id.trim()));
+    }
+    let list = core
+        .call("emby.ratings", Value::Object(args))
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|arr| {
+            arr.into_iter()
+                .filter_map(|it| {
+                    let source = str_field(&it, "source");
+                    let text = str_field(&it, "text");
+                    if source.is_empty() || text.is_empty() {
+                        None
+                    } else {
+                        Some(ExternalRatingDto { source, text })
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if let Ok(mut g) = ratings_mem_cache().write() {
+        if g.len() > 256 {
+            g.clear();
+        }
+        g.insert(key, list.clone());
+    }
+    list
+}
+
+pub fn to_slint_ratings(list: &[ExternalRatingDto]) -> ModelRc<ExternalRatingData> {
+    let rows: Vec<ExternalRatingData> = list
+        .iter()
+        .map(|r| ExternalRatingData {
+            source: SharedString::from(r.source.as_str()),
+            text: SharedString::from(r.text.as_str()),
+        })
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(rows)))
+}
+
 pub fn media_item_from_json(v: &Value, server: &str, landscape: bool) -> (MediaCardDto, String) {
     let id = str_field(v, "id");
     let raw_name = {
@@ -694,10 +811,16 @@ pub fn media_item_from_json(v: &Value, server: &str, landscape: bool) -> (MediaC
     } else {
         0.0
     };
-    let remaining = if runtime > resume && resume > 5.0 {
-        let left_min = ((runtime - resume) / 60.0).ceil() as i64;
-        if left_min > 0 {
-            format!("剩 {left_min} 分钟")
+    let remaining = if runtime > 0.0 && resume > 5.0 {
+        if landscape {
+            format!("{} / {}", fmt_clock(resume), fmt_clock(runtime))
+        } else if runtime > resume {
+            let left_min = ((runtime - resume) / 60.0).ceil() as i64;
+            if left_min > 0 {
+                format!("剩 {left_min} 分钟")
+            } else {
+                String::new()
+            }
         } else {
             String::new()
         }

@@ -1,36 +1,37 @@
 import {
-    Theme, MediaItemData, SeasonItemData, EpisodeItemData,
+    Theme, MediaItemData, SeasonItemData, EpisodeItemData, ExternalRatingData,
     PersonItemData, MediaSpecBadge, StreamChoiceData, MediaInfoBlock,
     DownloadPickEpisodeData
 } from "../tokens.slint";
 import {
-    SegmentedControl, CinemaPosterCard, ResponsivePosterGrid, ShelfHeader, SmoothScroll
+    SegmentedControl, CinemaPosterCard, ResponsivePosterGrid, ShelfHeader, SmoothScroll, RatingBadgesRow
 } from "../components.slint";
 
-// ── 统一矩形圆角主播放分段按钮（左侧默认起播 + 右侧下拉切换内置/外部播放器） ──
+// ── VidHub 风格磨砂柔白胶囊主播放分段按钮（左侧起播含续播副文案 + 右侧下拉切换内置/外部播放器） ──
 component RectPlayButton inherits Rectangle {
     in property <string> label: "立即播放";
+    in property <string> sublabel: "";
     in property <bool> on-dark: Theme.dark;
     in property <bool> menu-open: false;
     callback clicked();
     callback toggle-menu();
 
-    property <bool> use-brand-accent: Theme.preset == "vidhub-dark" || Theme.preset == "vidhub-light";
-    property <color> btn-bg: root.use-brand-accent ? Theme.primary-bg : (root.on-dark ? #FFFFFF : #1D1D1F);
-    property <color> btn-hover-bg: root.use-brand-accent ? Theme.primary-hover : (root.on-dark ? #E5E5EA : #323236);
-    property <color> btn-fg: root.use-brand-accent ? Theme.primary-text : (root.on-dark ? #000000 : #FFFFFF);
-    property <color> btn-sep: root.use-brand-accent ? #FFFFFF38 : (root.on-dark ? #00000024 : #FFFFFF30);
+    property <color> btn-bg: root.on-dark ? #ECEEF2EA : #1D1D1F;
+    property <color> btn-hover-bg: root.on-dark ? #FFFFFFFA : #323236;
+    property <color> btn-fg: root.on-dark ? #14161A : #FFFFFF;
+    property <color> btn-sub-fg: root.on-dark ? #4A505C : #D1D1D6;
+    property <color> btn-sep: root.on-dark ? #00000022 : #FFFFFF30;
 
-    height: 42px;
-    width: max(156px, body.preferred-width);
+    height: 48px;
+    width: max(186px, body.preferred-width);
     background: transparent;
 
     body := Rectangle {
         x: 0;
         y: (ta.pressed || drop-ta.pressed) ? 2px : ((ta.has-hover || drop-ta.has-hover || root.menu-open) ? 0px : 1px);
         width: parent.width;
-        height: 40px;
-        border-radius: 10px;
+        height: 46px;
+        border-radius: 23px;
         clip: true;
         background: root.btn-bg;
         animate y { duration: 130ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -41,32 +42,43 @@ component RectPlayButton inherits Rectangle {
             // 左侧主播放区（使用设置中的默认播放器）
             Rectangle {
                 horizontal-stretch: 1;
-                height: 40px;
+                height: 46px;
                 background: ta.pressed || ta.has-hover
                     ? root.btn-hover-bg
                     : transparent;
                 animate background { duration: Theme.dur-fast; }
 
                 HorizontalLayout {
-                    padding-left: 17px;
-                    padding-right: 14px;
-                    spacing: 8px;
+                    padding-left: 20px;
+                    padding-right: 16px;
+                    spacing: 9px;
                     alignment: center;
                     VerticalLayout {
                         alignment: center;
                         Image {
                             source: @image-url("../icons/play.svg");
-                            width: 14px;
-                            height: 14px;
+                            width: 15px;
+                            height: 15px;
                             colorize: root.btn-fg;
                         }
                     }
-                    Text {
-                        text: root.label;
-                        color: root.btn-fg;
-                        font-size: 13.5px;
-                        font-weight: 700;
-                        vertical-alignment: center;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        Text {
+                            text: root.label;
+                            color: root.btn-fg;
+                            font-size: 14px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                        }
+                        if root.sublabel != "": Text {
+                            text: root.sublabel;
+                            color: root.btn-sub-fg;
+                            font-size: 10.5px;
+                            font-weight: 500;
+                            horizontal-alignment: center;
+                        }
                     }
                 }
 
@@ -79,15 +91,15 @@ component RectPlayButton inherits Rectangle {
             // 1px 分隔发丝线
             Rectangle {
                 width: 1px;
-                height: 20px;
-                y: 10px;
+                height: 22px;
+                y: 12px;
                 background: root.btn-sep;
             }
 
             // 右侧下拉切换区（展开切换内置 / 外部播放器）
             Rectangle {
-                width: 34px;
-                height: 40px;
+                width: 38px;
+                height: 46px;
                 background: root.menu-open || drop-ta.pressed || drop-ta.has-hover
                     ? root.btn-hover-bg
                     : transparent;
@@ -477,13 +489,13 @@ component EmbyEpisodeCard inherits Rectangle {
     callback play-clicked(string);
 
     height: 132px;
-    border-radius: 8px;
-    background: root.ep.current
-        ? Theme.surface-hover
-        : (card-ta.has-hover || play-ta.has-hover ? Theme.surface-hover : Theme.surface-card);
-    border-width: root.ep.current ? 1.5px : 1px;
+    border-radius: 10px;
+    background: Theme.dark
+        ? (root.ep.current ? #FFFFFF1A : (card-ta.has-hover || play-ta.has-hover ? #FFFFFF14 : #0A0C1270))
+        : (root.ep.current ? Theme.surface-hover : (card-ta.has-hover || play-ta.has-hover ? Theme.surface-hover : Theme.surface-card));
+    border-width: root.ep.current ? 1.8px : 1px;
     border-color: root.ep.current
-        ? Theme.primary-bg
+        ? (Theme.dark ? #FFFFFFCC : Theme.primary-bg)
         : (card-ta.has-hover || play-ta.has-hover ? Theme.border-strong : Theme.border);
     animate background { duration: Theme.dur-fast; }
     animate border-color { duration: Theme.dur-fast; }
@@ -837,6 +849,7 @@ export component DetailPage inherits Rectangle {
     in property <string> official-rating: "";
     in property <string> status: "";
     in property <string> rating;
+    in property <[ExternalRatingData]> ext-ratings;
     in property <string> duration;
     in property <string> genres;
     in property <[string]> genre-tags;
@@ -845,6 +858,7 @@ export component DetailPage inherits Rectangle {
     in property <string> tags: "";
     in property <float> progress: 0.0;
     in property <string> play-cta: "立即播放";
+    in property <string> play-sub: "";
     in property <bool> is-favorite: false;
     in property <bool> is-played: false;
     in property <bool> has-poster: false;
@@ -852,6 +866,8 @@ export component DetailPage inherits Rectangle {
     in property <bool> has-backdrop: false;
     in property <image> backdrop;
     in property <bool> backdrop-is-dark: true;
+    in property <color> tone-top: #141922;
+    in property <color> tone-mid: #0D1016;
     in property <bool> has-logo: false;
     in property <image> logo;
     in property <bool> loading: false;
@@ -896,9 +912,14 @@ export component DetailPage inherits Rectangle {
     private property <string> open-selector: ""; // "" | "line" | "version" | "audio" | "sub"
     private property <bool> compact-episodes: false;
 
-    property <length> backdrop-h: clamp(root.width * 0.34, 420px, 560px);
-    // 根据 Backdrop 标题区真实像素亮度自动反色（未加载出 Backdrop 时跟随当前深浅主题）
-    property <bool> hero-on-dark: root.has-backdrop ? root.backdrop-is-dark : Theme.dark;
+    property <length> backdrop-h: clamp(root.width * 0.36, 440px, 560px);
+    // 深色模式下由封面主色渐变护底，确保前景文字始终清晰锐利；浅色模式沿用亮度自适应
+    property <bool> hero-on-dark: Theme.dark ? true : (root.has-backdrop ? root.backdrop-is-dark : false);
+
+    private property <color> anim-tone-top: root.tone-top;
+    private property <color> anim-tone-mid: root.tone-mid;
+    animate anim-tone-top { duration: 420ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    animate anim-tone-mid { duration: 420ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     property <bool> has-selectors:
         root.lines.length > 1 || root.lines-error != ""
         || root.media-versions.length > 1
@@ -939,7 +960,9 @@ export component DetailPage inherits Rectangle {
         root.open-selector = "";
     }
 
-    background: Theme.bg;
+    background: Theme.dark
+        ? @linear-gradient(180deg, root.anim-tone-top 0%, root.anim-tone-mid 46%, Theme.bg 100%)
+        : Theme.bg;
 
     // 滚动视口从顶栏正下方开始，Backdrop 与顶栏彻底分离，绝不被顶栏遮挡
     SmoothScroll {
@@ -951,14 +974,14 @@ export component DetailPage inherits Rectangle {
         content-width: root.width;
         content-height: max(self.height, col.preferred-height + 40px);
 
-        // ── 1) 通透清晰的宽幅 Backdrop 舞台（顶栏正下方完整展开 · 顶部对齐不切头 · 仅底缘克制融底） ──
+        // ── 1) VidHub 封面主色沉浸 Backdrop 舞台（顶部清晰通透 · 底部无缝融入封面主色画布） ──
         Rectangle {
             x: 0;
             y: 0;
             width: root.width;
             height: root.backdrop-h;
             clip: true;
-            background: Theme.bg;
+            background: Theme.dark ? root.anim-tone-top : Theme.bg;
 
             Image {
                 source: root.backdrop;
@@ -971,8 +994,21 @@ export component DetailPage inherits Rectangle {
                 animate opacity { duration: Theme.dur-slow; }
             }
 
-            // 仅在最底缘 28% 做短而自然的融底过渡，上方 72% 保持完全清透锐利
-            Rectangle {
+            // 深色模式轻柔底部与左下融色过渡，保证白字与按钮高对比的同时保留大片高清画面
+            if Theme.dark: Rectangle {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
+                background: @linear-gradient(180deg,
+                    #00000028 0%,
+                    #00000000 32%,
+                    root.anim-tone-top.with-alpha(0.58) 66%,
+                    root.anim-tone-top.with-alpha(0.92) 88%,
+                    root.anim-tone-top 100%);
+            }
+
+            if !Theme.dark: Rectangle {
                 x: 0;
                 y: parent.height * 0.72;
                 width: 100%;
@@ -1271,6 +1307,7 @@ export component DetailPage inherits Rectangle {
 
                         if root.item-type != "BoxSet": RectPlayButton {
                             label: root.play-cta;
+                            sublabel: root.play-sub;
                             on-dark: root.hero-on-dark;
                             menu-open: root.play-menu-open;
                             clicked => {
@@ -1562,9 +1599,9 @@ export component DetailPage inherits Rectangle {
                         }
                     }
 
-                    // 6) 标语（若有）+ 剧情简介（干净呈现，不重复堆叠演职员信息）
-                    if root.tagline != "" || root.overview != "": VerticalLayout {
-                        spacing: 7px;
+                    // 6) 标语（若有）+ 剧情简介 + VidHub 风格小巧多源专业评分行（IMDb · Trakt · 烂番茄 · 爆米花 · TMDB · MAL）
+                    if root.tagline != "" || root.overview != "" || root.ext-ratings.length > 0: VerticalLayout {
+                        spacing: 9px;
                         padding-top: 2px;
 
                         if root.tagline != "": Text {
@@ -1579,10 +1616,10 @@ export component DetailPage inherits Rectangle {
                             spacing: 5px;
                             Text {
                                 text: root.overview;
-                                color: Theme.text-secondary;
-                                font-size: 14px;
+                                color: Theme.dark ? #E5E5EAE0 : Theme.text-secondary;
+                                font-size: 13.5px;
                                 wrap: word-wrap;
-                                max-height: root.overview-expanded ? 2400px : 88px;
+                                max-height: root.overview-expanded ? 2400px : 78px;
                                 overflow: elide;
                             }
 
@@ -1605,6 +1642,11 @@ export component DetailPage inherits Rectangle {
                                     }
                                 }
                             }
+                        }
+
+                        if root.ext-ratings.length > 0: RatingBadgesRow {
+                            ratings: root.ext-ratings;
+                            on-dark: Theme.dark;
                         }
                     }
                 }
@@ -1891,9 +1933,9 @@ export component DetailPage inherits Rectangle {
                         for blk in root.media-info: Rectangle {
                             width: 284px;
                             height: 232px;
-                            border-radius: 8px;
+                            border-radius: 10px;
                             clip: true;
-                            background: Theme.surface-card;
+                            background: Theme.dark ? #0A0C1278 : Theme.surface-card;
                             border-width: 1px;
                             border-color: Theme.border;
 

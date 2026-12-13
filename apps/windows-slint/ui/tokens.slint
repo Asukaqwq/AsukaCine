@@ -104,6 +104,11 @@ export struct HeroSlideData {
     has-logo: bool,
 }
 
+export struct ExternalRatingData {
+    source: string, // "imdb" | "trakt" | "tomatoes" | "popcorn" | "tmdb" | "mal"
+    text: string,   // "8.4" | "93%"
+}
+
 export struct HomeShelfData {
     id: string,
     title: string,

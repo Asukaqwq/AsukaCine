@@ -1,7 +1,110 @@
 import {
     Theme, MediaItemData, LibraryViewData, EpisodeItemData, PersonItemData,
-    ContextMenuAction, ShortcutRowData
+    ContextMenuAction, ShortcutRowData, ExternalRatingData
 } from "tokens.slint";
+
+// ── VidHub 风格多源专业评分条（IMDb · Trakt · 烂番茄 · 爆米花 · TMDB · MAL） ──────
+export component RatingBadgesRow inherits HorizontalLayout {
+    in property <[ExternalRatingData]> ratings;
+    in property <bool> on-dark: true;
+
+    spacing: 12px;
+    alignment: start;
+
+    for r in root.ratings: HorizontalLayout {
+        spacing: 5px;
+        alignment: start;
+
+        if r.source == "imdb": VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 15px;
+                width: imdb-lbl.preferred-width + 8px;
+                border-radius: 3px;
+                background: #F5C518;
+                imdb-lbl := Text {
+                    text: "IMDb";
+                    color: #111111;
+                    font-size: 9px;
+                    font-weight: 900;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if r.source == "trakt": VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("icons/trakt.svg");
+                width: 15px;
+                height: 15px;
+            }
+        }
+
+        if r.source == "tomatoes": VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("icons/tomato.svg");
+                width: 15px;
+                height: 15px;
+            }
+        }
+
+        if r.source == "popcorn": VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("icons/popcorn.svg");
+                width: 15px;
+                height: 15px;
+            }
+        }
+
+        if r.source == "tmdb": VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 15px;
+                width: tmdb-lbl.preferred-width + 8px;
+                border-radius: 3px;
+                background: #01B4E4;
+                tmdb-lbl := Text {
+                    text: "TMDB";
+                    color: #032541;
+                    font-size: 8.5px;
+                    font-weight: 900;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if r.source == "mal": VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 15px;
+                width: mal-lbl.preferred-width + 8px;
+                border-radius: 3px;
+                background: #2E51A2;
+                mal-lbl := Text {
+                    text: "MAL";
+                    color: #FFFFFF;
+                    font-size: 8.5px;
+                    font-weight: 900;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        Text {
+            text: r.text;
+            color: root.on-dark ? #F2F2F7E8 : #1D1D1FE0;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
 
 // ── 主操作按钮(悬停微抬 + 按下触感回弹 + 柔光展开) ────────────────────────
 export component CinemaPlayButton inherits Rectangle {
@@ -891,17 +994,17 @@ export component CinemaContinueCard inherits Rectangle {
         }
 
         Rectangle {
-            y: parent.height - 44px;
+            y: parent.height - 62px;
             width: parent.width;
-            height: 44px;
-            background: @linear-gradient(180deg, #00000000 0%, #00000099 100%);
+            height: 62px;
+            background: @linear-gradient(180deg, #00000000 0%, #000000B8 100%);
         }
 
         // 左下角: 码率角标（Hills 风格，如 5.5 Mbps）
         if root.item.bitrate != "": Rectangle {
             x: 8px;
-            y: parent.height - self.height - (root.item.progress > 0.01 ? 10px : 8px);
-            height: 21px;
+            y: parent.height - self.height - (root.item.progress > 0.01 ? 14px : 8px);
+            height: 20px;
             width: self.preferred-width;
             border-radius: Theme.radius-xs;
             background: #000000A8;
@@ -919,18 +1022,31 @@ export component CinemaContinueCard inherits Rectangle {
             }
         }
 
+        // 右下角: VidHub 风格精确进度时间（如 07:49 / 2:52:35）
+        if root.item.progress > 0.01 && root.item.remaining != "": Text {
+            x: parent.width - self.preferred-width - 9px;
+            y: parent.height - self.preferred-height - 14px;
+            text: root.item.remaining;
+            color: #FFFFFFEA;
+            font-size: 11px;
+            font-weight: 600;
+        }
+
+        // 底部内嵌细白进度条（VidHub 风格）
         if root.item.progress > 0.01: Rectangle {
-            x: 0;
-            y: parent.height - 3.5px;
-            width: parent.width;
-            height: 3.5px;
-            background: #FFFFFF28;
+            x: 8px;
+            y: parent.height - 9px;
+            width: parent.width - 16px;
+            height: 3px;
+            border-radius: 1.5px;
+            background: #FFFFFF30;
             Rectangle {
                 x: 0;
                 y: 0;
                 width: parent.width * clamp(root.item.progress, 0.02, 1);
                 height: 100%;
-                background: Theme.media-progress;
+                border-radius: 1.5px;
+                background: #FFFFFF;
             }
         }
     }
@@ -954,29 +1070,33 @@ export component CinemaContinueCard inherits Rectangle {
         border-radius: Theme.radius-md;
         border-width: 1px;
         border-color: root.hovered ? Theme.border-strong : transparent;
-        background: root.hovered ? #00000055 : #00000000;
+        background: root.hovered ? #00000048 : #00000000;
         animate background { duration: 130ms; }
     }
 
+    // VidHub 风格居中半透明播放圆环（有观看进度时常驻微显，悬停亮起）
     Rectangle {
-        width: 46px;
-        height: 46px;
-        border-radius: 23px;
+        width: 44px;
+        height: 44px;
+        border-radius: 22px;
         x: (root.card-width - self.width) / 2;
         y: root.box-y + (root.thumb-h - self.height) / 2;
-        background: #FFFFFFF2;
-        visible: root.hovered;
+        background: root.hovered ? #FFFFFFF2 : #00000066;
+        border-width: root.hovered ? 0px : 1.5px;
+        border-color: #FFFFFFD8;
+        visible: root.hovered || root.item.progress > 0.01;
+        animate background { duration: 130ms; }
 
         Image {
             source: @image-url("icons/play.svg");
-            width: 17px;
-            height: 17px;
-            x: 15.5px;
-            y: 14.5px;
-            colorize: #000000;
+            width: 16px;
+            height: 16px;
+            x: 15px;
+            y: 14px;
+            colorize: root.hovered ? #14161A : #FFFFFF;
         }
         play-ta := TouchArea {
-            enabled: root.hovered;
+            enabled: root.hovered || root.item.progress > 0.01;
             mouse-cursor: pointer;
             clicked => { root.play-clicked(root.item.id); }
         }
@@ -1005,7 +1125,7 @@ export component CinemaContinueCard inherits Rectangle {
                 overflow: elide;
                 vertical-alignment: center;
             }
-            if root.item.remaining != "": Text {
+            if root.item.progress <= 0.01 && root.item.remaining != "": Text {
                 text: root.item.remaining;
                 color: Theme.text-muted;
                 font-size: 11px;

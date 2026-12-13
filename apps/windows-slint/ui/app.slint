@@ -1,5 +1,5 @@
 import {
-    Theme, MediaItemData, HeroSlideData, HomeShelfData, LibraryViewData, LocalFileEntry,
+    Theme, MediaItemData, HeroSlideData, ExternalRatingData, HomeShelfData, LibraryViewData, LocalFileEntry,
     ServerItemData, ServerLineItem, BatchPreviewItem, IconPresetItem,
     SeasonItemData, EpisodeItemData, PersonItemData, MediaSpecBadge, StreamChoiceData, MediaInfoKv, MediaInfoBlock,
     AggregateSearchGroup, RankingCategoryData, CalendarDayTabData, CalendarEntryData,
@@ -30,7 +30,7 @@ import { SettingsPage } from "pages/settings.slint";
 import { UhdPage } from "pages/uhd.slint";
 export { PlayerOverlayWindow, PlayerHostWindow } from "pages/player_overlay.slint";
 export {
-    Theme, MediaItemData, HeroSlideData, HomeShelfData, LibraryViewData, LocalFileEntry,
+    Theme, MediaItemData, HeroSlideData, ExternalRatingData, HomeShelfData, LibraryViewData, LocalFileEntry,
     ServerItemData, ServerLineItem, BatchPreviewItem, IconPresetItem,
     SeasonItemData, EpisodeItemData, PersonItemData, MediaSpecBadge, StreamChoiceData, MediaInfoKv, MediaInfoBlock,
     AggregateSearchGroup, RankingCategoryData, CalendarDayTabData, CalendarEntryData,
@@ -122,6 +122,8 @@ export component MainWindow inherits Window {
     in-out property <[HeroSlideData]> home-hero-slides;
     in-out property <int> home-hero-count: 0;
     in-out property <int> home-hero-index: 0;
+    in-out property <color> home-hero-tone: #161C28;
+    in-out property <[ExternalRatingData]> home-hero-ratings;
     in-out property <[MediaItemData]> home-resume;
     in-out property <[LibraryViewData]> home-libraries;
     in-out property <[HomeShelfData]> home-library-shelves;
@@ -173,6 +175,7 @@ export component MainWindow inherits Window {
     in-out property <string> detail-official-rating: "";
     in-out property <string> detail-status: "";
     in-out property <string> detail-rating: "";
+    in-out property <[ExternalRatingData]> detail-ratings;
     in-out property <string> detail-duration: "";
     in-out property <string> detail-genres: "";
     in-out property <[string]> detail-genre-tags;
@@ -181,6 +184,7 @@ export component MainWindow inherits Window {
     in-out property <string> detail-tags: "";
     in-out property <float> detail-progress: 0.0;
     in-out property <string> detail-play-cta: "立即播放";
+    in-out property <string> detail-play-sub: "";
     in-out property <string> detail-play-target-id: "";
     in-out property <bool> detail-is-favorite: false;
     in-out property <bool> detail-is-played: false;
@@ -189,6 +193,8 @@ export component MainWindow inherits Window {
     in-out property <bool> detail-has-backdrop: false;
     in-out property <image> detail-backdrop;
     in-out property <bool> detail-backdrop-dark: true;
+    in-out property <color> detail-tone-top: #141922;
+    in-out property <color> detail-tone-mid: #0D1016;
     in-out property <bool> detail-has-logo: false;
     in-out property <image> detail-logo;
     in-out property <bool> detail-loading: false;
@@ -821,6 +827,8 @@ export component MainWindow inherits Window {
                 hero-slides: root.home-hero-slides;
                 hero-count: root.home-hero-count;
                 hero-index: root.home-hero-index;
+                hero-tone: root.home-hero-tone;
+                hero-ratings: root.home-hero-ratings;
                 resume-items: root.home-resume;
                 libraries: root.home-libraries;
                 library-shelves: root.home-library-shelves;
@@ -907,6 +915,7 @@ export component MainWindow inherits Window {
                 official-rating: root.detail-official-rating;
                 status: root.detail-status;
                 rating: root.detail-rating;
+                ext-ratings: root.detail-ratings;
                 duration: root.detail-duration;
                 genres: root.detail-genres;
                 genre-tags: root.detail-genre-tags;
@@ -915,6 +924,7 @@ export component MainWindow inherits Window {
                 tags: root.detail-tags;
                 progress: root.detail-progress;
                 play-cta: root.detail-play-cta;
+                play-sub: root.detail-play-sub;
                 is-favorite: root.detail-is-favorite;
                 is-played: root.detail-is-played;
                 has-poster: root.detail-has-poster;
@@ -922,6 +932,8 @@ export component MainWindow inherits Window {
                 has-backdrop: root.detail-has-backdrop;
                 backdrop: root.detail-backdrop;
                 backdrop-is-dark: root.detail-backdrop-dark;
+                tone-top: root.detail-tone-top;
+                tone-mid: root.detail-tone-mid;
                 has-logo: root.detail-has-logo;
                 logo: root.detail-logo;
                 loading: root.detail-loading;

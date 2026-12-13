@@ -437,7 +437,7 @@ fn build_prefilled_seasons(
 /// 持久化 + 后台慢拉更新获取条目详情：命中缓存 0ms 返回；过期则后台慢拉同步最新进度/收藏态。
 fn fetch_detail_cached(ctx: &AppCtx, sess: &crate::core::Session, item_id: &str) -> Result<Value, String> {
     let scope = sess.cache_scope();
-    let meta_key = format!("{scope}|detail_v3:{item_id}");
+    let meta_key = format!("{scope}|detail_v4:{item_id}");
     if let Some(hit) = metacache::get(&meta_key, DETAIL_ITEM_FRESH) {
         if !hit.is_fresh {
             let c_bg = ctx.clone();
@@ -584,6 +584,10 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
             ui.set_detail_official_rating("".into());
             ui.set_detail_status("".into());
             ui.set_detail_rating("".into());
+            ui.set_detail_ratings(super::to_slint_ratings(&[]));
+            ui.set_detail_play_sub("".into());
+            ui.set_detail_tone_top(slint::Color::from_rgb_u8(20, 25, 34));
+            ui.set_detail_tone_mid(slint::Color::from_rgb_u8(13, 16, 22));
             ui.set_detail_duration("".into());
             ui.set_detail_genres("".into());
             ui.set_detail_genre_tags(ModelRc::from(Rc::new(VecModel::<SharedString>::default())));
@@ -725,11 +729,19 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
         let overview = str_field(&d, "overview");
         let overview_long = overview.chars().count() > 110;
         let trailer_url = str_field(&d, "trailer_url");
-        let year = d
-            .get("year")
-            .and_then(Value::as_i64)
-            .map(|y| y.to_string())
-            .unwrap_or_default();
+        let year = {
+            let pd = str_field(&d, "premiere_date");
+            if !pd.is_empty() {
+                pd
+            } else {
+                d.get("year")
+                    .and_then(Value::as_i64)
+                    .map(|y| y.to_string())
+                    .unwrap_or_default()
+            }
+        };
+        let tmdb_id = super::id_field(&d, "tmdb_id");
+        let imdb_id = str_field(&d, "imdb_id");
         let rating = d
             .get("rating")
             .and_then(Value::as_f64)
@@ -855,16 +867,17 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
         };
         let (people_dtos, people_urls) = parse_people(d.get("people"), &sess.server);
 
-        let play_cta = if let Some((_, ref cta)) = movie_part_target {
-            cta.clone()
+        let (play_cta, play_sub) = if let Some((_, ref cta)) = movie_part_target {
+            (cta.clone(), String::new())
         } else if !uhd_next_label.is_empty() {
-            uhd_next_label.clone()
+            (uhd_next_label.clone(), String::new())
         } else if resume > 10.0 {
-            let mins = (resume as u64) / 60;
-            let secs = (resume as u64) % 60;
-            format!("继续播放 · {mins:02}:{secs:02}")
+            (
+                "继续播放".to_string(),
+                format!("上次播放到: {}", super::fmt_clock(resume)),
+            )
         } else {
-            "立即播放".to_string()
+            ("立即播放".to_string(), String::new())
         };
         let initial_target_id = movie_part_target
             .as_ref()
@@ -920,6 +933,9 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
         let bg_exact = pre_bg.as_ref().is_some_and(CachedMatch::is_exact);
         let pre_bg_img = pre_bg.map(CachedMatch::into_image);
         let pre_bg_dark = pre_bg_img.as_ref().map(|d| d.hero_region_is_dark());
+        let pre_bg_tone = pre_bg_img.as_ref().map(|d| d.dominant_tone_colors());
+        let pre_ratings = super::try_cached_external_ratings(&item_type, &tmdb_id, &imdb_id);
+        let need_ratings = pre_ratings.is_none();
 
         let logo_url = if !direct_logo_url.is_empty() {
             direct_logo_url.clone()
@@ -974,6 +990,14 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
                 ui.set_detail_is_favorite(is_fav);
                 ui.set_detail_is_played(is_played);
                 ui.set_detail_play_cta(play_cta.into());
+                ui.set_detail_play_sub(play_sub.into());
+                if let Some(ref rs) = pre_ratings {
+                    ui.set_detail_ratings(super::to_slint_ratings(rs));
+                }
+                if let Some((t_top, t_mid)) = pre_bg_tone {
+                    ui.set_detail_tone_top(t_top);
+                    ui.set_detail_tone_mid(t_mid);
+                }
                 if let Some(dec) = pre_poster_img {
                     ui.set_detail_poster(dec.to_slint());
                     ui.set_detail_has_poster(true);
@@ -1001,6 +1025,26 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
 
         if images::current_generation(Scope::Detail) != detail_gen {
             return;
+        }
+
+        // 0) 异步拉取 MDBList 多源专业评分（IMDb / Trakt / 烂番茄 / 爆米花 / TMDB / MAL）
+        if need_ratings && (!tmdb_id.is_empty() || !imdb_id.is_empty()) {
+            let core_r = ctx.core.clone();
+            let ui_r = ctx.ui.clone();
+            let want_r = effective_item_id.clone();
+            let mt_r = item_type.clone();
+            let tid_r = tmdb_id.clone();
+            let iid_r = imdb_id.clone();
+            std::thread::spawn(move || {
+                let rs = super::fetch_external_ratings_cached(&core_r, &mt_r, &tid_r, &iid_r);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_r.upgrade() {
+                        if ui.get_detail_item_id().as_str() == want_r {
+                            ui.set_detail_ratings(super::to_slint_ratings(&rs));
+                        }
+                    }
+                });
+            });
         }
 
         // 1) 主海报（未精确命中高清档位时再后台拉取/升级清晰度）
@@ -1038,11 +1082,14 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
                 1440,
                 move |decoded| {
                     let is_dark = decoded.hero_region_is_dark();
+                    let (t_top, t_mid) = decoded.dominant_tone_colors();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ui_w_bg.upgrade() {
                             if ui.get_detail_item_id().as_str() == want_bg {
                                 ui.set_detail_backdrop(decoded.to_slint());
                                 ui.set_detail_backdrop_dark(is_dark);
+                                ui.set_detail_tone_top(t_top);
+                                ui.set_detail_tone_mid(t_mid);
                                 ui.set_detail_has_backdrop(true);
                             }
                         }
@@ -1502,6 +1549,7 @@ pub fn select_episode(ctx: &AppCtx, ep_id: String) {
         ui.set_detail_play_target_id(ep_ui.into());
         if !next_cta.is_empty() {
             ui.set_detail_play_cta(next_cta.into());
+            ui.set_detail_play_sub("".into());
         }
         ui.set_detail_active_version_label("加载中...".into());
         ui.set_detail_active_audio_label("自动 (按设置偏好)".into());
