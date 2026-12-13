@@ -123,6 +123,7 @@ export component MainWindow inherits Window {
     in-out property <int> home-hero-count: 0;
     in-out property <int> home-hero-index: 0;
     in-out property <color> home-hero-tone: #161C28;
+    in-out property <color> home-hero-tone-light: #ECF0F8;
     in-out property <[ExternalRatingData]> home-hero-ratings;
     in-out property <[MediaItemData]> home-resume;
     in-out property <[LibraryViewData]> home-libraries;
@@ -195,6 +196,8 @@ export component MainWindow inherits Window {
     in-out property <bool> detail-backdrop-dark: true;
     in-out property <color> detail-tone-top: #141922;
     in-out property <color> detail-tone-mid: #0D1016;
+    in-out property <color> detail-tone-light-top: #ECF0F8;
+    in-out property <color> detail-tone-light-mid: #F6F8FC;
     in-out property <bool> detail-has-logo: false;
     in-out property <image> detail-logo;
     in-out property <bool> detail-loading: false;
@@ -828,6 +831,7 @@ export component MainWindow inherits Window {
                 hero-count: root.home-hero-count;
                 hero-index: root.home-hero-index;
                 hero-tone: root.home-hero-tone;
+                hero-tone-light: root.home-hero-tone-light;
                 hero-ratings: root.home-hero-ratings;
                 resume-items: root.home-resume;
                 libraries: root.home-libraries;
@@ -934,6 +938,8 @@ export component MainWindow inherits Window {
                 backdrop-is-dark: root.detail-backdrop-dark;
                 tone-top: root.detail-tone-top;
                 tone-mid: root.detail-tone-mid;
+                tone-light-top: root.detail-tone-light-top;
+                tone-light-mid: root.detail-tone-light-mid;
                 has-logo: root.detail-has-logo;
                 logo: root.detail-logo;
                 loading: root.detail-loading;

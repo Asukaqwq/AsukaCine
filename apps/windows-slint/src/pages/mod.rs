@@ -685,6 +685,28 @@ pub fn try_cached_external_ratings(
     ratings_mem_cache().read().ok()?.get(&key).cloned()
 }
 
+fn parse_external_ratings_value(v: &Value) -> Vec<ExternalRatingDto> {
+    let arr = v
+        .get("ratings")
+        .and_then(Value::as_array)
+        .or_else(|| v.as_array());
+    arr.map(|items| {
+        items
+            .iter()
+            .filter_map(|it| {
+                let source = str_field(it, "source");
+                let text = str_field(it, "text");
+                if source.is_empty() || text.is_empty() {
+                    None
+                } else {
+                    Some(ExternalRatingDto { source, text })
+                }
+            })
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default()
+}
+
 pub fn fetch_external_ratings_cached(
     core: &CoreClient,
     media_type: &str,
@@ -711,20 +733,7 @@ pub fn fetch_external_ratings_cached(
     let list = core
         .call("emby.ratings", Value::Object(args))
         .ok()
-        .and_then(|v| v.as_array().cloned())
-        .map(|arr| {
-            arr.into_iter()
-                .filter_map(|it| {
-                    let source = str_field(&it, "source");
-                    let text = str_field(&it, "text");
-                    if source.is_empty() || text.is_empty() {
-                        None
-                    } else {
-                        Some(ExternalRatingDto { source, text })
-                    }
-                })
-                .collect::<Vec<_>>()
-        })
+        .map(|v| parse_external_ratings_value(&v))
         .unwrap_or_default();
     if let Ok(mut g) = ratings_mem_cache().write() {
         if g.len() > 256 {
@@ -1066,4 +1075,32 @@ pub fn patch_model_poster<F>(
         max_height,
         get_model,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_mdblist_ratings_object_and_array() {
+        let obj = json!({
+            "ratings": [
+                {"source": "imdb", "label": "IMDb", "value": 8.3, "text": "8.3"},
+                {"source": "tomatoes", "label": "烂番茄", "value": 87, "text": "87%"}
+            ]
+        });
+        let parsed = parse_external_ratings_value(&obj);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].source, "imdb");
+        assert_eq!(parsed[0].text, "8.3");
+        assert_eq!(parsed[1].source, "tomatoes");
+        assert_eq!(parsed[1].text, "87%");
+
+        let bare = json!([
+            {"source": "trakt", "text": "8.0"}
+        ]);
+        let parsed2 = parse_external_ratings_value(&bare);
+        assert_eq!(parsed2.len(), 1);
+        assert_eq!(parsed2[0].source, "trakt");
+    }
 }

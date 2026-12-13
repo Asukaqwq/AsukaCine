@@ -588,6 +588,8 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
             ui.set_detail_play_sub("".into());
             ui.set_detail_tone_top(slint::Color::from_rgb_u8(20, 25, 34));
             ui.set_detail_tone_mid(slint::Color::from_rgb_u8(13, 16, 22));
+            ui.set_detail_tone_light_top(slint::Color::from_rgb_u8(236, 240, 248));
+            ui.set_detail_tone_light_mid(slint::Color::from_rgb_u8(246, 248, 252));
             ui.set_detail_duration("".into());
             ui.set_detail_genres("".into());
             ui.set_detail_genre_tags(ModelRc::from(Rc::new(VecModel::<SharedString>::default())));
@@ -994,9 +996,11 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
                 if let Some(ref rs) = pre_ratings {
                     ui.set_detail_ratings(super::to_slint_ratings(rs));
                 }
-                if let Some((t_top, t_mid)) = pre_bg_tone {
-                    ui.set_detail_tone_top(t_top);
-                    ui.set_detail_tone_mid(t_mid);
+                if let Some(tone) = pre_bg_tone {
+                    ui.set_detail_tone_top(tone.dark_top);
+                    ui.set_detail_tone_mid(tone.dark_mid);
+                    ui.set_detail_tone_light_top(tone.light_top);
+                    ui.set_detail_tone_light_mid(tone.light_mid);
                 }
                 if let Some(dec) = pre_poster_img {
                     ui.set_detail_poster(dec.to_slint());
@@ -1082,14 +1086,16 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
                 1440,
                 move |decoded| {
                     let is_dark = decoded.hero_region_is_dark();
-                    let (t_top, t_mid) = decoded.dominant_tone_colors();
+                    let tone = decoded.dominant_tone_colors();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ui_w_bg.upgrade() {
                             if ui.get_detail_item_id().as_str() == want_bg {
                                 ui.set_detail_backdrop(decoded.to_slint());
                                 ui.set_detail_backdrop_dark(is_dark);
-                                ui.set_detail_tone_top(t_top);
-                                ui.set_detail_tone_mid(t_mid);
+                                ui.set_detail_tone_top(tone.dark_top);
+                                ui.set_detail_tone_mid(tone.dark_mid);
+                                ui.set_detail_tone_light_top(tone.light_top);
+                                ui.set_detail_tone_light_mid(tone.light_mid);
                                 ui.set_detail_has_backdrop(true);
                             }
                         }

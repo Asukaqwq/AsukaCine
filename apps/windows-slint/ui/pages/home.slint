@@ -65,9 +65,10 @@ export component HomePage inherits Rectangle {
     in property <int> hero-count: 0;
     in property <int> hero-index: 0;
     in property <color> hero-tone: #161C28;
+    in property <color> hero-tone-light: #ECF0F8;
     in property <[ExternalRatingData]> hero-ratings;
 
-    private property <color> anim-hero-tone: root.hero-tone;
+    private property <color> anim-hero-tone: Theme.dark ? root.hero-tone : root.hero-tone-light;
     animate anim-hero-tone { duration: 480ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
     // ── Hero 双阶段影院动效引擎（920ms，清晰可见「右侧起飞 → 移至左侧中央 → 满幅展开」+ 右侧卡片顺滑上移补位）──
@@ -114,9 +115,7 @@ export component HomePage inherits Rectangle {
     callback open-local-folder();
     callback context-requested(string, string, string, length, length, bool);
 
-    background: Theme.dark
-        ? @linear-gradient(180deg, root.anim-hero-tone 0%, Theme.bg 46%, Theme.bg 100%)
-        : Theme.bg;
+    background: @linear-gradient(180deg, root.anim-hero-tone 0%, Theme.bg 42%, Theme.bg 100%);
 
     // ── 未连接服务器时的极简画廊欢迎态 ─────────────────────────────────────
     if !root.has-server: VerticalLayout {

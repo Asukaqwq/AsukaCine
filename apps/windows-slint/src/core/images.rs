@@ -91,6 +91,25 @@ impl Scope {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct CoverToneColors {
+    pub dark_top: slint::Color,
+    pub dark_mid: slint::Color,
+    pub light_top: slint::Color,
+    pub light_mid: slint::Color,
+}
+
+impl Default for CoverToneColors {
+    fn default() -> Self {
+        Self {
+            dark_top: slint::Color::from_rgb_u8(24, 30, 42),
+            dark_mid: slint::Color::from_rgb_u8(16, 20, 28),
+            light_top: slint::Color::from_rgb_u8(236, 240, 248),
+            light_mid: slint::Color::from_rgb_u8(246, 248, 252),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct DecodedImage {
     buf: SharedPixelBuffer<Rgba8Pixel>,
@@ -151,15 +170,12 @@ impl DecodedImage {
         (lum_sum / (count as f64)) < 0.54
     }
 
-    /// 提取封面主色调并返回适配暗色影院沉浸背景的 `(top_tone, mid_tone)` 双层色彩。
-    /// 优先加权有色彩饱和度且明暗适中的区域，再与深影院底色柔和混色，避免高饱和刺眼或灰泥发脏。
-    pub fn dominant_tone_colors(&self) -> (slint::Color, slint::Color) {
+    /// 提取封面主色调并返回适配深/浅双主题的沉浸背景色组。
+    /// 优先加权有色彩饱和度且明暗适中的区域，再分别与深影院底色 / 浅柔和底色混色。
+    pub fn dominant_tone_colors(&self) -> CoverToneColors {
         let w = self.buf.width() as usize;
         let h = self.buf.height() as usize;
-        let fallback = (
-            slint::Color::from_rgb_u8(24, 30, 42),
-            slint::Color::from_rgb_u8(16, 20, 28),
-        );
+        let fallback = CoverToneColors::default();
         if w == 0 || h == 0 {
             return fallback;
         }
@@ -232,17 +248,29 @@ impl DecodedImage {
             ((base + (tone - base) * t) * 255.0).round().clamp(0.0, 255.0) as u8
         };
         let (br, bg, bb) = (13.0 / 255.0, 15.0 / 255.0, 20.0 / 255.0);
-        let top = slint::Color::from_rgb_u8(
-            lerp_u8(br, rf, 0.54),
-            lerp_u8(bg, gf, 0.54),
-            lerp_u8(bb, bf, 0.54),
-        );
-        let mid = slint::Color::from_rgb_u8(
-            lerp_u8(br, rf, 0.28),
-            lerp_u8(bg, gf, 0.28),
-            lerp_u8(bb, bf, 0.28),
-        );
-        (top, mid)
+        let (lr, lg, lb) = (246.0 / 255.0, 247.0 / 255.0, 250.0 / 255.0);
+        CoverToneColors {
+            dark_top: slint::Color::from_rgb_u8(
+                lerp_u8(br, rf, 0.54),
+                lerp_u8(bg, gf, 0.54),
+                lerp_u8(bb, bf, 0.54),
+            ),
+            dark_mid: slint::Color::from_rgb_u8(
+                lerp_u8(br, rf, 0.28),
+                lerp_u8(bg, gf, 0.28),
+                lerp_u8(bb, bf, 0.28),
+            ),
+            light_top: slint::Color::from_rgb_u8(
+                lerp_u8(lr, rf, 0.16),
+                lerp_u8(lg, gf, 0.16),
+                lerp_u8(lb, bf, 0.16),
+            ),
+            light_mid: slint::Color::from_rgb_u8(
+                lerp_u8(lr, rf, 0.07),
+                lerp_u8(lg, gf, 0.07),
+                lerp_u8(lb, bf, 0.07),
+            ),
+        }
     }
 }
 
@@ -1929,12 +1957,14 @@ mod tests {
             }
             DecodedImage { buf }
         };
-        let (red_top, red_mid) = make_solid(180, 40, 48).dominant_tone_colors();
-        assert!(red_top.red() > red_top.blue() + 15);
-        assert!(red_top.red() >= red_mid.red());
+        let red = make_solid(180, 40, 48).dominant_tone_colors();
+        assert!(red.dark_top.red() > red.dark_top.blue() + 15);
+        assert!(red.dark_top.red() >= red.dark_mid.red());
+        assert!(red.light_top.red() > 210 && red.light_top.red() > red.light_top.blue());
 
-        let (blue_top, _) = make_solid(36, 96, 178).dominant_tone_colors();
-        assert!(blue_top.blue() > blue_top.red() + 15);
+        let blue = make_solid(36, 96, 178).dominant_tone_colors();
+        assert!(blue.dark_top.blue() > blue.dark_top.red() + 15);
+        assert!(blue.light_top.blue() > blue.light_top.red());
     }
 
     #[test]

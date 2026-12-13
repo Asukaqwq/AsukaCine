@@ -34,6 +34,11 @@ component RectPlayButton inherits Rectangle {
         border-radius: 23px;
         clip: true;
         background: root.btn-bg;
+        border-width: 1px;
+        border-color: Theme.dark ? #FFFFFF28 : #0000001C;
+        drop-shadow-blur: 14px;
+        drop-shadow-offset-y: 3px;
+        drop-shadow-color: #00000028;
         animate y { duration: 130ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
         HorizontalLayout {
@@ -868,6 +873,8 @@ export component DetailPage inherits Rectangle {
     in property <bool> backdrop-is-dark: true;
     in property <color> tone-top: #141922;
     in property <color> tone-mid: #0D1016;
+    in property <color> tone-light-top: #ECF0F8;
+    in property <color> tone-light-mid: #F6F8FC;
     in property <bool> has-logo: false;
     in property <image> logo;
     in property <bool> loading: false;
@@ -913,11 +920,11 @@ export component DetailPage inherits Rectangle {
     private property <bool> compact-episodes: false;
 
     property <length> backdrop-h: clamp(root.width * 0.36, 440px, 560px);
-    // 深色模式下由封面主色渐变护底，确保前景文字始终清晰锐利；浅色模式沿用亮度自适应
-    property <bool> hero-on-dark: Theme.dark ? true : (root.has-backdrop ? root.backdrop-is-dark : false);
+    // 有 Backdrop 时顶部标题/元信息区恒由深色渐变幕布护底，无论深浅主题与明暗海报均清晰可读
+    property <bool> hero-on-dark: root.has-backdrop ? true : Theme.dark;
 
-    private property <color> anim-tone-top: root.tone-top;
-    private property <color> anim-tone-mid: root.tone-mid;
+    private property <color> anim-tone-top: Theme.dark ? root.tone-top : root.tone-light-top;
+    private property <color> anim-tone-mid: Theme.dark ? root.tone-mid : root.tone-light-mid;
     animate anim-tone-top { duration: 420ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     animate anim-tone-mid { duration: 420ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     property <bool> has-selectors:
@@ -960,9 +967,7 @@ export component DetailPage inherits Rectangle {
         root.open-selector = "";
     }
 
-    background: Theme.dark
-        ? @linear-gradient(180deg, root.anim-tone-top 0%, root.anim-tone-mid 46%, Theme.bg 100%)
-        : Theme.bg;
+    background: @linear-gradient(180deg, root.anim-tone-top 0%, root.anim-tone-mid 46%, Theme.bg 100%);
 
     // 滚动视口从顶栏正下方开始，Backdrop 与顶栏彻底分离，绝不被顶栏遮挡
     SmoothScroll {
@@ -974,14 +979,14 @@ export component DetailPage inherits Rectangle {
         content-width: root.width;
         content-height: max(self.height, col.preferred-height + 40px);
 
-        // ── 1) VidHub 封面主色沉浸 Backdrop 舞台（顶部清晰通透 · 底部无缝融入封面主色画布） ──
+        // ── 1) VidHub 封面主色沉浸 Backdrop 舞台（顶部清晰通透 · 文字区恒定柔暗护读 · 底部无缝融色） ──
         Rectangle {
             x: 0;
             y: 0;
             width: root.width;
             height: root.backdrop-h;
             clip: true;
-            background: Theme.dark ? root.anim-tone-top : Theme.bg;
+            background: root.anim-tone-top;
 
             Image {
                 source: root.backdrop;
@@ -994,7 +999,7 @@ export component DetailPage inherits Rectangle {
                 animate opacity { duration: Theme.dur-slow; }
             }
 
-            // 深色模式轻柔底部与左下融色过渡，保证白字与按钮高对比的同时保留大片高清画面
+            // 深色模式：柔和深幕护读 + 底部无缝融入封面深主色
             if Theme.dark: Rectangle {
                 x: 0;
                 y: 0;
@@ -1002,21 +1007,25 @@ export component DetailPage inherits Rectangle {
                 height: 100%;
                 background: @linear-gradient(180deg,
                     #00000028 0%,
-                    #00000000 32%,
-                    root.anim-tone-top.with-alpha(0.58) 66%,
-                    root.anim-tone-top.with-alpha(0.92) 88%,
+                    #00000018 30%,
+                    root.anim-tone-top.with-alpha(0.66) 58%,
+                    root.anim-tone-top.with-alpha(0.94) 86%,
                     root.anim-tone-top 100%);
             }
 
+            // 浅色模式：在标题/元信息叠加带（44%~86%）铺设顺滑影院暗幕保障白字清晰，底缘自然过渡到封面浅主色
             if !Theme.dark: Rectangle {
                 x: 0;
-                y: parent.height * 0.72;
+                y: 0;
                 width: 100%;
-                height: parent.height * 0.28 + 2px;
+                height: 100%;
                 background: @linear-gradient(180deg,
-                    Theme.scrim-clear 0%,
-                    Theme.scrim-mid 58%,
-                    Theme.bg 100%);
+                    #00000012 0%,
+                    #00000024 30%,
+                    #0000008C 54%,
+                    #000000BA 78%,
+                    #00000072 90%,
+                    root.anim-tone-top 100%);
             }
 
             // 艺术字 ClearLogo 置于屏幕右侧 Backdrop 留白区

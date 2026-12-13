@@ -1209,8 +1209,9 @@ pub fn show_hero_with_slot(
                 })
                 .collect();
 
-            if let Some((tone_top, _)) = pre_main_tone {
-                ui.set_home_hero_tone(tone_top);
+            if let Some(tone) = pre_main_tone {
+                ui.set_home_hero_tone(tone.dark_top);
+                ui.set_home_hero_tone_light(tone.light_top);
             }
             if let Some(ref rs) = pre_main_ratings {
                 ui.set_home_hero_ratings(to_slint_ratings(rs));
@@ -1276,7 +1277,7 @@ pub fn show_hero_with_slot(
             slide.fallback_url,
             800,
             move |decoded| {
-                let (tone_top, _) = decoded.dominant_tone_colors();
+                let tone = decoded.dominant_tone_colors();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_weak.upgrade() {
                         if ui.get_home_hero().id.as_str() == want_id {
@@ -1284,7 +1285,8 @@ pub fn show_hero_with_slot(
                             cur.backdrop = decoded.to_slint();
                             cur.has_backdrop = true;
                             ui.set_home_hero(cur);
-                            ui.set_home_hero_tone(tone_top);
+                            ui.set_home_hero_tone(tone.dark_top);
+                            ui.set_home_hero_tone_light(tone.light_top);
                         }
                     }
                 });
