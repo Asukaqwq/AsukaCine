@@ -267,7 +267,7 @@ private fun MainShell() {
              它会**在每一片里各印一条**,一路排下来像出了什么故障。 */
         if (tab >= 0 && !xyz.linplayer.app.ui.components.LongShot.capturing.value) {
             Box(Modifier.align(Alignment.BottomCenter)) {
-                LpTabBar(tab) {
+                LpTabBar(tab, coverTonedSurface = route.endsWith("Home")) {
                     nav.switchTab(
                         when (it) {
                             0 -> Route.Home

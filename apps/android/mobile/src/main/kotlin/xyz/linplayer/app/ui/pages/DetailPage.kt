@@ -299,13 +299,27 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             ar = if (target == route.itemId) arOf(ver) else 0f))
     }
 
-    val isDark = c.isDark
-    val tone = rememberTone(app.imageUrl(visualId, "Backdrop", 330), if (isDark) Color(0xFF2B3548) else Color(0xFFD6DFEF))
+    // 读取外部深浅设置，整页由封面动态主色无缝融为一体：
+    // 深色模式 → 深沉影院主色；浅色模式 → 明亮柔和的莫兰迪封面主色（同 VidHub 风格）
+    val appIsDark = Lp.colors.isDark
+    LpDarkOverlay {
+    val tone = rememberTone(app.imageUrl(visualId, "Backdrop", 330), if (appIsDark) Color(0xFF2B3548) else Color(0xFF606D7E))
     val baseDark = Color(0xFF101217)
-    val headDarkTone = androidx.compose.ui.graphics.lerp(baseDark, tone, 0.50f)
-    val topToneBg = if (isDark) androidx.compose.ui.graphics.lerp(baseDark, tone, 0.56f) else androidx.compose.ui.graphics.lerp(c.bg, tone, 0.16f)
-    val midToneBg = if (isDark) androidx.compose.ui.graphics.lerp(baseDark, tone, 0.42f) else androidx.compose.ui.graphics.lerp(c.bg, tone, 0.08f)
-    val botToneBg = if (isDark) androidx.compose.ui.graphics.lerp(baseDark, tone, 0.22f) else c.bg
+    val topToneBg = if (appIsDark) {
+        androidx.compose.ui.graphics.lerp(baseDark, tone, 0.52f)
+    } else {
+        androidx.compose.ui.graphics.lerp(Color(0xFF6B6E77), tone, 0.48f)
+    }
+    val midToneBg = if (appIsDark) {
+        androidx.compose.ui.graphics.lerp(baseDark, tone, 0.36f)
+    } else {
+        androidx.compose.ui.graphics.lerp(Color(0xFF60636D), tone, 0.42f)
+    }
+    val botToneBg = if (appIsDark) {
+        androidx.compose.ui.graphics.lerp(baseDark, tone, 0.20f)
+    } else {
+        androidx.compose.ui.graphics.lerp(Color(0xFF555963), tone, 0.36f)
+    }
 
     LpImmersive(bar = {
         // VidHub 轻盈顶栏：左侧返回，右侧换源与更多（收藏/已看/下载/音轨集中放在主播放按钮下方操作行）
@@ -342,8 +356,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                             ver = ver,
                             seasonCount = seasons.size,
                             isEpisode = isEpisode,
-                            toneBg = if (isDark) topToneBg else headDarkTone,
-                            roundedBottom = !isDark,
+                            toneBg = topToneBg,
                             list = list,
                             onSeries = {
                                 d.str("series_id")?.let { sid ->
@@ -389,7 +402,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                         Spacer(Modifier.height(12.dp))
 
                         // 轻盈图标操作栏（收藏 / 已看 / 下载 / 版本与音轨字幕选择）
-                        val actionTint = if (isDark) Color.White.copy(alpha = 0.90f) else c.fg.copy(alpha = 0.84f)
+                        val actionTint = Color.White.copy(alpha = 0.90f)
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(26.dp, Alignment.CenterHorizontally),
@@ -611,6 +624,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             }
         }
     }
+    }
 }
 
 private suspend fun savePrefs(app: xyz.linplayer.app.data.AppState, audio: String?, sub: String?) {
@@ -659,7 +673,6 @@ private fun VidHubDetailHead(
     seasonCount: Int,
     isEpisode: Boolean,
     toneBg: Color,
-    roundedBottom: Boolean = false,
     list: androidx.compose.foundation.lazy.LazyListState,
     onSeries: () -> Unit,
 ) {
@@ -691,12 +704,7 @@ private fun VidHubDetailHead(
     val artTopPad = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.27f)
         .dp.coerceIn(220.dp, 265.dp)
 
-    Box(
-        Modifier.fillMaxWidth().then(
-            if (roundedBottom) Modifier.clip(RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp))
-            else Modifier
-        )
-    ) {
+    Box(Modifier.fillMaxWidth()) {
         Box(
             Modifier.matchParentSize()
                 .graphicsLayer {

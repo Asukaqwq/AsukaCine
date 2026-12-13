@@ -216,24 +216,32 @@ fun HomePage(nav: NavController) {
 
     var activeHeroBackdrop by remember { mutableStateOf<String?>(null) }
 
-    val c = Lp.colors
-    val isDark = c.isDark
-    val heroTone = rememberTone(activeHeroBackdrop, if (isDark) Color(0xFF1A2232) else Color(0xFFD6DFEF))
-    val cinemaBase = Color(0xFF0A0B0E)
-    val heroDarkToneBg = androidx.compose.ui.graphics.lerp(cinemaBase, heroTone, 0.26f)
-    val homeBgBrush = if (isDark) {
-        Brush.verticalGradient(
-            0.00f to androidx.compose.ui.graphics.lerp(cinemaBase, heroTone, 0.36f),
-            0.42f to androidx.compose.ui.graphics.lerp(cinemaBase, heroTone, 0.16f),
-            1.00f to cinemaBase,
-        )
+    // 读取外部深浅设置，再以 VidHub 封面动态取色统领全页：
+    // 深色模式 → 深邃影院主色；浅色模式 → 明亮柔和的莫兰迪封面主色，与 Hero 无缝融为一体无割裂
+    val appIsDark = Lp.colors.isDark
+    LpDarkOverlay {
+    val heroTone = rememberTone(activeHeroBackdrop, if (appIsDark) Color(0xFF1A2232) else Color(0xFF606D7E))
+    val topTone = if (appIsDark) {
+        androidx.compose.ui.graphics.lerp(Color(0xFF0A0B0E), heroTone, 0.30f)
     } else {
-        Brush.verticalGradient(
-            0.00f to androidx.compose.ui.graphics.lerp(c.bg, heroTone, 0.14f),
-            0.46f to androidx.compose.ui.graphics.lerp(c.bg, heroTone, 0.05f),
-            1.00f to c.bg,
-        )
+        androidx.compose.ui.graphics.lerp(Color(0xFF686B74), heroTone, 0.44f)
     }
+    val midTone = if (appIsDark) {
+        androidx.compose.ui.graphics.lerp(Color(0xFF0A0B0E), heroTone, 0.16f)
+    } else {
+        androidx.compose.ui.graphics.lerp(Color(0xFF5D606A), heroTone, 0.38f)
+    }
+    val botTone = if (appIsDark) {
+        Color(0xFF0A0B0E)
+    } else {
+        androidx.compose.ui.graphics.lerp(Color(0xFF51555F), heroTone, 0.32f)
+    }
+    val homeBgBrush = Brush.verticalGradient(
+        0.00f to topTone,
+        0.68f to topTone,
+        0.86f to midTone,
+        1.00f to botTone,
+    )
     LpImmersive(bar = {
         /* ☠ **胶囊必须由 Row 给它定宽**【用户定 2026-09-07】。
            原来它后面跟一个 `Spacer(weight(1f))`,自己不带权重 —— Row 先按
@@ -275,8 +283,7 @@ fun HomePage(nav: NavController) {
                 Hero(
                     block = hero,
                     list = list,
-                    toneBg = heroDarkToneBg,
-                    roundedBottom = !isDark,
+                    toneBg = topTone,
                     onActiveBackdrop = { activeHeroBackdrop = it },
                     open = open,
                 )
@@ -328,6 +335,7 @@ fun HomePage(nav: NavController) {
             item("tail") { Spacer(Modifier.height(Sp.x26)) }
         }
         }
+    }
     }
 
 }
@@ -451,7 +459,6 @@ private fun Hero(
     block: Block<List<Item>>,
     list: LazyListState,
     toneBg: Color,
-    roundedBottom: Boolean = false,
     onActiveBackdrop: (String?) -> Unit,
     open: (Item) -> Unit,
 ) {
@@ -487,10 +494,7 @@ private fun Hero(
                         translationY = off * 0.42f
                         alpha = (1f - off / (h.toPx() * 0.85f)).coerceIn(0f, 1f)
                     }
-                    .then(
-                        if (roundedBottom) Modifier.clip(RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp))
-                        else Modifier.clipToBounds()
-                    )
+                    .clipToBounds()
             ) {
                 /* ☠☠ **相邻那一页要提前composition。** `HorizontalPager` 默认
                    `beyondViewportPageCount = 0` —— 下一页是**开始滑的那一刻**才挂上去的,

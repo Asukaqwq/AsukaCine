@@ -194,16 +194,20 @@ fun rememberScrolled(state: androidx.compose.foundation.lazy.grid.LazyGridState)
 
 /**
  * VidHub 悬浮磨砂胶囊 4 栏底栏：首页 / 媒体库 / 收藏 / 设置。
- * 悬浮于内容上方同一视觉层级，首页深色影院下自动切为半透明深炭磨砂胶囊。
+ * 悬浮于内容上方同一视觉层级：封面主色沉浸页下采用柔和烟灰磨砂玻璃，常规浅色页切为通透白玻璃。
  */
 @Composable
-fun LpTabBar(current: Int, darkSurface: Boolean = false, onPick: (Int) -> Unit) {
+fun LpTabBar(current: Int, coverTonedSurface: Boolean = false, onPick: (Int) -> Unit) {
     val c = Lp.colors
-    val useDark = darkSurface || c.isDark
+    val useLightInk = coverTonedSurface || c.isDark
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val dockShape = RoundedCornerShape(28.dp)
-    val dockBg = if (useDark) Color(0xDC1C1E24) else Color(0xECFFFFFF)
-    val dockBorder = if (useDark) Color.White.copy(alpha = 0.14f) else c.line
+    val dockBg = when {
+        c.isDark -> Color(0xDC1C1E24)
+        coverTonedSurface -> Color(0xC83C3F48)
+        else -> Color(0xECFFFFFF)
+    }
+    val dockBorder = if (useLightInk) Color.White.copy(alpha = 0.16f) else c.line
 
     Box(
         Modifier
@@ -222,13 +226,13 @@ fun LpTabBar(current: Int, darkSurface: Boolean = false, onPick: (Int) -> Unit) 
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Tab("首页", if (current == 0) LpIcons.homeOn else LpIcons.home, current == 0,
-                useDark, Modifier.weight(1f), badge("home")) { onPick(0) }
+                useLightInk, Modifier.weight(1f), badge("home")) { onPick(0) }
             Tab("媒体库", LpIcons.grid, current == 1,
-                useDark, Modifier.weight(1f), badge("library")) { onPick(1) }
+                useLightInk, Modifier.weight(1f), badge("library")) { onPick(1) }
             Tab("收藏", if (current == 2) LpIcons.heartOn else LpIcons.heart, current == 2,
-                useDark, Modifier.weight(1f), badge("favorites")) { onPick(2) }
+                useLightInk, Modifier.weight(1f), badge("favorites")) { onPick(2) }
             Tab("设置", LpIcons.settings, current == 3,
-                useDark, Modifier.weight(1f), badge("settings")) { onPick(3) }
+                useLightInk, Modifier.weight(1f), badge("settings")) { onPick(3) }
         }
     }
 }
