@@ -114,17 +114,17 @@ fun RatingBadgesRow(
     }
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(11.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ratings.forEach { r ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 RatingSourceIcon(r.source)
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(3.5.dp))
                 Text(
                     r.text,
                     color = textColor,
-                    fontSize = 11.5.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     style = tightBadgeStyle,
                     maxLines = 1,
@@ -139,16 +139,16 @@ private fun RatingSourceIcon(source: String) {
     when (source) {
         "imdb" -> Box(
             Modifier
-                .height(13.5.dp)
-                .clip(RoundedCornerShape(3.dp))
+                .height(12.5.dp)
+                .clip(RoundedCornerShape(2.5.dp))
                 .background(Color(0xFFF5C518))
-                .padding(horizontal = 3.5.dp),
+                .padding(horizontal = 3.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 "IMDb",
                 color = Color(0xFF111111),
-                fontSize = 8.5.sp,
+                fontSize = 8.sp,
                 fontWeight = FontWeight.Black,
                 letterSpacing = (-0.3).sp,
                 style = tightBadgeStyle,
@@ -156,7 +156,7 @@ private fun RatingSourceIcon(source: String) {
             )
         }
 
-        "trakt" -> Canvas(Modifier.size(13.dp)) {
+        "trakt" -> Canvas(Modifier.size(12.5.dp)) {
             val r = size.minDimension / 2f
             drawCircle(color = Color(0xFF9F42C6), radius = r)
             val p = Path().apply {
@@ -171,7 +171,7 @@ private fun RatingSourceIcon(source: String) {
             )
         }
 
-        "tomatoes" -> Canvas(Modifier.size(13.dp)) {
+        "tomatoes" -> Canvas(Modifier.size(12.5.dp)) {
             val w = size.width
             val h = size.height
             drawOval(
@@ -194,7 +194,7 @@ private fun RatingSourceIcon(source: String) {
             )
         }
 
-        "popcorn" -> Canvas(Modifier.size(13.dp)) {
+        "popcorn" -> Canvas(Modifier.size(12.5.dp)) {
             val w = size.width
             val h = size.height
             drawCircle(Color(0xFFFFE082), radius = w * 0.18f, center = Offset(w * 0.32f, h * 0.28f))
@@ -213,24 +213,24 @@ private fun RatingSourceIcon(source: String) {
 
         "tmdb" -> Box(
             Modifier
-                .height(13.5.dp)
-                .clip(RoundedCornerShape(3.dp))
+                .height(12.5.dp)
+                .clip(RoundedCornerShape(2.5.dp))
                 .background(Color(0xFF01B4E4))
-                .padding(horizontal = 3.5.dp),
+                .padding(horizontal = 3.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text("TMDB", color = Color(0xFF032541), fontSize = 8.sp, fontWeight = FontWeight.Black, style = tightBadgeStyle, maxLines = 1)
+            Text("TMDB", color = Color(0xFF032541), fontSize = 7.5.sp, fontWeight = FontWeight.Black, style = tightBadgeStyle, maxLines = 1)
         }
 
         "mal" -> Box(
             Modifier
-                .height(13.5.dp)
-                .clip(RoundedCornerShape(3.dp))
+                .height(12.5.dp)
+                .clip(RoundedCornerShape(2.5.dp))
                 .background(Color(0xFF2E51A2))
-                .padding(horizontal = 3.5.dp),
+                .padding(horizontal = 3.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text("MAL", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Black, style = tightBadgeStyle, maxLines = 1)
+            Text("MAL", color = Color.White, fontSize = 7.5.sp, fontWeight = FontWeight.Black, style = tightBadgeStyle, maxLines = 1)
         }
 
         else -> Text("★", color = Color(0xFFF5C518), fontSize = 11.sp, fontWeight = FontWeight.Bold, style = tightBadgeStyle)

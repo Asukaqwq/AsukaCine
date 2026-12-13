@@ -212,10 +212,12 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                 launch {
                     seasons = Item.list(app.block("emby.seriesSeasons",
                         args("series_id" to seriesId)).valueOrNull)
-                    // 集详情页要定位到**这一集所属的季**,不是第一季；分页拉满整季分集以便支持 1-25 / 26-50 分段跳转
+                    // 集详情页要定位到**这一集所属的季**,不是第一季；分页拉满整季分集并逐页回传，首屏秒出分集卡
                     val s = seasons.firstOrNull { it.id == wantSeason } ?: seasons.firstOrNull()
                     curSeason = s
-                    if (s != null) episodes = fetchAllSeasonEpisodes(app, s.id)
+                    if (s != null) episodes = fetchAllSeasonEpisodes(app, s.id) { partial ->
+                        if (curSeason?.id == s.id) episodes = partial
+                    }
                 }
             }
         }
@@ -370,10 +372,10 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                         else -> null
                     }
                     Column(
-                        Modifier.fillMaxWidth().padding(top = Sp.x8),
+                        Modifier.fillMaxWidth().padding(top = Sp.x10),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        // VidHub 标志性大胶囊双行主播放按钮（精致紧凑高度，纯柔白质感无割裂分块）
+                        // VidHub 标志性大胶囊双行主播放按钮（大气磨砂柔白质感，无割裂分块）
                         VidHubPlayButton(
                             title = primaryTitle,
                             subtitle = primarySub,
@@ -382,12 +384,12 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                             onClick = { toPlayer(playTarget, null) },
                         )
 
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(12.dp))
 
                         // 轻盈图标操作栏（收藏 / 已看 / 下载 / 版本与音轨字幕选择）
                         Row(
                             Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(22.dp, Alignment.CenterHorizontally),
+                            horizontalArrangement = Arrangement.spacedBy(26.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             DetailActionIcon(
@@ -476,7 +478,11 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                         onSelectSeason = { s2 ->
                             curSeason = s2
                             episodes = emptyList()
-                            scope.launch { episodes = fetchAllSeasonEpisodes(app, s2.id) }
+                            scope.launch {
+                                episodes = fetchAllSeasonEpisodes(app, s2.id) { partial ->
+                                    if (curSeason?.id == s2.id) episodes = partial
+                                }
+                            }
                         },
                         onOpen = { ep -> nav.navigate(Route.Detail(ep.id, "Episode")) },
                     )
@@ -615,10 +621,11 @@ private suspend fun savePrefs(app: xyz.linplayer.app.data.AppState, audio: Strin
     }.onFailure { app.report(it) }
 }
 
-/** 分页拉满整季分集（上限 2000 集），避免长番（如龙珠 Z 291 集）被首屏 60 集截断。 */
+/** 分页拉满整季分集（上限 2000 集），每页到达即通过 onPage 增量回传，避免长番等待全部页才渲染。 */
 private suspend fun fetchAllSeasonEpisodes(
     app: xyz.linplayer.app.data.AppState,
     parentId: String,
+    onPage: (List<Item>) -> Unit = {},
 ): List<Item> {
     val all = mutableListOf<Item>()
     var start = 0
@@ -631,6 +638,7 @@ private suspend fun fetchAllSeasonEpisodes(
         val page = xyz.linplayer.app.data.Page.from(raw)
         if (page.items.isEmpty()) break
         all.addAll(page.items)
+        onPage(all.toList())
         start += page.items.size
         val total = page.total ?: 0L
         if ((total > 0L && all.size >= total) || page.items.size < pageSize) break
@@ -677,12 +685,15 @@ private fun VidHubDetailHead(
         resCodec,
     ).joinToString(" · ")
 
+    val artTopPad = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.27f)
+        .dp.coerceIn(220.dp, 265.dp)
+
     Box(Modifier.fillMaxWidth()) {
         Box(
-            Modifier.fillMaxWidth().height(276.dp)
+            Modifier.matchParentSize()
                 .graphicsLayer {
                     val off = if (list.firstVisibleItemIndex == 0)
-                        list.firstVisibleItemScrollOffset.toFloat() else 276.dp.toPx()
+                        list.firstVisibleItemScrollOffset.toFloat() else size.height
                     translationY = off * 0.35f
                 },
         ) {
@@ -690,10 +701,10 @@ private fun VidHubDetailHead(
             Box(
                 Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
-                        0.00f to Color.Black.copy(alpha = 0.38f),
-                        0.28f to Color.Transparent,
-                        0.58f to toneBg.copy(alpha = 0.56f),
-                        0.84f to toneBg.copy(alpha = 0.94f),
+                        0.00f to Color.Black.copy(alpha = 0.34f),
+                        0.26f to Color.Transparent,
+                        0.56f to toneBg.copy(alpha = 0.50f),
+                        0.84f to toneBg.copy(alpha = 0.92f),
                         1.00f to toneBg,
                     )
                 )
@@ -702,13 +713,13 @@ private fun VidHubDetailHead(
 
         Column(
             Modifier.fillMaxWidth()
-                .padding(top = 138.dp, start = Sp.x20, end = Sp.x20, bottom = Sp.x2),
+                .padding(top = artTopPad, start = Sp.x20, end = Sp.x20, bottom = Sp.x8),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             DetailArtTitle(logoUrl, mainTitle)
 
             if (isEpisode) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
                 val epLabel = listOfNotNull(
                     d.long("season_no")?.let { "S$it" },
                     d.long("episode_no")?.let { "E$it" },
@@ -719,8 +730,8 @@ private fun VidHubDetailHead(
                     Text(
                         text,
                         if (seriesId != null) Modifier.clickable(onClick = onSeries) else Modifier,
-                        color = Color.White.copy(alpha = 0.92f),
-                        fontSize = 12.sp,
+                        color = Color.White.copy(alpha = 0.94f),
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
@@ -730,11 +741,11 @@ private fun VidHubDetailHead(
             }
 
             if (metaLine1.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     metaLine1,
-                    color = Color.White.copy(alpha = 0.92f),
-                    fontSize = 12.sp,
+                    color = Color.White.copy(alpha = 0.94f),
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
@@ -742,11 +753,11 @@ private fun VidHubDetailHead(
                 )
             }
             if (metaLine2.isNotEmpty()) {
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
                     metaLine2,
-                    color = Color.White.copy(alpha = 0.68f),
-                    fontSize = 11.sp,
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = 11.5.sp,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -762,7 +773,7 @@ private fun DetailArtTitle(logoUrl: String?, fallback: String) {
     val st by painter.state.collectAsState()
     val sz = painter.intrinsicSize
     if (st is AsyncImagePainter.State.Success) {
-        val (w, h) = artLogoSize(sz.width, sz.height, 220f, 62f)
+        val (w, h) = artLogoSize(sz.width, sz.height, 275f, 84f)
         androidx.compose.foundation.Image(
             painter, fallback, Modifier.size(w.dp, h.dp), contentScale = ContentScale.Fit,
         )
@@ -770,9 +781,9 @@ private fun DetailArtTitle(logoUrl: String?, fallback: String) {
         Text(
             fallback,
             color = Color.White,
-            fontSize = 22.sp,
+            fontSize = 26.sp,
             fontWeight = FontWeight.Bold,
-            lineHeight = 27.sp,
+            lineHeight = 32.sp,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -807,16 +818,16 @@ private fun DetailActionIcon(
     onClick: () -> Unit,
 ) {
     Box(
-        Modifier.size(36.dp)
-            .clip(RoundedCornerShape(18.dp))
+        Modifier.size(38.dp)
+            .clip(RoundedCornerShape(19.dp))
             .pressable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, desc, Modifier.size(19.dp), tint = tint)
+        Icon(icon, desc, Modifier.size(20.dp), tint = tint)
     }
 }
 
-/** VidHub 风格紧凑胶囊主播放按钮（纯净磨砂柔白底 + 深色播放图标与双行文案）。 */
+/** VidHub 风格大气胶囊主播放按钮（纯净磨砂柔白底 + 深色播放图标与双行文案）。 */
 @Composable
 private fun VidHubPlayButton(
     title: String,
@@ -825,11 +836,11 @@ private fun VidHubPlayButton(
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(23.dp)
+    val shape = RoundedCornerShape(25.dp)
     Box(
-        m.height(46.dp)
+        m.height(50.dp)
             .clip(shape)
-            .background(Color(0xFFECEEF2).copy(alpha = 0.90f))
+            .background(Color(0xFFECEEF2).copy(alpha = 0.88f))
             .pressable(onClick, onLongClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -838,13 +849,13 @@ private fun VidHubPlayButton(
             horizontalArrangement = Arrangement.Center,
             modifier = Modifier.padding(horizontal = Sp.x16),
         ) {
-            Icon(LpIcons.play, null, Modifier.size(17.dp), tint = Color(0xFF14161A))
-            Spacer(Modifier.width(8.dp))
+            Icon(LpIcons.play, null, Modifier.size(18.dp), tint = Color(0xFF14161A))
+            Spacer(Modifier.width(9.dp))
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     title,
                     color = Color(0xFF14161A),
-                    fontSize = 14.sp,
+                    fontSize = 14.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                 )
@@ -852,7 +863,7 @@ private fun VidHubPlayButton(
                     Text(
                         subtitle,
                         color = Color(0xFF4A505C),
-                        fontSize = 10.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -877,20 +888,20 @@ private fun VidHubOverview(
         else if (!leadTitle.isNullOrBlank() && !body.startsWith("「")) "「$leadTitle」 $body"
         else body
     }
-    Column(Modifier.fillMaxWidth().padding(start = Sp.x20, end = Sp.x20, top = Sp.x8)) {
+    Column(Modifier.fillMaxWidth().padding(start = Sp.x20, end = Sp.x20, top = Sp.x12)) {
         if (displayText.isNotEmpty()) {
             Text(
                 displayText,
                 Modifier.fillMaxWidth().pressable(onClick = { expand = !expand }),
                 color = Color.White.copy(alpha = 0.86f),
-                fontSize = 12.5.sp,
-                lineHeight = 18.5.sp,
+                fontSize = 13.sp,
+                lineHeight = 19.5.sp,
                 maxLines = if (expand) Int.MAX_VALUE else 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         if (extRatings.isNotEmpty() || (fallbackRating != null && fallbackRating > 0.0)) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(11.dp))
             RatingBadgesRow(
                 ratings = extRatings,
                 fallbackRating = fallbackRating,
@@ -958,7 +969,7 @@ private fun VidHubEpisodeSection(
         }
 
         if (episodes.isNotEmpty()) {
-            Spacer(Modifier.height(Sp.x6))
+            Spacer(Modifier.height(Sp.x8))
             val h = with(androidx.compose.ui.platform.LocalDensity.current) {
                 EpCardW * 9 / 16 + Sp.x6 + 18.sp.toDp() + 32.sp.toDp() + Sp.x8
             }
@@ -966,10 +977,23 @@ private fun VidHubEpisodeSection(
                 state = epListState,
                 modifier = Modifier.fillMaxWidth().height(h),
                 contentPadding = PaddingValues(horizontal = Sp.x16),
-                horizontalArrangement = Arrangement.spacedBy(Sp.x10),
+                horizontalArrangement = Arrangement.spacedBy(Sp.x12),
             ) {
                 itemsIndexed(episodes, key = { _, e -> e.id }, contentType = { _, _ -> "ep" }) { i, ep ->
                     EpCard(app, ep, i, ep.id == currentId) { onOpen(ep) }
+                }
+            }
+        } else {
+            Spacer(Modifier.height(Sp.x8))
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = Sp.x16),
+                horizontalArrangement = Arrangement.spacedBy(Sp.x12),
+            ) {
+                repeat(2) {
+                    xyz.linplayer.app.ui.components.Skeleton(
+                        Modifier.width(EpCardW).aspectRatio(16f / 9f),
+                        12.dp,
+                    )
                 }
             }
         }
@@ -1224,7 +1248,7 @@ private fun MediaCards(v: Version, runtimeSecs: Double = 0.0, path: String? = nu
  * ★ **正在看的那一集用状态表达,不用文字**:一圈琥珀描边 + 集号变琥珀。
  * ★ 逐张错开 22ms 上浮进场,只跑一次。
  */
-private val EpCardW = 176.dp
+private val EpCardW = 196.dp
 
 @Composable
 private fun EpCard(
@@ -1243,7 +1267,7 @@ private fun EpCard(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(12.dp))
                 .then(
-                    if (current) Modifier.border(2.dp, c.acc, RoundedCornerShape(12.dp))
+                    if (current) Modifier.border(2.dp, Color.White.copy(alpha = 0.92f), RoundedCornerShape(12.dp))
                     else Modifier.border(0.5.dp, c.line, RoundedCornerShape(12.dp))
                 ),
         ) {

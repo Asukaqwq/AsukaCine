@@ -193,21 +193,21 @@ fun MediaCard(
                     )
                     Box(
                         Modifier.align(Alignment.Center)
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(19.dp))
                             .background(Color.Black.copy(alpha = 0.44f))
-                            .border(1.2.dp, Color.White.copy(alpha = 0.86f), RoundedCornerShape(16.dp)),
+                            .border(1.5.dp, Color.White.copy(alpha = 0.88f), RoundedCornerShape(19.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(LpIcons.play, null, Modifier.size(16.dp), tint = Color.White)
+                        Icon(LpIcons.play, null, Modifier.size(19.dp), tint = Color.White)
                     }
                     if (item.runtimeSecs > 0.0) {
                         Text(
                             "${fmtClock(item.resumeSecs)} / ${fmtClock(item.runtimeSecs)}",
                             Modifier.align(Alignment.BottomEnd)
-                                .padding(end = 6.dp, bottom = 11.dp),
-                            color = Color.White.copy(alpha = 0.90f),
-                            fontSize = 10.sp,
+                                .padding(end = 8.dp, bottom = 13.dp),
+                            color = Color.White.copy(alpha = 0.92f),
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                         )
@@ -215,8 +215,8 @@ fun MediaCard(
                     Box(
                         Modifier.align(Alignment.BottomStart)
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 6.dp)
-                            .height(2.5.dp)
+                            .padding(horizontal = 8.dp, vertical = 7.dp)
+                            .height(3.dp)
                             .clip(RoundedCornerShape(R.pill))
                             .background(Color.White.copy(alpha = 0.28f))
                     ) {
@@ -314,7 +314,7 @@ fun rowHeight(thumb: Boolean): Dp =
     (if (thumb) ThumbW * 9 / 16 else PosterW * 3 / 2) + captionHeight()
 
 private val PosterW = 104.dp
-private val ThumbW = 186.dp
+private val ThumbW = 228.dp
 
 /**
  * 横滑轨道。
