@@ -193,21 +193,21 @@ fun MediaCard(
                     )
                     Box(
                         Modifier.align(Alignment.Center)
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(Color.Black.copy(alpha = 0.42f))
-                            .border(1.5.dp, Color.White.copy(alpha = 0.88f), RoundedCornerShape(20.dp)),
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.Black.copy(alpha = 0.44f))
+                            .border(1.2.dp, Color.White.copy(alpha = 0.86f), RoundedCornerShape(16.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(LpIcons.play, null, Modifier.size(20.dp), tint = Color.White)
+                        Icon(LpIcons.play, null, Modifier.size(16.dp), tint = Color.White)
                     }
                     if (item.runtimeSecs > 0.0) {
                         Text(
                             "${fmtClock(item.resumeSecs)} / ${fmtClock(item.runtimeSecs)}",
                             Modifier.align(Alignment.BottomEnd)
-                                .padding(end = Sp.x8, bottom = 14.dp),
-                            color = Color.White.copy(alpha = 0.92f),
-                            fontSize = 11.sp,
+                                .padding(end = 6.dp, bottom = 11.dp),
+                            color = Color.White.copy(alpha = 0.90f),
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                         )
@@ -215,8 +215,8 @@ fun MediaCard(
                     Box(
                         Modifier.align(Alignment.BottomStart)
                             .fillMaxWidth()
-                            .padding(horizontal = Sp.x8, vertical = 7.dp)
-                            .height(3.dp)
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                            .height(2.5.dp)
                             .clip(RoundedCornerShape(R.pill))
                             .background(Color.White.copy(alpha = 0.28f))
                     ) {

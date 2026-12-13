@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +30,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -82,16 +85,18 @@ fun rememberExternalRatings(
     return list
 }
 
+private val tightBadgeStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+
 /**
  * VidHub 风格多源专业评分行（IMDb · Trakt · 🍅 烂番茄 · 🍿 爆米花）。
- * 无外部多源评分时，若给了 [fallbackRating] 则优雅降级为单颗星级分，绝不留空洞。
+ * 精致紧凑比例（13–14dp 徽标 + 11.5sp 数字），不抢主视觉空间。
  */
 @Composable
 fun RatingBadgesRow(
     ratings: List<ExternalRating>,
     fallbackRating: Double? = null,
     modifier: Modifier = Modifier,
-    textColor: Color = Color.White.copy(alpha = 0.94f),
+    textColor: Color = Color.White.copy(alpha = 0.90f),
 ) {
     if (ratings.isEmpty()) {
         if (fallbackRating != null && fallbackRating > 0.0) {
@@ -100,27 +105,28 @@ fun RatingBadgesRow(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("★", color = Color(0xFFF5C518), fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(4.dp))
-                Text("%.1f".format(fallbackRating), color = textColor, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("★", color = Color(0xFFF5C518), fontSize = 12.sp, fontWeight = FontWeight.Bold, style = tightBadgeStyle)
+                Spacer(Modifier.width(3.dp))
+                Text("%.1f".format(fallbackRating), color = textColor, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, style = tightBadgeStyle)
             }
         }
         return
     }
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(11.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ratings.forEach { r ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 RatingSourceIcon(r.source)
-                Spacer(Modifier.width(5.dp))
+                Spacer(Modifier.width(4.dp))
                 Text(
                     r.text,
                     color = textColor,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    style = tightBadgeStyle,
                     maxLines = 1,
                 )
             }
@@ -133,22 +139,24 @@ private fun RatingSourceIcon(source: String) {
     when (source) {
         "imdb" -> Box(
             Modifier
-                .clip(RoundedCornerShape(4.dp))
+                .height(13.5.dp)
+                .clip(RoundedCornerShape(3.dp))
                 .background(Color(0xFFF5C518))
-                .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                .padding(horizontal = 3.5.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 "IMDb",
                 color = Color(0xFF111111),
-                fontSize = 10.sp,
+                fontSize = 8.5.sp,
                 fontWeight = FontWeight.Black,
                 letterSpacing = (-0.3).sp,
+                style = tightBadgeStyle,
                 maxLines = 1,
             )
         }
 
-        "trakt" -> Canvas(Modifier.size(16.dp)) {
+        "trakt" -> Canvas(Modifier.size(13.dp)) {
             val r = size.minDimension / 2f
             drawCircle(color = Color(0xFF9F42C6), radius = r)
             val p = Path().apply {
@@ -159,20 +167,18 @@ private fun RatingSourceIcon(source: String) {
             drawPath(
                 path = p,
                 color = Color.White,
-                style = Stroke(width = size.minDimension * 0.13f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                style = Stroke(width = size.minDimension * 0.14f, cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
         }
 
-        "tomatoes" -> Canvas(Modifier.size(16.dp)) {
+        "tomatoes" -> Canvas(Modifier.size(13.dp)) {
             val w = size.width
             val h = size.height
-            // 红番茄主体
             drawOval(
                 color = Color(0xFFFA320A),
                 topLeft = Offset(w * 0.08f, h * 0.22f),
                 size = Size(w * 0.84f, h * 0.72f),
             )
-            // 顶部绿蒂
             val stem = Path().apply {
                 moveTo(w * 0.50f, h * 0.26f)
                 lineTo(w * 0.30f, h * 0.12f)
@@ -184,18 +190,16 @@ private fun RatingSourceIcon(source: String) {
             drawPath(
                 path = stem,
                 color = Color(0xFF34C759),
-                style = Stroke(width = w * 0.11f, cap = StrokeCap.Round),
+                style = Stroke(width = w * 0.12f, cap = StrokeCap.Round),
             )
         }
 
-        "popcorn" -> Canvas(Modifier.size(16.dp)) {
+        "popcorn" -> Canvas(Modifier.size(13.dp)) {
             val w = size.width
             val h = size.height
-            // 顶部金白爆米花球
             drawCircle(Color(0xFFFFE082), radius = w * 0.18f, center = Offset(w * 0.32f, h * 0.28f))
             drawCircle(Color(0xFFFFF8E1), radius = w * 0.20f, center = Offset(w * 0.50f, h * 0.21f))
             drawCircle(Color(0xFFFFD54F), radius = w * 0.18f, center = Offset(w * 0.68f, h * 0.28f))
-            // 红白条纹爆米花桶
             drawRoundRect(
                 color = Color(0xFFFFFFFF),
                 topLeft = Offset(w * 0.18f, h * 0.38f),
@@ -209,24 +213,26 @@ private fun RatingSourceIcon(source: String) {
 
         "tmdb" -> Box(
             Modifier
-                .clip(RoundedCornerShape(4.dp))
+                .height(13.5.dp)
+                .clip(RoundedCornerShape(3.dp))
                 .background(Color(0xFF01B4E4))
-                .padding(horizontal = 4.5.dp, vertical = 1.5.dp),
+                .padding(horizontal = 3.5.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text("TMDB", color = Color(0xFF032541), fontSize = 9.sp, fontWeight = FontWeight.Black, maxLines = 1)
+            Text("TMDB", color = Color(0xFF032541), fontSize = 8.sp, fontWeight = FontWeight.Black, style = tightBadgeStyle, maxLines = 1)
         }
 
         "mal" -> Box(
             Modifier
-                .clip(RoundedCornerShape(4.dp))
+                .height(13.5.dp)
+                .clip(RoundedCornerShape(3.dp))
                 .background(Color(0xFF2E51A2))
-                .padding(horizontal = 4.5.dp, vertical = 1.5.dp),
+                .padding(horizontal = 3.5.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text("MAL", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Black, maxLines = 1)
+            Text("MAL", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Black, style = tightBadgeStyle, maxLines = 1)
         }
 
-        else -> Text("★", color = Color(0xFFF5C518), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        else -> Text("★", color = Color(0xFFF5C518), fontSize = 11.sp, fontWeight = FontWeight.Bold, style = tightBadgeStyle)
     }
 }

@@ -3,6 +3,7 @@ package xyz.linplayer.app.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -192,38 +193,48 @@ fun rememberScrolled(state: androidx.compose.foundation.lazy.grid.LazyGridState)
 }
 
 /**
- * VidHub 经典 4 栏底栏：首页 / 媒体库 / 收藏 / 设置。
- * 顶边 0.6dp 细分割线 + 高质感卡片底，深浅主题自适应。
+ * VidHub 悬浮磨砂胶囊 4 栏底栏：首页 / 媒体库 / 收藏 / 设置。
+ * 悬浮于内容上方同一视觉层级，首页深色影院下自动切为半透明深炭磨砂胶囊。
  */
 @Composable
-fun LpTabBar(current: Int, onPick: (Int) -> Unit) {
+fun LpTabBar(current: Int, darkSurface: Boolean = false, onPick: (Int) -> Unit) {
     val c = Lp.colors
-    Column(
-        Modifier.fillMaxWidth()
-            .background(c.s1)
+    val useDark = darkSurface || c.isDark
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val dockShape = RoundedCornerShape(28.dp)
+    val dockBg = if (useDark) Color(0xDC1C1E24) else Color(0xECFFFFFF)
+    val dockBorder = if (useDark) Color.White.copy(alpha = 0.14f) else c.line
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, end = 18.dp, bottom = navBottom + 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.fillMaxWidth().height(Dim.hairline).background(c.line))
         Row(
-            Modifier.fillMaxWidth().height(Dim.tabBar),
+            Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .clip(dockShape)
+                .background(dockBg)
+                .border(0.6.dp, dockBorder, dockShape)
+                .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Tab("首页", if (current == 0) LpIcons.homeOn else LpIcons.home, current == 0,
-                Modifier.weight(1f), badge("home")) { onPick(0) }
+                useDark, Modifier.weight(1f), badge("home")) { onPick(0) }
             Tab("媒体库", LpIcons.grid, current == 1,
-                Modifier.weight(1f), badge("library")) { onPick(1) }
+                useDark, Modifier.weight(1f), badge("library")) { onPick(1) }
             Tab("收藏", if (current == 2) LpIcons.heartOn else LpIcons.heart, current == 2,
-                Modifier.weight(1f), badge("favorites")) { onPick(2) }
+                useDark, Modifier.weight(1f), badge("favorites")) { onPick(2) }
             Tab("设置", LpIcons.settings, current == 3,
-                Modifier.weight(1f), badge("settings")) { onPick(3) }
+                useDark, Modifier.weight(1f), badge("settings")) { onPick(3) }
         }
-        Spacer(Modifier.height(
-            WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        ))
     }
 }
 
 /**
- * 一个 Tab。选中态是**一颗琥珀药丸从图标底下长出来** + 图标弹一下。
+ * 一个 Tab。选中态是**一颗柔光胶囊从图标底下长出来** + 图标轻弹。
  * ★ 弹簧用 bouncy:全站只有两处配得上它,Tab 切换是其中一处 —— 它是手指刚碰过的地方。
  */
 @Composable
@@ -231,11 +242,15 @@ private fun Tab(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     on: Boolean,
+    useDark: Boolean,
     m: Modifier,
     badge: String? = null,
     onClick: () -> Unit,
 ) {
     val c = Lp.colors
+    val activeTint = if (useDark) Color.White else c.acc
+    val inactiveTint = if (useDark) Color.White.copy(alpha = 0.56f) else c.fg3
+    val pillBg = if (useDark) Color.White.copy(alpha = 0.15f) else c.accDim
     val z by animateFloatAsState(if (on) 1f else 0f, LpSpring.bouncy(), label = "tabOn")
     Column(
         m.fillMaxSize().pressable(onClick),
@@ -243,27 +258,29 @@ private fun Tab(
         verticalArrangement = Arrangement.Center,
     ) {
         Box(contentAlignment = Alignment.Center) {
-            // 药丸底:宽度跟着 z 长出来,不是显隐切换
             Box(
                 Modifier.graphicsLayer { scaleX = z; alpha = z }
-                    .size(44.dp, 26.dp).clip(RoundedCornerShape(R.pill)).background(c.accDim)
+                    .size(42.dp, 24.dp).clip(RoundedCornerShape(R.pill)).background(pillBg)
             )
             Icon(
                 icon, label,
-                Modifier.size(21.dp).graphicsLayer { val s = 1f + z * .08f; scaleX = s; scaleY = s },
-                tint = if (on) c.acc else c.fg3,
+                Modifier.size(19.dp).graphicsLayer { val s = 1f + z * .06f; scaleX = s; scaleY = s },
+                tint = if (on) activeTint else inactiveTint,
             )
             if (badge != null) Text(
-                badge, color = Color.White, fontSize = 10.sp,
-                modifier = Modifier.align(Alignment.TopEnd).offset(x = 14.dp, y = (-8).dp)
+                badge, color = Color.White, fontSize = 9.5.sp,
+                modifier = Modifier.align(Alignment.TopEnd).offset(x = 13.dp, y = (-7).dp)
                     .clip(RoundedCornerShape(R.pill)).background(c.bad)
-                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
             )
         }
-        Spacer(Modifier.height(3.dp))
+        Spacer(Modifier.height(1.dp))
         Text(
-            label, color = if (on) c.acc else c.fg3, fontSize = 10.5.sp,
+            label,
+            color = if (on) activeTint else inactiveTint,
+            fontSize = 10.sp,
             fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
         )
     }
 }

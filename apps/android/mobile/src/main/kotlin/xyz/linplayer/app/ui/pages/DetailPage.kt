@@ -370,25 +370,24 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                         else -> null
                     }
                     Column(
-                        Modifier.fillMaxWidth().padding(top = Sp.x12),
+                        Modifier.fillMaxWidth().padding(top = Sp.x8),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        // VidHub 标志性大胶囊双行主播放按钮（直接居中于 Logo 与元信息下方）
+                        // VidHub 标志性大胶囊双行主播放按钮（精致紧凑高度，纯柔白质感无割裂分块）
                         VidHubPlayButton(
                             title = primaryTitle,
                             subtitle = primarySub,
-                            progress = progress,
-                            m = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                            m = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
                             onLongClick = { toPlayer(playTarget, xyz.linplayer.app.data.UiPrefs.otherEngine()) },
                             onClick = { toPlayer(playTarget, null) },
                         )
 
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(10.dp))
 
                         // 轻盈图标操作栏（收藏 / 已看 / 下载 / 版本与音轨字幕选择）
                         Row(
                             Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
+                            horizontalArrangement = Arrangement.spacedBy(22.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             DetailActionIcon(
@@ -680,10 +679,10 @@ private fun VidHubDetailHead(
 
     Box(Modifier.fillMaxWidth()) {
         Box(
-            Modifier.fillMaxWidth().height(360.dp)
+            Modifier.fillMaxWidth().height(276.dp)
                 .graphicsLayer {
                     val off = if (list.firstVisibleItemIndex == 0)
-                        list.firstVisibleItemScrollOffset.toFloat() else 360.dp.toPx()
+                        list.firstVisibleItemScrollOffset.toFloat() else 276.dp.toPx()
                     translationY = off * 0.35f
                 },
         ) {
@@ -693,8 +692,8 @@ private fun VidHubDetailHead(
                     Brush.verticalGradient(
                         0.00f to Color.Black.copy(alpha = 0.38f),
                         0.28f to Color.Transparent,
-                        0.58f to toneBg.copy(alpha = 0.52f),
-                        0.84f to toneBg.copy(alpha = 0.92f),
+                        0.58f to toneBg.copy(alpha = 0.56f),
+                        0.84f to toneBg.copy(alpha = 0.94f),
                         1.00f to toneBg,
                     )
                 )
@@ -703,13 +702,13 @@ private fun VidHubDetailHead(
 
         Column(
             Modifier.fillMaxWidth()
-                .padding(top = 204.dp, start = Sp.x20, end = Sp.x20, bottom = Sp.x4),
+                .padding(top = 138.dp, start = Sp.x20, end = Sp.x20, bottom = Sp.x2),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             DetailArtTitle(logoUrl, mainTitle)
 
             if (isEpisode) {
-                Spacer(Modifier.height(Sp.x6))
+                Spacer(Modifier.height(4.dp))
                 val epLabel = listOfNotNull(
                     d.long("season_no")?.let { "S$it" },
                     d.long("episode_no")?.let { "E$it" },
@@ -721,7 +720,7 @@ private fun VidHubDetailHead(
                         text,
                         if (seriesId != null) Modifier.clickable(onClick = onSeries) else Modifier,
                         color = Color.White.copy(alpha = 0.92f),
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
@@ -731,23 +730,23 @@ private fun VidHubDetailHead(
             }
 
             if (metaLine1.isNotEmpty()) {
-                Spacer(Modifier.height(Sp.x10))
+                Spacer(Modifier.height(6.dp))
                 Text(
                     metaLine1,
-                    color = Color.White.copy(alpha = 0.94f),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White.copy(alpha = 0.92f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             if (metaLine2.isNotEmpty()) {
-                Spacer(Modifier.height(Sp.x4))
+                Spacer(Modifier.height(3.dp))
                 Text(
                     metaLine2,
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 12.sp,
+                    color = Color.White.copy(alpha = 0.68f),
+                    fontSize = 11.sp,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -763,7 +762,7 @@ private fun DetailArtTitle(logoUrl: String?, fallback: String) {
     val st by painter.state.collectAsState()
     val sz = painter.intrinsicSize
     if (st is AsyncImagePainter.State.Success) {
-        val (w, h) = artLogoSize(sz.width, sz.height, 290f, 88f)
+        val (w, h) = artLogoSize(sz.width, sz.height, 220f, 62f)
         androidx.compose.foundation.Image(
             painter, fallback, Modifier.size(w.dp, h.dp), contentScale = ContentScale.Fit,
         )
@@ -771,9 +770,9 @@ private fun DetailArtTitle(logoUrl: String?, fallback: String) {
         Text(
             fallback,
             color = Color.White,
-            fontSize = 27.sp,
+            fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
-            lineHeight = 32.sp,
+            lineHeight = 27.sp,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -790,12 +789,12 @@ private fun DetailTopIcon(
     onClick: () -> Unit,
 ) {
     Box(
-        Modifier.size(40.dp)
-            .clip(RoundedCornerShape(20.dp))
+        Modifier.size(38.dp)
+            .clip(RoundedCornerShape(19.dp))
             .pressable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, desc, Modifier.size(22.dp), tint = tint)
+        Icon(icon, desc, Modifier.size(21.dp), tint = tint)
     }
 }
 
@@ -808,61 +807,52 @@ private fun DetailActionIcon(
     onClick: () -> Unit,
 ) {
     Box(
-        Modifier.size(40.dp)
-            .clip(RoundedCornerShape(20.dp))
+        Modifier.size(36.dp)
+            .clip(RoundedCornerShape(18.dp))
             .pressable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, desc, Modifier.size(22.dp), tint = tint)
+        Icon(icon, desc, Modifier.size(19.dp), tint = tint)
     }
 }
 
-/** VidHub 风格大胶囊主播放按钮（磨砂柔白底 + 深色播放图标与双行文案 + 轻盈进度指示）。 */
+/** VidHub 风格紧凑胶囊主播放按钮（纯净磨砂柔白底 + 深色播放图标与双行文案）。 */
 @Composable
 private fun VidHubPlayButton(
     title: String,
     subtitle: String?,
-    progress: Float,
     m: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(27.dp)
+    val shape = RoundedCornerShape(23.dp)
     Box(
-        m.height(54.dp)
+        m.height(46.dp)
             .clip(shape)
-            .background(Color(0xFFEBECEF).copy(alpha = 0.88f))
+            .background(Color(0xFFECEEF2).copy(alpha = 0.90f))
             .pressable(onClick, onLongClick),
         contentAlignment = Alignment.Center,
     ) {
-        if (progress > 0f) {
-            Box(
-                Modifier.align(Alignment.CenterStart)
-                    .fillMaxWidth(progress.coerceIn(0.05f, 1f))
-                    .height(54.dp)
-                    .background(Color.White.copy(alpha = 0.42f)),
-            )
-        }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = Sp.x20),
+            modifier = Modifier.padding(horizontal = Sp.x16),
         ) {
-            Icon(LpIcons.play, null, Modifier.size(19.dp), tint = Color(0xFF14161A))
-            Spacer(Modifier.width(10.dp))
+            Icon(LpIcons.play, null, Modifier.size(17.dp), tint = Color(0xFF14161A))
+            Spacer(Modifier.width(8.dp))
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     title,
                     color = Color(0xFF14161A),
-                    fontSize = 15.5.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         subtitle,
-                        color = Color(0xFF454A54),
-                        fontSize = 11.5.sp,
+                        color = Color(0xFF4A505C),
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -887,20 +877,20 @@ private fun VidHubOverview(
         else if (!leadTitle.isNullOrBlank() && !body.startsWith("「")) "「$leadTitle」 $body"
         else body
     }
-    Column(Modifier.fillMaxWidth().padding(start = Sp.x20, end = Sp.x20, top = Sp.x12)) {
+    Column(Modifier.fillMaxWidth().padding(start = Sp.x20, end = Sp.x20, top = Sp.x8)) {
         if (displayText.isNotEmpty()) {
             Text(
                 displayText,
                 Modifier.fillMaxWidth().pressable(onClick = { expand = !expand }),
-                color = Color.White.copy(alpha = 0.88f),
-                fontSize = 13.5.sp,
-                lineHeight = 21.sp,
+                color = Color.White.copy(alpha = 0.86f),
+                fontSize = 12.5.sp,
+                lineHeight = 18.5.sp,
                 maxLines = if (expand) Int.MAX_VALUE else 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         if (extRatings.isNotEmpty() || (fallbackRating != null && fallbackRating > 0.0)) {
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
             RatingBadgesRow(
                 ratings = extRatings,
                 fallbackRating = fallbackRating,

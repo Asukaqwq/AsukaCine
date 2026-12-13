@@ -445,7 +445,7 @@ private fun Hero(
     open: (Item) -> Unit,
 ) {
     val c = Lp.colors
-    val h = maxOf(heroHeight(), 520.dp)
+    val h = minOf(maxOf(heroHeight(), 415.dp), 445.dp)
     when (block) {
         is Block.Loading -> Skeleton(Modifier.fillMaxWidth().height(h), R.none)
         is Block.Fail -> Unit
@@ -506,22 +506,22 @@ private fun Hero(
                         )
                         Column(
                             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                                .padding(start = Sp.x20, end = Sp.x20, top = Sp.x10, bottom = 36.dp),
+                                .padding(start = Sp.x20, end = Sp.x20, top = Sp.x6, bottom = 24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             ArtTitle(app.imageUrl(cur.id, "Logo", 360), cur.cardTitle)
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(7.dp))
                             val curRating = cur.rating?.takeIf { r -> r > 0 }
                             val curOverview = cur.overview?.takeIf { it.isNotBlank() }
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 curRating?.let { r ->
                                     Text(
                                         "★ %.1f".format(r),
                                         color = Color(0xFFF5C518),
-                                        fontSize = 13.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                     )
                                 }
@@ -531,12 +531,12 @@ private fun Hero(
                                 )
                                 metaParts.forEachIndexed { idx, part ->
                                     if (idx > 0 || curRating != null) {
-                                        Text("|", color = Color.White.copy(alpha = 0.35f), fontSize = 12.sp)
+                                        Text("|", color = Color.White.copy(alpha = 0.35f), fontSize = 11.sp)
                                     }
                                     Text(
                                         part,
                                         color = Color.White.copy(alpha = 0.90f),
-                                        fontSize = 13.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -544,19 +544,19 @@ private fun Hero(
                                 }
                             }
                             if (curOverview != null) {
-                                Spacer(Modifier.height(10.dp))
+                                Spacer(Modifier.height(6.dp))
                                 Text(
                                     curOverview,
                                     Modifier.fillMaxWidth(),
-                                    color = Color.White.copy(alpha = 0.82f),
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 18.5.sp,
+                                    color = Color.White.copy(alpha = 0.80f),
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.5.sp,
                                     maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             if (extRatings.isNotEmpty()) {
-                                Spacer(Modifier.height(10.dp))
+                                Spacer(Modifier.height(7.dp))
                                 RatingBadgesRow(
                                     ratings = extRatings,
                                     modifier = Modifier.fillMaxWidth(),
@@ -567,8 +567,8 @@ private fun Hero(
                 }
                 // 点位:选中那颗**长成一条**。★ 画在 pager 外面 —— 跟着翻页一起滑走就没人看得见
                 Row(
-                    Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     items.indices.forEach { i ->
                         val on = i == pager.currentPage
@@ -609,8 +609,8 @@ private fun Hero(
 }
 
 /** 艺术字的最大占位(dp)。改这两个数就是改 Hero 标题的分量。 */
-private const val ART_MAX_W = 320f
-private const val ART_MAX_H = 92f
+private const val ART_MAX_W = 240f
+private const val ART_MAX_H = 66f
 
 /**
  * 艺术字实际要占的宽高(dp)—— 就是 `Fit` 之后**画出来**的那块。
