@@ -679,6 +679,7 @@ export component SettingsPage inherits Rectangle {
 
     // 1: 播放与字幕
     in property <string> hwdec-mode: "auto-safe";
+    in property <string> video-renderer: "gpu-next";
     in property <string> default-speed: "1.0";
     in property <int> watched-threshold: 90;
     in property <bool> skip-intro: false;
@@ -860,6 +861,7 @@ export component SettingsPage inherits Rectangle {
     callback toggle-home-collections(string, bool);
     callback toggle-cross-server-resume(bool);
     callback select-hwdec(string);
+    callback select-video-renderer(string);
     callback select-default-speed(string);
     callback set-watched-threshold(int);
     callback select-shader(string);
@@ -1309,6 +1311,18 @@ export component SettingsPage inherits Rectangle {
                                         options: ["硬解 (推荐)", "纯软解"];
                                         active-index: root.hwdec-mode == "no" ? 1 : 0;
                                         selected(i) => { root.select-hwdec(i == 0 ? "auto-safe" : "no"); }
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "视频渲染后端";
+                                    subtitle: "gpu 起播更快；gpu-next（libplacebo）HDR/杜比视界色调映射更佳（下次起播生效）";
+                                    SegmentedControl {
+                                        width: 264px;
+                                        seg-height: 32px;
+                                        options: ["gpu (极速)", "gpu-next (新一代)"];
+                                        active-index: root.video-renderer == "gpu" ? 0 : 1;
+                                        selected(i) => { root.select-video-renderer(i == 0 ? "gpu" : "gpu-next"); }
                                     }
                                 }
 

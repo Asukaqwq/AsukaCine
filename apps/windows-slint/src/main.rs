@@ -1638,6 +1638,10 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
+        main_ui.on_select_video_renderer_pref(move |v| settings::set_video_renderer(&c, v.into()));
+    }
+    {
+        let c = ctx.clone();
         main_ui.on_select_default_speed_pref(move |s| settings::set_default_speed(&c, s.into()));
     }
     {

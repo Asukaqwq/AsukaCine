@@ -31,6 +31,7 @@ var prefsClient *emby.Client
 // PlaybackPrefs 播放器默认行为(设置页那一屏的回显体)。
 type PlaybackPrefs struct {
 	Hwdec                   string            `json:"hwdec"`
+	VideoRenderer           string            `json:"video_renderer"`
 	DefaultSpeed            float64           `json:"default_speed"`
 	SkipIntro               bool              `json:"skip_intro"`
 	SkipOutro               bool              `json:"skip_outro"`
@@ -290,8 +291,12 @@ func registerPrefsCommands(version string) {
 	// ---- 播放器默认行为 ----
 	bus.Register("player.getPlaybackPrefs", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		p := config.Current().PrefsOf()
+		vr := p.VideoRenderer
+		if vr != "gpu" && vr != "gpu-next" {
+			vr = "gpu-next"
+		}
 		return PlaybackPrefs{
-			Hwdec: p.Hwdec, DefaultSpeed: p.DefaultSpeed,
+			Hwdec: p.Hwdec, VideoRenderer: vr, DefaultSpeed: p.DefaultSpeed,
 			SkipIntro: p.SkipIntro, SkipOutro: p.SkipOutro,
 			SkipAuto: p.SkipAuto, SkipUseOnline: p.SkipUseOnline,
 			PreviewThumbs: p.PreviewThumbs, DolbyAutoSW: p.DolbyAutoSW,
@@ -312,6 +317,12 @@ func registerPrefsCommands(version string) {
 				return nil, bus.NewErr(bus.EInvalid, "未知的解码方式: %s", v)
 			}
 			p.Hwdec = v
+		}
+		if v, ok := s["video_renderer"].(string); ok {
+			if v != "gpu" && v != "gpu-next" {
+				return nil, bus.NewErr(bus.EInvalid, "未知的渲染后端: %s(仅支持 gpu / gpu-next)", v)
+			}
+			p.VideoRenderer = v
 		}
 		if v, ok := s["default_speed"].(float64); ok {
 			if v < config.SpeedMin || v > config.SpeedMax {

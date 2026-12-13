@@ -27,6 +27,7 @@ import (
 	"unsafe"
 
 	"linplayer/core/bus"
+	"linplayer/core/config"
 )
 
 const SurfaceKindHWND int32 = 2
@@ -36,7 +37,17 @@ var (
 	surfWid       int64        // 当前已绑定到 mpv 的 HWND,0 = 未绑定
 	surfReady     atomic.Bool  // 通道 A 就绪标志
 	pendingWinWid atomic.Int64 // ensureMpv 首次初始化时读取,避免锁序反转
+	pendingWinVO  atomic.Value // ensureMpv 首次初始化时选用的 vo("gpu" | "gpu-next")
 )
+
+func preferredWinVO() string {
+	if c := config.Current(); c != nil {
+		if v := c.PrefsOf().VideoRenderer; v == "gpu" || v == "gpu-next" {
+			return v
+		}
+	}
+	return "gpu-next"
+}
 
 // videoOutReady:Windows 兼容两条视频通道——通道 A(HWND)或通道 B(GL render context)。
 func videoOutReady() bool { return rctxSet.Load() || surfReady.Load() }
@@ -44,12 +55,23 @@ func videoOutReady() bool { return rctxSet.Load() || surfReady.Load() }
 // windowsSurfaceOptions 返回 Windows 原生 HWND 播放的 mpv 选项,追加在 baseOptions 之后覆盖 vo。
 // 抽成纯函数便于单测钉住关键参数(见 surface_windows_test.go)。
 func windowsSurfaceOptions(wid int64) [][2]string {
+	vo, _ := pendingWinVO.Load().(string)
+	if vo != "gpu" && vo != "gpu-next" {
+		vo = preferredWinVO()
+	}
+	return windowsSurfaceOptionsWithVO(wid, vo)
+}
+
+func windowsSurfaceOptionsWithVO(wid int64, vo string) [][2]string {
+	if vo != "gpu" && vo != "gpu-next" {
+		vo = "gpu-next"
+	}
 	return [][2]string{
 		{"wid", strconv.FormatInt(wid, 10)},
 		{"force-window", "yes"},
 		{"gpu-api", "d3d11"},
 		{"gpu-context", "d3d11"},
-		{"vo", "gpu-next"},
+		{"vo", vo},
 		// 高素质原生 GPU 缩放器，配合无分辨率限制的 Anime4K 超采样下缩更锐利干净
 		{"scale", "ewa_lanczossharp"},
 		{"cscale", "ewa_lanczos"},
@@ -111,21 +133,25 @@ func SetSurface(kind int32, handle int64, width, height int32) int32 {
 	mpvMu.Unlock()
 
 	if firstInit {
+		vo := preferredWinVO()
 		pendingWinWid.Store(handle)
+		pendingWinVO.Store(vo)
 		if rc := ensureMpv(); rc != 0 {
-			pendingWinWid.Store(0)
-			return rc
-		}
-		// 若 gpu-next 初始化失败(极老驱动/环境),退回 vo=gpu 保底。
-		mpvMu.Lock()
-		h := mpvH
-		mpvMu.Unlock()
-		if h != nil && Prop("current-vo") == "" {
-			setWinSurfProp(h, "vo", "gpu")
+			// 仅当 gpu-next 真正初始化失败(极老驱动/环境)才回退 vo=gpu，不再因开片前 current-vo 为空而误回落。
+			if vo == "gpu-next" {
+				bus.Logf("warn", "mpv vo=gpu-next 初始化失败(%d),自动回落 vo=gpu", rc)
+				pendingWinVO.Store("gpu")
+				vo = "gpu"
+				rc = ensureMpv()
+			}
+			if rc != 0 {
+				pendingWinWid.Store(0)
+				return rc
+			}
 		}
 		surfWid = handle
 		surfReady.Store(true)
-		bus.Logf("info", "Windows 原生表面已首次绑定 hwnd=%d (%dx%d)", handle, width, height)
+		bus.Logf("info", "Windows 原生表面已首次绑定 hwnd=%d (%dx%d, vo=%s)", handle, width, height, vo)
 		return 0
 	}
 
@@ -148,16 +174,23 @@ func SetSurface(kind int32, handle int64, width, height int32) int32 {
 			return -1
 		}
 	}
-	if rc := setWinSurfProp(h, "vo", "gpu-next"); rc < 0 {
-		bus.Logf("warn", "mpv vo=gpu-next 失败(%d),回落 vo=gpu", rc)
-		if rc2 := setWinSurfProp(h, "vo", "gpu"); rc2 < 0 {
-			bus.Logf("error", "mpv vo=gpu 也失败(%d)", rc2)
+	vo := preferredWinVO()
+	if rc := setWinSurfProp(h, "vo", vo); rc < 0 {
+		if vo == "gpu-next" {
+			bus.Logf("warn", "mpv vo=gpu-next 失败(%d),回落 vo=gpu", rc)
+			if rc2 := setWinSurfProp(h, "vo", "gpu"); rc2 < 0 {
+				bus.Logf("error", "mpv vo=gpu 也失败(%d)", rc2)
+				return -1
+			}
+			vo = "gpu"
+		} else {
+			bus.Logf("error", "mpv vo=%s 失败(%d)", vo, rc)
 			return -1
 		}
 	}
 	surfWid = handle
 	surfReady.Store(true)
-	bus.Logf("info", "Windows 原生表面已绑定 hwnd=%d (%dx%d)", handle, width, height)
+	bus.Logf("info", "Windows 原生表面已绑定 hwnd=%d (%dx%d, vo=%s)", handle, width, height, vo)
 	return 0
 }
 

@@ -55,7 +55,7 @@ pub fn tab_matches(tab_id: i32, query: &str) -> bool {
     }
     let hay = match tab_id {
         0 => "外观 首页 主题 深色 浅色 纯黑 纯白 vidhub 蓝灰 详情页 背景 模糊 合集 日历 提醒 通知 theme dark light blur calendar",
-        1 => "播放 解码 硬解 软解 d3d11va 倍速 速度 跳过 片头 片尾 在线 杜比 缩略图 阈值 已看 字幕 音轨 语言 正则 缩放 位置 黑边 描边 粗体 窗口 截图 外部 mpv.conf hwdec speed skip dolby subtitle audio regex screenshot",
+        1 => "播放 解码 硬解 软解 渲染 后端 d3d11va gpu gpu-next libplacebo 倍速 速度 跳过 片头 片尾 在线 杜比 缩略图 阈值 已看 字幕 音轨 语言 正则 缩放 位置 黑边 描边 粗体 窗口 截图 外部 mpv.conf hwdec renderer vo speed skip dolby subtitle audio regex screenshot",
         8 => "ai 字幕 翻译 听译 语音 识别 asr whisper sensevoice kotoba cpu gpu vulkan cuda deepseek openai ollama 硅基流动 样式 排布 术语 导出 模型 引擎 translate",
         2 => "画质 增强 超分 着色器 anime4k 清晰 补帧 帧率 显卡 gpu 插帧 shader upscale interp",
         3 => "弹幕 透明 不透明度 区域 字号 速度 行数 置顶 置底 合并 加粗 热力图 弹幕源 弹弹play 屏蔽词 缓存 danmaku",
@@ -210,6 +210,10 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
         let hwdec = {
             let h = str_field(&pb, "hwdec");
             if h.is_empty() { "auto-safe".to_string() } else { h }
+        };
+        let video_renderer = {
+            let v = str_field(&pb, "video_renderer");
+            if v == "gpu" { "gpu".to_string() } else { "gpu-next".to_string() }
         };
         let def_speed = pb
             .get("default_speed")
@@ -401,6 +405,7 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
                 ui.set_pref_home_servers(ModelRc::from(Rc::new(VecModel::from(home_servers))));
 
                 ui.set_pref_hwdec_mode(hwdec.into());
+                ui.set_pref_video_renderer(video_renderer.into());
                 ui.set_pref_default_speed(def_speed.into());
                 ui.set_pref_watched_threshold(watched_threshold);
                 ui.set_pref_skip_intro(skip_intro);
@@ -849,6 +854,28 @@ pub fn set_hwdec(ctx: &AppCtx, mode: String) {
             load(&ctx, &ctx.app_version);
         } else {
             ctx.toast(format!("解码策略已切换为 {mode}"), false);
+        }
+    });
+}
+
+pub fn set_video_renderer(ctx: &AppCtx, vo: String) {
+    let ui_weak = ctx.ui.clone();
+    let vo_ui = vo.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_pref_video_renderer(vo_ui.into());
+        }
+    });
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = ctx
+            .core
+            .player_set_playback_prefs(json!({ "settings": { "video_renderer": vo } }))
+        {
+            ctx.toast(e.advice(), true);
+            load(&ctx, &ctx.app_version);
+        } else {
+            ctx.toast(format!("渲染后端已切换为 {vo}（下次打开播放窗口生效）"), false);
         }
     });
 }

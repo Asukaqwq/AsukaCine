@@ -225,6 +225,8 @@ type Prefs struct {
 	// 杜比视界自动软解:识别到 DV 时强制 hwdec=no。默认 true ——
 	// DV 走硬解在多数 Windows 显卡上出色偏移(发绿/发紫),软解画面才是对的。
 	DolbyAutoSW bool `json:"dolby_auto_sw"`
+	// VideoRenderer Windows 端 mpv 视频渲染后端:"gpu"(起播更快)/ "gpu-next"(libplacebo,HDR/DoVi 色调映射更佳)。默认 "gpu-next"。
+	VideoRenderer string `json:"video_renderer"`
 	// 外部播放器可执行文件路径。配合 ExternalPlayerDefault 使用，或由详情页播放下拉菜单临时调用。
 	ExternalPlayer string `json:"external_player"`
 	// ExternalPlayerDefault 是否默认使用外部播放器（默认 false = 默认使用内置播放器）。
@@ -658,6 +660,7 @@ func DefaultPrefs() Prefs {
 		PreloadEnabled:               true,
 		PreloadHeadMB:                32,
 		Hwdec:                        "auto-safe",
+		VideoRenderer:                "gpu-next",
 		DefaultSpeed:                 1.0,
 		PreviewThumbs:                true,
 		SkipUseOnline:                true,

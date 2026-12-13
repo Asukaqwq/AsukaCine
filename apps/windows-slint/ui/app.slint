@@ -301,6 +301,7 @@ export component MainWindow inherits Window {
     in-out property <[HomeServerToggleRow]> pref-home-servers;
     in-out property <bool> pref-cross-server-resume: true;
     in-out property <string> pref-hwdec-mode: "auto-safe";
+    in-out property <string> pref-video-renderer: "gpu-next";
     in-out property <string> pref-default-speed: "1.0";
     in-out property <int> pref-watched-threshold: 90;
     in-out property <string> pref-shader-level: "off";
@@ -676,6 +677,7 @@ export component MainWindow inherits Window {
     callback toggle-home-collections(string, bool);
     callback toggle-cross-server-resume-pref(bool);
     callback select-hwdec-pref(string);
+    callback select-video-renderer-pref(string);
     callback select-default-speed-pref(string);
     callback set-watched-threshold(int);
     callback select-shader-pref(string);
@@ -1267,6 +1269,7 @@ export component MainWindow inherits Window {
                 home-servers: root.pref-home-servers;
                 cross-server-resume: root.pref-cross-server-resume;
                 hwdec-mode: root.pref-hwdec-mode;
+                video-renderer: root.pref-video-renderer;
                 default-speed: root.pref-default-speed;
                 watched-threshold: root.pref-watched-threshold;
                 shader-level: root.pref-shader-level;
@@ -1416,6 +1419,7 @@ export component MainWindow inherits Window {
                 toggle-home-collections(s, v) => { root.toggle-home-collections(s, v); }
                 toggle-cross-server-resume(v) => { root.toggle-cross-server-resume-pref(v); }
                 select-hwdec(m) => { root.select-hwdec-pref(m); }
+                select-video-renderer(v) => { root.select-video-renderer-pref(v); }
                 select-default-speed(s) => { root.select-default-speed-pref(s); }
                 set-watched-threshold(v) => { root.set-watched-threshold(v); }
                 select-shader(p) => { root.select-shader-pref(p); }

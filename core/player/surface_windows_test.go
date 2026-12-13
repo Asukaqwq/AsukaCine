@@ -20,6 +20,13 @@ func TestWindowsSurfaceOptions_包含D3D11零拷贝关键项(t *testing.T) {
 			t.Fatalf("windowsSurfaceOptions[%s] = %q, 期望 %q", k, opts[k], want)
 		}
 	}
+	optsGPU := map[string]string{}
+	for _, kv := range windowsSurfaceOptionsWithVO(0x123456, "gpu") {
+		optsGPU[kv[0]] = kv[1]
+	}
+	if optsGPU["vo"] != "gpu" {
+		t.Fatalf("windowsSurfaceOptionsWithVO(gpu) vo = %q, 期望 gpu", optsGPU["vo"])
+	}
 }
 
 func TestSetSurface_拒绝非法kind或空HWND(t *testing.T) {
