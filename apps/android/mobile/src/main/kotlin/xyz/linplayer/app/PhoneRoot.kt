@@ -147,14 +147,14 @@ private fun MainShell() {
         route.endsWith("Settings") -> 3
         else -> -1
     }
-    // 首页与详情页采用深色影院沉浸底，同步将系统状态栏图标切为白色，避免黑字压暗底
-    val immersiveDarkRoute = route.endsWith("Home") || route.contains(".Detail")
+    // 首页与详情页顶部均为全幅封面图（带顶部压暗），状态栏图标保持白色；其他页面随深浅主题自动切换
+    val immersiveBackdropRoute = route.endsWith("Home") || route.contains(".Detail")
     val view = androidx.compose.ui.platform.LocalView.current
     val appDark = Lp.colors.isDark
     androidx.compose.runtime.SideEffect {
         val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
         androidx.core.view.WindowInsetsControllerCompat(window, view).isAppearanceLightStatusBars =
-            !(immersiveDarkRoute || appDark)
+            !(immersiveBackdropRoute || appDark)
     }
 
     /* 真机自检直达:`am start ... -e lp_page <名字>`。
@@ -267,7 +267,7 @@ private fun MainShell() {
              它会**在每一片里各印一条**,一路排下来像出了什么故障。 */
         if (tab >= 0 && !xyz.linplayer.app.ui.components.LongShot.capturing.value) {
             Box(Modifier.align(Alignment.BottomCenter)) {
-                LpTabBar(tab, darkSurface = immersiveDarkRoute) {
+                LpTabBar(tab) {
                     nav.switchTab(
                         when (it) {
                             0 -> Route.Home

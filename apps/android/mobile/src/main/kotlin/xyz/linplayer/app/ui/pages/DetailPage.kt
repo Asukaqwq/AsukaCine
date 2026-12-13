@@ -299,12 +299,13 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             ar = if (target == route.itemId) arOf(ver) else 0f))
     }
 
-    LpDarkOverlay {
-    val tone = rememberTone(app.imageUrl(visualId, "Backdrop", 330), Color(0xFF2B3548))
+    val isDark = c.isDark
+    val tone = rememberTone(app.imageUrl(visualId, "Backdrop", 330), if (isDark) Color(0xFF2B3548) else Color(0xFFD6DFEF))
     val baseDark = Color(0xFF101217)
-    val topToneBg = androidx.compose.ui.graphics.lerp(baseDark, tone, 0.56f)
-    val midToneBg = androidx.compose.ui.graphics.lerp(baseDark, tone, 0.42f)
-    val botToneBg = androidx.compose.ui.graphics.lerp(baseDark, tone, 0.22f)
+    val headDarkTone = androidx.compose.ui.graphics.lerp(baseDark, tone, 0.50f)
+    val topToneBg = if (isDark) androidx.compose.ui.graphics.lerp(baseDark, tone, 0.56f) else androidx.compose.ui.graphics.lerp(c.bg, tone, 0.16f)
+    val midToneBg = if (isDark) androidx.compose.ui.graphics.lerp(baseDark, tone, 0.42f) else androidx.compose.ui.graphics.lerp(c.bg, tone, 0.08f)
+    val botToneBg = if (isDark) androidx.compose.ui.graphics.lerp(baseDark, tone, 0.22f) else c.bg
 
     LpImmersive(bar = {
         // VidHub 轻盈顶栏：左侧返回，右侧换源与更多（收藏/已看/下载/音轨集中放在主播放按钮下方操作行）
@@ -341,7 +342,8 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                             ver = ver,
                             seasonCount = seasons.size,
                             isEpisode = isEpisode,
-                            toneBg = topToneBg,
+                            toneBg = if (isDark) topToneBg else headDarkTone,
+                            roundedBottom = !isDark,
                             list = list,
                             onSeries = {
                                 d.str("series_id")?.let { sid ->
@@ -387,6 +389,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                         Spacer(Modifier.height(12.dp))
 
                         // 轻盈图标操作栏（收藏 / 已看 / 下载 / 版本与音轨字幕选择）
+                        val actionTint = if (isDark) Color.White.copy(alpha = 0.90f) else c.fg.copy(alpha = 0.84f)
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(26.dp, Alignment.CenterHorizontally),
@@ -395,7 +398,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                             DetailActionIcon(
                                 icon = if (favorite) LpIcons.heartOn else LpIcons.heart,
                                 desc = "收藏",
-                                tint = if (favorite) Color(0xFFFF453A) else Color.White.copy(alpha = 0.90f),
+                                tint = if (favorite) Color(0xFFFF453A) else actionTint,
                             ) {
                                 scope.launch {
                                     val want = !favorite
@@ -408,7 +411,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                             DetailActionIcon(
                                 icon = LpIcons.check,
                                 desc = if (played) "标未看" else "标已看",
-                                tint = if (played) Color(0xFF30D158) else Color.White.copy(alpha = 0.90f),
+                                tint = if (played) Color(0xFF30D158) else actionTint,
                             ) {
                                 scope.launch {
                                     val want = !played
@@ -419,21 +422,21 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                                 }
                             }
                             if (!isSeries && ver != null && versions.size > 1) {
-                                DetailActionIcon(LpIcons.version, "版本", Color.White.copy(alpha = 0.90f)) {
+                                DetailActionIcon(LpIcons.version, "版本", actionTint) {
                                     sheet = "version"
                                 }
                             }
                             if (!isSeries && ver != null && ver.of("Audio").size > 1) {
-                                DetailActionIcon(LpIcons.audio, "音轨", Color.White.copy(alpha = 0.90f)) {
+                                DetailActionIcon(LpIcons.audio, "音轨", actionTint) {
                                     sheet = "audio"
                                 }
                             }
                             if (!isSeries && ver != null && ver.of("Subtitle").isNotEmpty()) {
-                                DetailActionIcon(LpIcons.sub, "字幕", Color.White.copy(alpha = 0.90f)) {
+                                DetailActionIcon(LpIcons.sub, "字幕", actionTint) {
                                     sheet = "sub"
                                 }
                             }
-                            DetailActionIcon(LpIcons.download, "下载", Color.White.copy(alpha = 0.90f)) {
+                            DetailActionIcon(LpIcons.download, "下载", actionTint) {
                                 scope.launch {
                                     runCatching {
                                         app.call("download.enqueue", args("item_id" to route.itemId))
@@ -608,7 +611,6 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             }
         }
     }
-    }
 }
 
 private suspend fun savePrefs(app: xyz.linplayer.app.data.AppState, audio: String?, sub: String?) {
@@ -657,6 +659,7 @@ private fun VidHubDetailHead(
     seasonCount: Int,
     isEpisode: Boolean,
     toneBg: Color,
+    roundedBottom: Boolean = false,
     list: androidx.compose.foundation.lazy.LazyListState,
     onSeries: () -> Unit,
 ) {
@@ -688,7 +691,12 @@ private fun VidHubDetailHead(
     val artTopPad = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.27f)
         .dp.coerceIn(220.dp, 265.dp)
 
-    Box(Modifier.fillMaxWidth()) {
+    Box(
+        Modifier.fillMaxWidth().then(
+            if (roundedBottom) Modifier.clip(RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp))
+            else Modifier
+        )
+    ) {
         Box(
             Modifier.matchParentSize()
                 .graphicsLayer {
@@ -827,7 +835,7 @@ private fun DetailActionIcon(
     }
 }
 
-/** VidHub 风格大气胶囊主播放按钮（纯净磨砂柔白底 + 深色播放图标与双行文案）。 */
+/** VidHub 风格大气胶囊主播放按钮（深色模式磨砂柔白底，浅色模式深墨底，双主题高对比）。 */
 @Composable
 private fun VidHubPlayButton(
     title: String,
@@ -836,11 +844,15 @@ private fun VidHubPlayButton(
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
+    val isDark = Lp.colors.isDark
     val shape = RoundedCornerShape(25.dp)
+    val bgColor = if (isDark) Color(0xFFECEEF2).copy(alpha = 0.88f) else Color(0xFF1C1E24)
+    val fgColor = if (isDark) Color(0xFF14161A) else Color.White
+    val subColor = if (isDark) Color(0xFF4A505C) else Color.White.copy(alpha = 0.72f)
     Box(
         m.height(50.dp)
             .clip(shape)
-            .background(Color(0xFFECEEF2).copy(alpha = 0.88f))
+            .background(bgColor)
             .pressable(onClick, onLongClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -849,12 +861,12 @@ private fun VidHubPlayButton(
             horizontalArrangement = Arrangement.Center,
             modifier = Modifier.padding(horizontal = Sp.x16),
         ) {
-            Icon(LpIcons.play, null, Modifier.size(18.dp), tint = Color(0xFF14161A))
+            Icon(LpIcons.play, null, Modifier.size(18.dp), tint = fgColor)
             Spacer(Modifier.width(9.dp))
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     title,
-                    color = Color(0xFF14161A),
+                    color = fgColor,
                     fontSize = 14.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -862,7 +874,7 @@ private fun VidHubPlayButton(
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         subtitle,
-                        color = Color(0xFF4A505C),
+                        color = subColor,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
@@ -881,6 +893,7 @@ private fun VidHubOverview(
     extRatings: List<xyz.linplayer.app.data.ExternalRating>,
     fallbackRating: Double?,
 ) {
+    val c = Lp.colors
     var expand by remember { mutableStateOf(false) }
     val displayText = remember(text, leadTitle) {
         val body = text?.trim().orEmpty()
@@ -893,7 +906,7 @@ private fun VidHubOverview(
             Text(
                 displayText,
                 Modifier.fillMaxWidth().pressable(onClick = { expand = !expand }),
-                color = Color.White.copy(alpha = 0.86f),
+                color = if (c.isDark) Color.White.copy(alpha = 0.86f) else c.fg2,
                 fontSize = 13.sp,
                 lineHeight = 19.5.sp,
                 maxLines = if (expand) Int.MAX_VALUE else 3,
@@ -906,6 +919,7 @@ private fun VidHubOverview(
                 ratings = extRatings,
                 fallbackRating = fallbackRating,
                 modifier = Modifier.fillMaxWidth(),
+                textColor = if (c.isDark) Color.White.copy(alpha = 0.90f) else c.fg.copy(alpha = 0.88f),
             )
         }
     }
@@ -1267,7 +1281,11 @@ private fun EpCard(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(12.dp))
                 .then(
-                    if (current) Modifier.border(2.dp, Color.White.copy(alpha = 0.92f), RoundedCornerShape(12.dp))
+                    if (current) Modifier.border(
+                        2.dp,
+                        if (c.isDark) Color.White.copy(alpha = 0.92f) else c.acc,
+                        RoundedCornerShape(12.dp),
+                    )
                     else Modifier.border(0.5.dp, c.line, RoundedCornerShape(12.dp))
                 ),
         ) {

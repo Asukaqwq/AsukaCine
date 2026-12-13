@@ -216,14 +216,24 @@ fun HomePage(nav: NavController) {
 
     var activeHeroBackdrop by remember { mutableStateOf<String?>(null) }
 
-    LpDarkOverlay {
-    val heroTone = rememberTone(activeHeroBackdrop, Color(0xFF1A2232))
+    val c = Lp.colors
+    val isDark = c.isDark
+    val heroTone = rememberTone(activeHeroBackdrop, if (isDark) Color(0xFF1A2232) else Color(0xFFD6DFEF))
     val cinemaBase = Color(0xFF0A0B0E)
-    val homeBgBrush = Brush.verticalGradient(
-        0.00f to androidx.compose.ui.graphics.lerp(cinemaBase, heroTone, 0.36f),
-        0.42f to androidx.compose.ui.graphics.lerp(cinemaBase, heroTone, 0.16f),
-        1.00f to cinemaBase,
-    )
+    val heroDarkToneBg = androidx.compose.ui.graphics.lerp(cinemaBase, heroTone, 0.26f)
+    val homeBgBrush = if (isDark) {
+        Brush.verticalGradient(
+            0.00f to androidx.compose.ui.graphics.lerp(cinemaBase, heroTone, 0.36f),
+            0.42f to androidx.compose.ui.graphics.lerp(cinemaBase, heroTone, 0.16f),
+            1.00f to cinemaBase,
+        )
+    } else {
+        Brush.verticalGradient(
+            0.00f to androidx.compose.ui.graphics.lerp(c.bg, heroTone, 0.14f),
+            0.46f to androidx.compose.ui.graphics.lerp(c.bg, heroTone, 0.05f),
+            1.00f to c.bg,
+        )
+    }
     LpImmersive(bar = {
         /* ☠ **胶囊必须由 Row 给它定宽**【用户定 2026-09-07】。
            原来它后面跟一个 `Spacer(weight(1f))`,自己不带权重 —— Row 先按
@@ -265,7 +275,8 @@ fun HomePage(nav: NavController) {
                 Hero(
                     block = hero,
                     list = list,
-                    toneBg = androidx.compose.ui.graphics.lerp(cinemaBase, heroTone, 0.22f),
+                    toneBg = heroDarkToneBg,
+                    roundedBottom = !isDark,
                     onActiveBackdrop = { activeHeroBackdrop = it },
                     open = open,
                 )
@@ -317,7 +328,6 @@ fun HomePage(nav: NavController) {
             item("tail") { Spacer(Modifier.height(Sp.x26)) }
         }
         }
-    }
     }
 
 }
@@ -441,6 +451,7 @@ private fun Hero(
     block: Block<List<Item>>,
     list: LazyListState,
     toneBg: Color,
+    roundedBottom: Boolean = false,
     onActiveBackdrop: (String?) -> Unit,
     open: (Item) -> Unit,
 ) {
@@ -476,7 +487,10 @@ private fun Hero(
                         translationY = off * 0.42f
                         alpha = (1f - off / (h.toPx() * 0.85f)).coerceIn(0f, 1f)
                     }
-                    .clipToBounds()
+                    .then(
+                        if (roundedBottom) Modifier.clip(RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp))
+                        else Modifier.clipToBounds()
+                    )
             ) {
                 /* ☠☠ **相邻那一页要提前composition。** `HorizontalPager` 默认
                    `beyondViewportPageCount = 0` —— 下一页是**开始滑的那一刻**才挂上去的,
