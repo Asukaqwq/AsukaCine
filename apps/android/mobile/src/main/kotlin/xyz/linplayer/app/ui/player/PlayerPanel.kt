@@ -1,27 +1,38 @@
 package xyz.linplayer.app.ui.player
 
+import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,41 +43,38 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import xyz.linplayer.app.data.Item
 import xyz.linplayer.app.data.LocalApp
+import xyz.linplayer.app.data.ToastKind
 import xyz.linplayer.app.data.arr
 import xyz.linplayer.app.data.bool
 import xyz.linplayer.app.data.boolOrNull
 import xyz.linplayer.app.data.dbl
 import xyz.linplayer.app.data.fetchSeasonEpisodesCached
-import xyz.linplayer.app.data.long
-import xyz.linplayer.app.data.strList
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
 import xyz.linplayer.app.ui.components.Dim3
-import xyz.linplayer.app.ui.components.glass
-import xyz.linplayer.app.ui.components.OptRow
 import xyz.linplayer.app.ui.components.pressable
-import xyz.linplayer.app.data.ToastKind
 import xyz.linplayer.app.ui.pages.args
-import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpDarkOverlay
-import xyz.linplayer.app.ui.theme.LpR as R
-import xyz.linplayer.app.ui.theme.Sp
+import xyz.linplayer.app.ui.theme.LpIcons
 
-/** 让开底排控件和进度条的高度。改了 OSD 底排的高度就要改它,否则面板压在进度条上。 */
-private val OsdClearance = 104.dp
+private val VidHubGreen = Color(0xFF30D158)
+private val DrawerBg = Color(0xEC0A0C10)
+private val DrawerDivider = Color.White.copy(alpha = 0.12f)
+private val DrawerPillBg = Color(0xFF2C2F36)
 
 /**
- * 播放器面板。**从侧边推入,只占屏宽 42%**,不做通栏 sheet(UI_MOBILE.md §8.1 收纳手法 4)。
- *
- * ★ 「源」把**版本 + 线路合成一个入口**:有的服务器十几个版本、三十几条线路,
- *   解法不是「给个滚动条」,是分组。
- * ★ 线路是**三态**:未探(转圈)/ 探过不通(显示「—」,**不装成 0 ms**)/ 毫秒数。
+ * VidHub 风格通高右侧半透明抽屉菜单：
+ * - 设置类入口统一收纳为顶部「视频 / 音频 / 字幕 / 弹幕」四大分页，1 次点击横向直达，不再套娃小卡片；
+ * - 选集（含长番 25 集分段跳转 + 自动定位当前集）与倍速采用同款通高右侧抽屉，整页始终处于同一视觉层级。
  */
 @Composable
 fun PlayerPanel(
@@ -78,15 +86,12 @@ fun PlayerPanel(
     duration: Double = 0.0,
     speed: Double = 1.0,
     episodes: List<Item> = emptyList(),
-    /** 这一格是插件标签时的那一行(`plugin.playerSurfaces` 的 panel),官方面板是 null。 */
     pluginPanel: xyz.linplayer.app.ui.plugin.PlayerSurfaceInfo? = null,
     pluginPanels: List<xyz.linplayer.app.ui.plugin.PlayerSurfaceInfo> = emptyList(),
     onOpen: (String) -> Unit = {},
     onFit: (VideoFit) -> Unit = {},
     onSpeed: (Double) -> Unit = {},
     onPickEpisode: (Item) -> Unit = {},
-    // 搜索弹幕是**居中大弹窗**,不塞进这个 236dp 的小面板里 ——
-    // 搜索结果是「源 → 条目 → 集数」三层,一列 236dp 摊不开
     onSearch: () -> Unit = {},
     onSkipChanged: () -> Unit = {},
     showStats: Boolean = false,
@@ -95,423 +100,164 @@ fun PlayerPanel(
 ) {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
-    val list = rememberLazyListState()
-    val c = Lp.colors
-
-    var options by remember { mutableStateOf<List<Triple<String, String?, String>>>(emptyList()) }
-    var current by remember { mutableStateOf<String?>(null) }
-    // 补帧和画质增强同在一个面板里,各自有「当前档」
-    var currentInterp by remember { mutableStateOf<String?>(null) }
-    // 核心层在安卓上拿不到窗口系统:补完超过刷新率的档由它按这个数藏掉
+    val cfg = LocalConfiguration.current
+    val portrait = cfg.orientation == Configuration.ORIENTATION_PORTRAIT
     val displayHz = androidx.compose.ui.platform.LocalView.current.display?.refreshRate ?: 0f
-    var loading by remember { mutableStateOf(true) }
 
-    LaunchedEffect(kind, itemId, episodes) {
-        loading = true; options = emptyList()
-        when (kind) {
-            "audio", "subtitle" -> if (exo != null) {
-                /* ☠☠ **Exo 内核不走 `player.tracks`。** 那条命令问的是 mpv,
-                   而 Exo 那条路上 mpv 手里根本没有这一片 —— 表现是音轨/字幕面板
-                   恒空、点了也没反应,而**一句错都不报**。轨道表要问 ExoPlayer 自己。 */
-                options = exoTracks(exo, kind)
-                current = exoCurrent(exo, kind)
-            } else {
-                // ☠ `player.tracks` 返回**裸数组**,轨道类型的字段名是 `kind` 不是 `type`。
-                //    两处都错的表现是音轨/字幕面板恒空,而且一句错都不报。
-                val t = runCatching { app.call("player.tracks") }.getOrNull()
-                val want = if (kind == "audio") "audio" else "sub"
-                // 字幕多给一项「关闭字幕」(id 空串 = 核心层设 sid=no),和 Exo 那边同一个理由
-                val off = if (want == "sub") listOf(Triple("", null, "关闭字幕")) else emptyList()
-                options = off + t.arr().mapNotNull {
-                    val o = it.obj() ?: return@mapNotNull null
-                    if (o.str("kind") != want) return@mapNotNull null
-                    Triple(
-                        o.str("id") ?: return@mapNotNull null,
-                        o.str("lang"),
-                        o.str("title") ?: o.str("lang") ?: "轨道",
-                    )
-                }
-                current = t.arr().firstOrNull { it.obj().str("kind") == want && it.obj().bool("selected") }
-                    .obj().str("id") ?: if (want == "sub") "" else null
-            }
-            "source" -> {
-                val m = runCatching { app.call("emby.itemMedia", args("item_id" to itemId)) }
-                    .getOrNull()
-                options = m.arr().mapNotNull {
-                    val o = it.obj() ?: return@mapNotNull null
-                    Triple(o.str("id") ?: return@mapNotNull null,
-                        if (o.bool("preferred")) "推荐" else null, o.str("name") ?: "版本")
-                }
-            }
-            "episodes" -> {
-                val list2 = if (episodes.isNotEmpty()) episodes else {
-                    val d = runCatching { app.call("emby.itemDetail", args("item_id" to itemId)) }
-                        .getOrNull().obj()
-                    val season = d.str("season_id")
-                    if (season != null) app.fetchSeasonEpisodesCached(season) else emptyList()
-                }
-                options = list2.map {
-                    Triple(
-                        it.id,
-                        if (it.runtimeSecs > 0) "${(it.runtimeSecs / 60).toInt()} 分钟" else null,
-                        "S${it.seasonNo ?: 1}E${it.episodeNo ?: 1} ${it.name}",
-                    )
-                }
-                current = itemId
-            }
-            "speed" -> {
-                val presets = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
-                options = presets.map { v ->
-                    val label = if (v == 1.0) "1.0x · 正常" else "${"%.2f".format(v).trimEnd('0').trimEnd('.')}x"
-                    Triple(v.toString(), null, label)
-                }
-                current = presets.minByOrNull { kotlin.math.abs(it - speed) }
-                    ?.takeIf { kotlin.math.abs(it - speed) < 0.02 }
-                    ?.toString()
-            }
-            /* 画面增强。★ **`will_run == false` 的档位不进列表**
-               ——【用户定 2026-09-04:「不生效的选项直接删掉,不要展示出来」】。
-               核心层每档都带这个判据,上一版安卓侧把它整个丢了,于是 PC 藏起来的
-               档位在手机上照样列出来,点了画面一点不变 —— 那正是用户说的
-               「完全没看出来效果」。`off` 永远留着:它是「关掉」不是一档效果。 */
-            "quality" -> {
-                val lv = runCatching { app.call("player.shaderLevels") }.getOrNull().arr()
-                options = lv.mapNotNull {
-                    val o = it.obj() ?: return@mapNotNull null
-                    val id = o.str("id") ?: return@mapNotNull null
-                    // ★ 用 boolOrNull:没这个键 = 核心层还没法判断(没在播),那就全都留着
-                    if (id != "off" && o.boolOrNull("will_run") == false) return@mapNotNull null
-                    Triple(id, o.str("group"), o.str("name") ?: "档位")
-                }
-                current = lv.firstOrNull { it.obj().bool("selected") }.obj().str("id")
-                /* 补帧【用户定 2026-09-17:画质增强 / 补帧 / SDR2HDR 分三类】。
-                   同样只列 will_run 不为 false 的档;这台手机用不了时留一行说清原因 ——
-                   OpenCL 能不能用因机型而异,整段消失的话用户只会以为是没做。 */
-                val st = runCatching {
-                    app.call("player.interpLevels", args("display_hz" to displayHz.toDouble()))
-                }.getOrNull().obj()
-                if (st != null && !st.bool("supported")) {
-                    options = options + Triple("interp:na", "补帧", st.str("reason") ?: "这台手机用不了补帧")
-                } else if (st != null) {
-                    val il = st["levels"].arr()
-                    options = options + il.mapNotNull {
-                        val o = it.obj() ?: return@mapNotNull null
-                        val id = o.str("id") ?: return@mapNotNull null
-                        if (id != "off" && o.boolOrNull("will_run") == false) return@mapNotNull null
-                        val g = o.str("group")
-                        val fps = o.str("fps")  // 在播时的实际帧数,比如 24→48 帧
-                        Triple("interp:$id", if (g.isNullOrEmpty()) "补帧" else "补帧 · $g",
-                            (o.str("name") ?: "档位") + if (fps.isNullOrEmpty()) "" else " · $fps")
-                    }
-                    currentInterp = il.firstOrNull { it.obj().bool("selected") }.obj().str("id")?.let { "interp:$it" }
-                }
-            }
-            /* 画面比例。★ 档位表由 [VideoFit] 一处定 —— 面板里再抄一遍的话,
-               加一档就得改两处,而漏掉的那处不会报错,只是少一个选项。
-               ☠ **只写档位名,不挂说明也不挂「片源未知」**【用户定 2026-09-07:
-                 「我只是切换比例而已,这个提示对这个选项没有用处」】。
-                 那行字本来是给我自己看的自检 —— 自检该进日志(`lp-exo` 已经在打了),
-                 不该摆在用户每次切比例都要读一遍的地方。 */
-            "ratio" -> {
-                options = VideoFit.entries.map { Triple(it.name, null, it.label) }
-                current = fit.name
-            }
-            /* 「更多」是**跳板**,不是设置项:选一条就换一个面板。
-               ☠ 上一版把它当设置项走 `pick`,而 pick 的 when 里根本没有 "more"
-                  这一支 —— 落到 `else -> Unit`,表现是「更多里点什么都没反应」。 */
-            "more" -> {
-                val base = listOfNotNull(
-                    Triple("audio", null, "音轨"),
-                    Triple("subtitle", null, "字幕"),
-                    Triple("source", null, "版本与线路"),
-                    Triple("ratio", null, "画面比例"),
-                    if (exo == null) Triple("quality", null, "画面增强") else null,
-                    Triple("danmaku", null, "弹幕设置"),
-                    Triple("skip", null, "跳过片头片尾"),
-                    Triple("substyle", null, "字幕样式"),
-                    Triple("stats", if (showStats) "已开启" else null, if (showStats) "隐藏实时统计" else "视频实时统计"),
-                )
-                val extras = pluginPanels.map { p ->
-                    Triple(
-                        xyz.linplayer.app.ui.plugin.pluginPanelKind(p),
-                        "插件",
-                        p.title.ifBlank { p.target },
-                    )
-                }
-                options = base + extras
-            }
-        }
-        loading = false
+    val drawerWidth = when {
+        kind == "speed" -> if (portrait) (cfg.screenWidthDp * 0.62f).dp.coerceIn(210.dp, 260.dp) else 230.dp
+        portrait -> (cfg.screenWidthDp * 0.84f).dp.coerceIn(300.dp, 400.dp)
+        else -> (cfg.screenWidthDp * 0.45f).dp.coerceIn(340.dp, 420.dp)
     }
 
-    // 字幕样式和弹幕不是「一列选项」,是开关加步进器 —— 它们不进上面那套 options 模型
-    LaunchedEffect(kind) { if (kind == "substyle" && !SubStyle.loaded.value) SubStyle.load(app) }
-    LaunchedEffect(kind) { if (kind == "danmaku") DanmakuStyle.load(app) }
-
-    val title = when {
-        pluginPanel != null -> pluginPanel.title.ifBlank { pluginPanel.target }
-        else -> when (kind) {
-            "source" -> "版本与线路"; "audio" -> "音轨"; "subtitle" -> "字幕"
-            "episodes" -> "选集"; "quality" -> "画面增强"; "danmaku" -> "弹幕"
-            "skip" -> "跳过片头片尾"; "speed" -> "倍速播放"
-            "ratio" -> "画面比例"; "substyle" -> "字幕样式"; else -> "更多"
-        }
+    // 统一设置抽屉的当前分页（视频 / 音频 / 字幕 / 弹幕）
+    val initialTab = when (kind) {
+        "audio" -> "audio"
+        "subtitle", "substyle" -> "subtitle"
+        "danmaku" -> "danmaku"
+        else -> "video"
     }
+    var activeTab by remember(kind) { mutableStateOf(initialTab) }
 
     LpDarkOverlay {
-        val dc = Lp.colors
         Box(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.24f))
-                .pointerInput(Unit) { detectTapClose(onClose) })
+            // 左侧半透明压暗幕布（点空白区即关闭抽屉）
+            Box(
+                Modifier.fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.44f))
+                    .pointerInput(Unit) { detectTapGestures { onClose() } }
+            )
+
+            // 右侧通高贴边半透明抽屉（不画割裂悬浮边框，从顶到底融于同一影院图层）
             Column(
-                Modifier.align(Alignment.BottomEnd)
-                    .safeDrawingPadding()
-                    .padding(end = Sp.x16, bottom = OsdClearance)
-                    .width(268.dp)
-                    .heightIn(max = 360.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xEB14161C))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                Modifier.align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(drawerWidth)
+                    .background(DrawerBg)
+                    .pointerInput(Unit) { detectTapGestures { /* 吞掉抽屉内空白点击，防止误穿透关闭 */ } }
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
             ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        title,
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        "关闭",
-                        Modifier.clip(RoundedCornerShape(R.pill))
-                            .pressable(onClick = onClose)
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                        color = dc.fg2,
-                        fontSize = 12.sp,
-                    )
-                }
-                Box(Modifier.fillMaxWidth().height(0.5.dp).background(Color.White.copy(alpha = 0.10f)))
-                Spacer(Modifier.height(Sp.x8))
                 when {
-                    pluginPanel != null -> xyz.linplayer.app.ui.plugin.PluginSurface(
-                        pluginPanel.pluginId, pluginPanel.target, "panel",
-                        modifier = Modifier.fillMaxWidth(),
-                        claimInitialFocus = false,
-                        focusNs = "${pluginPanel.pluginId}/${pluginPanel.target}.",
-                    )
-                    kind == "substyle" -> SubStylePanel(app, scope)
-                    kind == "danmaku" -> DanmakuPanel(app, scope, itemId, onSearch = {
-                        onClose(); onSearch()
-                    })
-                    kind == "skip" -> SkipPanel(app, scope, itemId, position, duration, onSkipChanged)
-                    loading -> Dim3("正在取…")
-                    options.isEmpty() -> Dim3("这里没有可选项", maxLines = 2)
-                    else -> LazyColumn(Modifier.fillMaxWidth(), list) {
-                        if (kind == "subtitle") item("substyle") {
-                            OptRow("字幕样式…", { onOpen("substyle") }, selected = false)
+                    pluginPanel != null -> {
+                        DrawerHeader(pluginPanel.title.ifBlank { pluginPanel.target })
+                        Spacer(Modifier.height(10.dp))
+                        xyz.linplayer.app.ui.plugin.PluginSurface(
+                            pluginPanel.pluginId, pluginPanel.target, "panel",
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            claimInitialFocus = false,
+                            focusNs = "${pluginPanel.pluginId}/${pluginPanel.target}.",
+                        )
+                    }
+
+                    kind == "episodes" -> {
+                        EpisodesDrawerContent(
+                            app = app,
+                            itemId = itemId,
+                            episodes = episodes,
+                            onPick = { ep -> onPickEpisode(ep); onClose() },
+                        )
+                    }
+
+                    kind == "speed" -> {
+                        SpeedDrawerContent(
+                            speed = speed,
+                            onSpeed = { v -> onSpeed(v); onClose() },
+                        )
+                    }
+
+                    else -> {
+                        // VidHub 标志性顶部分页栏：视频 / 音频 / 字幕 / 弹幕
+                        Row(
+                            Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            listOf(
+                                "video" to "视频",
+                                "audio" to "音频",
+                                "subtitle" to "字幕",
+                                "danmaku" to "弹幕",
+                            ).forEach { (id, label) ->
+                                val selected = activeTab == id
+                                Text(
+                                    label,
+                                    Modifier.clip(RoundedCornerShape(8.dp))
+                                        .pressable(onClick = { activeTab = id })
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    color = if (selected) VidHubGreen else Color.White.copy(alpha = 0.86f),
+                                    fontSize = 15.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                )
+                            }
                         }
-                        if (kind == "subtitle") item("audio_jump") {
-                            OptRow("切换音轨…", { onOpen("audio") }, selected = false)
-                        }
-                        items(options, key = { it.first }) { (id, badge, label) ->
-                            OptRow(label, {
-                                when {
-                                    id == "stats" -> { onToggleStats(); onClose() }
-                                    kind == "more" || id == "substyle" -> onOpen(id)
-                                    id == "interp:na" -> app.toast(label, ToastKind.Error)
-                                    kind == "ratio" -> { onFit(VideoFit.of(id)); onClose() }
-                                    kind == "speed" -> {
-                                        id.toDoubleOrNull()?.let { onSpeed(it) }
-                                        onClose()
-                                    }
-                                    kind == "episodes" -> {
-                                        val hit = episodes.firstOrNull { it.id == id }
-                                        if (hit != null) {
-                                            onPickEpisode(hit)
-                                        } else {
-                                            scope.launch { pick(app, kind, id, itemId, exo, displayHz) }
-                                        }
-                                        onClose()
-                                    }
-                                    else -> {
-                                        scope.launch { pick(app, kind, id, itemId, exo, displayHz) }
-                                        onClose()
-                                    }
-                                }
-                            }, selected = id == current || id == currentInterp, badge = badge)
+
+                        Box(Modifier.fillMaxWidth().weight(1f)) {
+                            when (activeTab) {
+                                "video" -> VideoTabContent(
+                                    app = app,
+                                    scope = scope,
+                                    itemId = itemId,
+                                    exo = exo,
+                                    fit = fit,
+                                    position = position,
+                                    duration = duration,
+                                    displayHz = displayHz,
+                                    showStats = showStats,
+                                    pluginPanels = pluginPanels,
+                                    onFit = onFit,
+                                    onSkipChanged = onSkipChanged,
+                                    onToggleStats = onToggleStats,
+                                    onOpenPlugin = { pKind -> onOpen(pKind) },
+                                )
+                                "audio" -> AudioTabContent(app, scope, itemId, exo)
+                                "subtitle" -> SubtitleTabContent(app, scope, itemId, exo)
+                                "danmaku" -> DanmakuTabContent(
+                                    app = app,
+                                    scope = scope,
+                                    itemId = itemId,
+                                    onSearch = { onClose(); onSearch() },
+                                )
+                            }
                         }
                     }
                 }
             }
         }
     }
-
-    // 打开面板要**滚动到当前项**
-    LaunchedEffect(options, current) {
-        val i = options.indexOfFirst { it.first == current }
-        if (i >= 0) list.scrollToItem(i)
-    }
 }
 
-/**
- * 字幕样式面板:大小 / 位置 / 描边 / 粗体 / 随窗口缩放。
- *
- * ☠ **用步进器不用滑块。** 滑块拖一次会往核心层灌上百次落库(每一次都写配置文件);
- *   而这几项的实际分辨率就是一档一档的 —— 谁也不会去追求 1.37 倍的字号。
- * ★ 面板底下那行说明**必须留着**:描边和粗体对 ASS 特效字幕不生效,
- *   不写的话用户会以为那两项坏了(见 [SubStyle] 类注释)。
- */
-@Composable
-private fun SubStylePanel(
-    app: xyz.linplayer.app.data.AppState,
-    scope: kotlinx.coroutines.CoroutineScope,
-) {
-    LazyColumn(Modifier.fillMaxWidth()) {
-        item("scale") {
-            StepRow("字幕大小", "%.2f×".format(SubStyle.scale.doubleValue)) { up ->
-                scope.launch {
-                    SubStyle.set(app, "scale", SubStyle.stepScale(SubStyle.scale.doubleValue, up))
-                }
-            }
-        }
-        // 步长 5:1 个单位是画面高度的 1%,一格一格挪要按几十下
-        item("pos") {
-            StepRow("字幕位置", SubStyle.position.intValue.toString()) { up ->
-                scope.launch {
-                    SubStyle.set(app, "position", SubStyle.stepPos(SubStyle.position.intValue, up))
-                }
-            }
-        }
-        item("border") {
-            StepRow("字幕描边", "%.1f".format(SubStyle.border.doubleValue)) { up ->
-                scope.launch {
-                    SubStyle.set(app, "border_size", SubStyle.stepBorder(SubStyle.border.doubleValue, up))
-                }
-            }
-        }
-        item("bold") {
-            OptRow("粗体", { scope.launch { SubStyle.set(app, "bold", !SubStyle.bold.value) } },
-                selected = SubStyle.bold.value)
-        }
-        item("bywin") {
-            OptRow("字号跟窗口缩放",
-                { scope.launch { SubStyle.set(app, "scale_by_window", !SubStyle.scaleByWindow.value) } },
-                selected = SubStyle.scaleByWindow.value)
-        }
-        item("note") {
-            Dim3("100 = 画面下沿。描边和粗体对 ASS 特效字幕不生效 —— 那种字幕自带样式。",
-                maxLines = 4)
-        }
-    }
-}
+/* ───────────────────────────── 1. 视频分页（VidHub 风格） ───────────────────────────── */
 
-/**
- * 弹幕面板:开关 / 搜索 / 九项显示设置。
- *
- * <p>以前这一格只有「打开 / 关闭」两行,而核心层十六条 `danmaku.*` 里
- * 十一条零调用 —— 搜索、选集、换源、屏蔽词在两端都没有入口。</p>
- *
- * ★ 用步进器不用滑块:滑块拖一次会往核心层灌上百次重排,而重排要遍历几千条弹幕。
- */
 @Composable
-private fun DanmakuPanel(
+private fun VideoTabContent(
     app: xyz.linplayer.app.data.AppState,
     scope: kotlinx.coroutines.CoroutineScope,
     itemId: String,
-    onSearch: () -> Unit,
-) {
-    LazyColumn(Modifier.fillMaxWidth()) {
-        item("on") {
-            OptRow("显示弹幕", {
-                scope.launch { toggleDanmaku(app, itemId, !DanmakuStyle.enabled.value) }
-            }, selected = DanmakuStyle.enabled.value)
-        }
-        item("search") { OptRow("搜索弹幕…", onSearch, selected = false) }
-        item("again") {
-            OptRow("重新匹配这一集", {
-                scope.launch { loadDanmakuFor(app, itemId, loud = true) }
-            }, selected = false)
-        }
-        // 范围是**三档枚举**不是连续值,所以是「点一下换下一档」而不是步进器
-        item("area") {
-            OptRow("滚动范围:" + DanmakuStyle.areaLabel(DanmakuStyle.area.doubleValue), {
-                scope.launch {
-                    DanmakuStyle.set(app, "area", DanmakuStyle.nextArea(DanmakuStyle.area.doubleValue))
-                }
-            }, selected = false)
-        }
-        item("scale") {
-            StepRow("弹幕缩放", "%.1f×".format(DanmakuStyle.scale.doubleValue)) { up ->
-                scope.launch { DanmakuStyle.set(app, "scale", DanmakuStyle.step(DanmakuStyle.scale.doubleValue, up, 0.1, 0.1, 3.0)) }
-            }
-        }
-        item("opacity") {
-            StepRow("透明度", "%.0f%%".format(DanmakuStyle.opacity.doubleValue * 100)) { up ->
-                scope.launch { DanmakuStyle.set(app, "opacity", DanmakuStyle.step(DanmakuStyle.opacity.doubleValue, up, 0.1, 0.1, 1.0)) }
-            }
-        }
-        item("speed") {
-            StepRow("滚动速度", "%.1f×".format(DanmakuStyle.speed.doubleValue)) { up ->
-                scope.launch { DanmakuStyle.set(app, "speed", DanmakuStyle.step(DanmakuStyle.speed.doubleValue, up, 0.1, 0.1, 3.0)) }
-            }
-        }
-        item("top") {
-            StepRow("置顶行数", DanmakuStyle.topLines.intValue.toString()) { up ->
-                scope.launch {
-                    DanmakuStyle.set(app, "top_lines",
-                        (DanmakuStyle.topLines.intValue + if (up) 1 else -1).coerceIn(0, 20))
-                }
-            }
-        }
-        item("bottom") {
-            StepRow("置底行数", DanmakuStyle.bottomLines.intValue.toString()) { up ->
-                scope.launch {
-                    DanmakuStyle.set(app, "bottom_lines",
-                        (DanmakuStyle.bottomLines.intValue + if (up) 1 else -1).coerceIn(0, 20))
-                }
-            }
-        }
-        item("merge") {
-            OptRow("合并重复弹幕",
-                { scope.launch { DanmakuStyle.set(app, "merge", !DanmakuStyle.merge.value) } },
-                selected = DanmakuStyle.merge.value)
-        }
-        item("bold") {
-            OptRow("粗体弹幕",
-                { scope.launch { DanmakuStyle.set(app, "bold", !DanmakuStyle.bold.value) } },
-                selected = DanmakuStyle.bold.value)
-        }
-        item("heat") {
-            OptRow("进度条热力图",
-                { scope.launch { DanmakuStyle.set(app, "heatmap", !DanmakuStyle.heatmap.value) } },
-                selected = DanmakuStyle.heatmap.value)
-        }
-        item("note") {
-            Dim3("行数设成 0 就是这一类不显示。屏蔽词在设置里加。", maxLines = 3)
-        }
-    }
-}
-
-@Composable
-private fun SkipPanel(
-    app: xyz.linplayer.app.data.AppState,
-    scope: kotlinx.coroutines.CoroutineScope,
-    itemId: String,
+    exo: androidx.media3.exoplayer.ExoPlayer?,
+    fit: VideoFit,
     position: Double,
     duration: Double,
-    onChanged: () -> Unit,
+    displayHz: Float,
+    showStats: Boolean,
+    pluginPanels: List<xyz.linplayer.app.ui.plugin.PlayerSurfaceInfo>,
+    onFit: (VideoFit) -> Unit,
+    onSkipChanged: () -> Unit,
+    onToggleStats: () -> Unit,
+    onOpenPlugin: (String) -> Unit,
 ) {
     var skipIntro by remember { mutableStateOf(false) }
     var skipOutro by remember { mutableStateOf(false) }
     var skipAuto by remember { mutableStateOf(false) }
     var introEnd by remember(itemId) { mutableStateOf(0) }
     var outroLen by remember(itemId) { mutableStateOf(0) }
+    var versions by remember(itemId) { mutableStateOf<List<Triple<String, String?, String>>>(emptyList()) }
+    var shaders by remember(itemId, exo) { mutableStateOf<List<Triple<String, String?, String>>>(emptyList()) }
+    var curShader by remember(itemId, exo) { mutableStateOf<String?>(null) }
+    var interps by remember(itemId, exo) { mutableStateOf<List<Triple<String, String?, String>>>(emptyList()) }
+    var curInterp by remember(itemId, exo) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(itemId) {
+    LaunchedEffect(itemId, exo) {
         val pf = runCatching { app.call("player.getPlaybackPrefs") }.getOrNull().obj()
         skipIntro = pf.bool("skip_intro")
         skipOutro = pf.bool("skip_outro")
@@ -523,15 +269,55 @@ private fun SkipPanel(
             introEnd = (r.dbl("intro_end") ?: 0.0).toInt().coerceAtLeast(0)
             outroLen = (r.dbl("outro_len") ?: 0.0).toInt().coerceAtLeast(0)
         }
+
+        val m = runCatching { app.call("emby.itemMedia", args("item_id" to itemId)) }.getOrNull()
+        versions = m.arr().mapNotNull {
+            val o = it.obj() ?: return@mapNotNull null
+            Triple(
+                o.str("id") ?: return@mapNotNull null,
+                if (o.bool("preferred")) "推荐" else null,
+                o.str("name") ?: "版本",
+            )
+        }
+
+        if (exo == null) {
+            val lv = runCatching { app.call("player.shaderLevels") }.getOrNull().arr()
+            shaders = lv.mapNotNull {
+                val o = it.obj() ?: return@mapNotNull null
+                val id = o.str("id") ?: return@mapNotNull null
+                if (id != "off" && o.boolOrNull("will_run") == false) return@mapNotNull null
+                Triple(id, o.str("group"), o.str("name") ?: "档位")
+            }
+            curShader = lv.firstOrNull { it.obj().bool("selected") }.obj().str("id")
+
+            val st = runCatching {
+                app.call("player.interpLevels", args("display_hz" to displayHz.toDouble()))
+            }.getOrNull().obj()
+            if (st != null && st.bool("supported")) {
+                val il = st["levels"].arr()
+                interps = il.mapNotNull {
+                    val o = it.obj() ?: return@mapNotNull null
+                    val id = o.str("id") ?: return@mapNotNull null
+                    if (id != "off" && o.boolOrNull("will_run") == false) return@mapNotNull null
+                    val fps = o.str("fps")
+                    Triple(id, o.str("group"), (o.str("name") ?: "档位") + if (fps.isNullOrEmpty()) "" else " · $fps")
+                }
+                curInterp = il.firstOrNull { it.obj().bool("selected") }.obj().str("id")
+            }
+        }
     }
 
-    fun fmtSec(s: Int): String = if (s <= 0) "未设" else "%02d:%02d".format(s / 60, s % 60)
-
-    fun savePref(k: String, v: Boolean) {
+    fun saveSkipAuto(enable: Boolean) {
+        skipIntro = enable
+        skipOutro = enable
+        skipAuto = enable
         scope.launch {
-            runCatching { app.call("player.setPlaybackPrefs", args(k to v)) }
-                .onSuccess { onChanged() }
-                .onFailure { app.report(it) }
+            runCatching {
+                app.call(
+                    "player.setPlaybackPrefs",
+                    args("skip_intro" to enable, "skip_outro" to enable, "skip_auto" to enable),
+                )
+            }.onSuccess { onSkipChanged() }.onFailure { app.report(it) }
         }
     }
 
@@ -553,154 +339,745 @@ private fun SkipPanel(
                     ),
                 )
             }.onSuccess {
-                onChanged()
+                onSkipChanged()
                 if (msg != null) app.toast(msg, ToastKind.Ok)
             }.onFailure { app.report(it) }
         }
     }
 
-    LazyColumn(Modifier.fillMaxWidth()) {
-        item("sw_intro") {
-            OptRow("跳过片头", {
-                skipIntro = !skipIntro
-                savePref("skip_intro", skipIntro)
-            }, selected = skipIntro)
-        }
-        item("sw_outro") {
-            OptRow("跳过片尾", {
-                skipOutro = !skipOutro
-                savePref("skip_outro", skipOutro)
-            }, selected = skipOutro)
-        }
-        item("sw_auto") {
-            OptRow("到了就自己跳", {
-                skipAuto = !skipAuto
-                savePref("skip_auto", skipAuto)
-            }, selected = skipAuto)
-        }
-        item("intro_step") {
-            StepRow("片头结束", fmtSec(introEnd)) { up ->
-                saveRange(introEnd + if (up) 5 else -5, outroLen)
-            }
-        }
-        item("intro_now") {
-            OptRow("片头结束设为当前 (${fmtSec(position.toInt())})", {
-                val p = position.toInt().coerceAtLeast(1)
-                if (!skipIntro) {
-                    skipIntro = true
-                    savePref("skip_intro", true)
-                }
-                saveRange(p, outroLen, "本剧片头已设为 ${fmtSec(p)}")
-            }, selected = false)
-        }
-        item("outro_step") {
-            StepRow("片尾时长", if (outroLen <= 0) "未设" else "${outroLen}秒") { up ->
-                saveRange(introEnd, outroLen + if (up) 5 else -5)
-            }
-        }
-        item("outro_now") {
-            val rem = (duration - position).toInt().coerceAtLeast(0)
-            OptRow("片尾时长设为剩余 (${rem}秒)", {
-                if (rem > 0) {
-                    if (!skipOutro) {
-                        skipOutro = true
-                        savePref("skip_outro", true)
-                    }
-                    saveRange(introEnd, rem, "本剧片尾已设为 ${rem}秒")
-                }
-            }, selected = false)
-        }
-        item("clear") {
-            OptRow("清除本剧手动设定", {
-                saveRange(0, 0, "已清除本剧片头片尾设定")
-            }, selected = false)
-        }
-        item("tip") {
-            Dim3("按整部剧保存，设一次全剧通用。", maxLines = 2)
-        }
-    }
-}
-
-
-
-/**
- * 一行步进器:标签 + 读数 + 两个键。
- *
- * ★ 两个键的命中区拉到 36dp:面板本身只有 236dp 宽,按 12sp 的字面大小去点
- *   在播放页(手指、还常常在动)上是点不中的。
- */
-@Composable
-private fun StepRow(label: String, readout: String, onStep: (Boolean) -> Unit) {
-    androidx.compose.foundation.layout.Row(
-        Modifier.fillMaxWidth().padding(vertical = Sp.x2),
-        verticalAlignment = Alignment.CenterVertically,
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Dim3(label, Modifier.weight(1f))
-        StepKey("−") { onStep(false) }
-        androidx.compose.material3.Text(
-            readout, Modifier.width(56.dp),
-            color = Lp.colors.fg, fontSize = 13.sp,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        // 1) 屏幕宽高比（VidHub 同款横向选项）
+        item("ratio") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("屏幕宽高比", color = Color.White.copy(alpha = 0.56f), fontSize = 13.sp)
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    VideoFit.entries.forEach { f ->
+                        val on = f == fit
+                        Text(
+                            f.label,
+                            Modifier.clip(RoundedCornerShape(8.dp))
+                                .pressable(onClick = { onFit(f) })
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            color = if (on) VidHubGreen else Color.White.copy(alpha = 0.90f),
+                            fontSize = 14.5.sp,
+                            fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+        }
+
+        item("div1") { DrawerLine() }
+
+        // 2) 自动跳过片头片尾开关
+        item("skip_auto") {
+            val allOn = skipIntro && skipOutro && skipAuto
+            VidHubSwitchRow("自动跳过片头片尾", allOn) { saveSkipAuto(it) }
+        }
+
+        item("div2") { DrawerLine() }
+
+        // 3) 自定义片头秒数（完全复刻 VidHub：标题 + 右侧「使用当前时间」+ 下行数字框与 − | + 步进胶囊）
+        item("skip_intro_sec") {
+            VidHubSecAdjustBlock(
+                label = "自定义片头秒数",
+                valueText = "${introEnd}s",
+                onUseCurrent = {
+                    val p = position.toInt().coerceAtLeast(1)
+                    if (!skipIntro) {
+                        skipIntro = true
+                        scope.launch { runCatching { app.call("player.setPlaybackPrefs", args("skip_intro" to true)) } }
+                    }
+                    saveRange(p, outroLen, "本剧片头已设为 ${p} 秒")
+                },
+                onMinus = { saveRange(introEnd - 5, outroLen) },
+                onPlus = { saveRange(introEnd + 5, outroLen) },
+            )
+        }
+
+        // 4) 自定义片尾秒数
+        item("skip_outro_sec") {
+            VidHubSecAdjustBlock(
+                label = "自定义片尾秒数",
+                valueText = "${outroLen}s",
+                onUseCurrent = {
+                    val rem = (duration - position).toInt().coerceAtLeast(0)
+                    if (rem > 0) {
+                        if (!skipOutro) {
+                            skipOutro = true
+                            scope.launch { runCatching { app.call("player.setPlaybackPrefs", args("skip_outro" to true)) } }
+                        }
+                        saveRange(introEnd, rem, "本剧片尾已设为 ${rem} 秒")
+                    }
+                },
+                onMinus = { saveRange(introEnd, outroLen - 5) },
+                onPlus = { saveRange(introEnd, outroLen + 5) },
+            )
+        }
+
+        item("div3") { DrawerLine() }
+
+        // 5) 视频实时统计开关
+        item("stats") {
+            VidHubSwitchRow("视频实时统计", showStats) { onToggleStats() }
+        }
+
+        // 6) 版本切换（多版本时显示）
+        if (versions.size > 1) {
+            item("div_ver") { DrawerLine() }
+            item("versions") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("版本与片源", color = Color.White.copy(alpha = 0.56f), fontSize = 13.sp)
+                    versions.forEach { (id, badge, label) ->
+                        DrawerOptionRow(label = label, badge = badge, selected = false) {
+                            scope.launch {
+                                runCatching { app.call("player.play", args("item_id" to itemId, "media_source_id" to id)) }
+                                    .onFailure { app.report(it) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 7) 画面增强 & 补帧（仅 mpv 内核）
+        if (exo == null && (shaders.isNotEmpty() || interps.isNotEmpty())) {
+            item("div_enh") { DrawerLine() }
+            if (shaders.isNotEmpty()) {
+                item("shaders") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("画面增强", color = Color.White.copy(alpha = 0.56f), fontSize = 13.sp)
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            shaders.forEach { (id, _, label) ->
+                                val on = id == curShader
+                                DrawerPillChip(label, on) {
+                                    curShader = id
+                                    scope.launch {
+                                        val res = runCatching { app.call("player.setShaderLevel", args("level" to id)) }
+                                            .getOrNull().obj()
+                                        if (res.bool("reverted")) {
+                                            app.toast(res.str("note") ?: "这档在当前设备上跑不起来", ToastKind.Error)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (interps.isNotEmpty()) {
+                item("interps") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("视频补帧", color = Color.White.copy(alpha = 0.56f), fontSize = 13.sp)
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            interps.forEach { (id, _, label) ->
+                                val on = id == curInterp
+                                DrawerPillChip(label, on) {
+                                    curInterp = id
+                                    scope.launch {
+                                        val res = runCatching {
+                                            app.call("player.setInterpLevel", args("level" to id, "display_hz" to displayHz.toDouble()))
+                                        }.getOrNull().obj()
+                                        if (res.bool("reverted")) app.toast(res.str("note") ?: "补帧开不了", ToastKind.Error)
+                                        else if (id != "off") app.toast("补帧已开启，光流启动需要一两秒", ToastKind.Ok)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (pluginPanels.isNotEmpty()) {
+            item("div_plg") { DrawerLine() }
+            items(pluginPanels, key = { "plg_${it.pluginId}_${it.target}" }) { p ->
+                DrawerOptionRow(p.title.ifBlank { p.target }, badge = "插件", selected = false) {
+                    onOpenPlugin(xyz.linplayer.app.ui.plugin.pluginPanelKind(p))
+                }
+            }
+        }
+
+        item("tail_pad") { Spacer(Modifier.height(10.dp)) }
+    }
+}
+
+/* ───────────────────────────── 2. 音频分页 ───────────────────────────── */
+
+@Composable
+private fun AudioTabContent(
+    app: xyz.linplayer.app.data.AppState,
+    scope: kotlinx.coroutines.CoroutineScope,
+    itemId: String,
+    exo: androidx.media3.exoplayer.ExoPlayer?,
+) {
+    var options by remember(itemId) { mutableStateOf<List<Triple<String, String?, String>>>(emptyList()) }
+    var current by remember(itemId) { mutableStateOf<String?>(null) }
+    var loading by remember(itemId) { mutableStateOf(true) }
+
+    LaunchedEffect(itemId, exo) {
+        loading = true
+        if (exo != null) {
+            options = exoTracks(exo, "audio")
+            current = exoCurrent(exo, "audio")
+        } else {
+            val t = runCatching { app.call("player.tracks") }.getOrNull()
+            options = t.arr().mapNotNull {
+                val o = it.obj() ?: return@mapNotNull null
+                if (o.str("kind") != "audio") return@mapNotNull null
+                Triple(
+                    o.str("id") ?: return@mapNotNull null,
+                    o.str("lang"),
+                    o.str("title") ?: o.str("lang") ?: "音轨",
+                )
+            }
+            current = t.arr().firstOrNull { it.obj().str("kind") == "audio" && it.obj().bool("selected") }
+                .obj().str("id")
+        }
+        loading = false
+    }
+
+    when {
+        loading -> Dim3("正在加载音轨…")
+        options.isEmpty() -> Dim3("当前视频没有可切换的音轨")
+        else -> LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            items(options, key = { it.first }) { (id, badge, label) ->
+                DrawerOptionRow(label = label, badge = badge, selected = id == current) {
+                    current = id
+                    scope.launch {
+                        if (exo != null) runCatching { exoPick(exo, "audio", id) }.onFailure { app.report(it) }
+                        else runCatching { app.call("player.setTrack", args("kind" to "audio", "id" to id)) }.onFailure { app.report(it) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* ───────────────────────────── 3. 字幕分页（含样式直调） ───────────────────────────── */
+
+@Composable
+private fun SubtitleTabContent(
+    app: xyz.linplayer.app.data.AppState,
+    scope: kotlinx.coroutines.CoroutineScope,
+    itemId: String,
+    exo: androidx.media3.exoplayer.ExoPlayer?,
+) {
+    var options by remember(itemId) { mutableStateOf<List<Triple<String, String?, String>>>(emptyList()) }
+    var current by remember(itemId) { mutableStateOf<String?>(null) }
+    var loading by remember(itemId) { mutableStateOf(true) }
+
+    LaunchedEffect(itemId, exo) {
+        loading = true
+        if (!SubStyle.loaded.value) SubStyle.load(app)
+        if (exo != null) {
+            options = exoTracks(exo, "subtitle")
+            current = exoCurrent(exo, "subtitle")
+        } else {
+            val t = runCatching { app.call("player.tracks") }.getOrNull()
+            val off = listOf(Triple("", null, "关闭字幕"))
+            options = off + t.arr().mapNotNull {
+                val o = it.obj() ?: return@mapNotNull null
+                if (o.str("kind") != "sub") return@mapNotNull null
+                Triple(
+                    o.str("id") ?: return@mapNotNull null,
+                    o.str("lang"),
+                    o.str("title") ?: o.str("lang") ?: "字幕",
+                )
+            }
+            current = t.arr().firstOrNull { it.obj().str("kind") == "sub" && it.obj().bool("selected") }
+                .obj().str("id") ?: ""
+        }
+        loading = false
+    }
+
+    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item("tracks_hdr") {
+            Text("字幕轨道", color = Color.White.copy(alpha = 0.56f), fontSize = 13.sp)
+        }
+        if (loading) {
+            item("loading") { Dim3("正在加载字幕…") }
+        } else {
+            items(options, key = { "sub_${it.first}" }) { (id, badge, label) ->
+                DrawerOptionRow(label = label, badge = badge, selected = id == current) {
+                    current = id
+                    scope.launch {
+                        if (exo != null) runCatching { exoPick(exo, "subtitle", id) }.onFailure { app.report(it) }
+                        else runCatching { app.call("player.setTrack", args("kind" to "sub", "id" to id)) }.onFailure { app.report(it) }
+                    }
+                }
+            }
+        }
+
+        item("div_style") { DrawerLine() }
+        item("style_hdr") {
+            Text("字幕样式", color = Color.White.copy(alpha = 0.56f), fontSize = 13.sp)
+        }
+        item("sub_scale") {
+            VidHubInlineStepper("字幕大小", "%.2f×".format(SubStyle.scale.doubleValue)) { up ->
+                scope.launch { SubStyle.set(app, "scale", SubStyle.stepScale(SubStyle.scale.doubleValue, up)) }
+            }
+        }
+        item("sub_pos") {
+            VidHubInlineStepper("字幕位置", SubStyle.position.intValue.toString()) { up ->
+                scope.launch { SubStyle.set(app, "position", SubStyle.stepPos(SubStyle.position.intValue, up)) }
+            }
+        }
+        item("sub_border") {
+            VidHubInlineStepper("字幕描边", "%.1f".format(SubStyle.border.doubleValue)) { up ->
+                scope.launch { SubStyle.set(app, "border_size", SubStyle.stepBorder(SubStyle.border.doubleValue, up)) }
+            }
+        }
+        item("sub_bold") {
+            VidHubSwitchRow("粗体字幕", SubStyle.bold.value) {
+                scope.launch { SubStyle.set(app, "bold", it) }
+            }
+        }
+        item("sub_bywin") {
+            VidHubSwitchRow("字号随画面缩放", SubStyle.scaleByWindow.value) {
+                scope.launch { SubStyle.set(app, "scale_by_window", it) }
+            }
+        }
+        item("sub_note") {
+            Dim3("描边与粗体对自带样式的 ASS 特效字幕不生效。", maxLines = 2)
+        }
+        item("sub_tail") { Spacer(Modifier.height(10.dp)) }
+    }
+}
+
+/* ───────────────────────────── 4. 弹幕分页 ───────────────────────────── */
+
+@Composable
+private fun DanmakuTabContent(
+    app: xyz.linplayer.app.data.AppState,
+    scope: kotlinx.coroutines.CoroutineScope,
+    itemId: String,
+    onSearch: () -> Unit,
+) {
+    LaunchedEffect(Unit) { DanmakuStyle.load(app) }
+
+    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item("dm_on") {
+            VidHubSwitchRow("显示弹幕", DanmakuStyle.enabled.value) {
+                scope.launch { toggleDanmaku(app, itemId, it) }
+            }
+        }
+        item("dm_actions") {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DrawerOutlineBtn("搜索弹幕", Modifier.weight(1f), onClick = onSearch)
+                DrawerOutlineBtn("重新匹配本集", Modifier.weight(1f)) {
+                    scope.launch { loadDanmakuFor(app, itemId, loud = true) }
+                }
+            }
+        }
+        item("dm_div1") { DrawerLine() }
+        item("dm_area") {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("滚动范围", color = Color.White.copy(alpha = 0.90f), fontSize = 14.sp)
+                Text(
+                    DanmakuStyle.areaLabel(DanmakuStyle.area.doubleValue),
+                    Modifier.clip(RoundedCornerShape(8.dp))
+                        .background(DrawerPillBg)
+                        .pressable(onClick = {
+                            scope.launch {
+                                DanmakuStyle.set(app, "area", DanmakuStyle.nextArea(DanmakuStyle.area.doubleValue))
+                            }
+                        })
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    color = VidHubGreen,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        item("dm_scale") {
+            VidHubInlineStepper("弹幕缩放", "%.1f×".format(DanmakuStyle.scale.doubleValue)) { up ->
+                scope.launch { DanmakuStyle.set(app, "scale", DanmakuStyle.step(DanmakuStyle.scale.doubleValue, up, 0.1, 0.1, 3.0)) }
+            }
+        }
+        item("dm_opacity") {
+            VidHubInlineStepper("透明度", "%.0f%%".format(DanmakuStyle.opacity.doubleValue * 100)) { up ->
+                scope.launch { DanmakuStyle.set(app, "opacity", DanmakuStyle.step(DanmakuStyle.opacity.doubleValue, up, 0.1, 0.1, 1.0)) }
+            }
+        }
+        item("dm_speed") {
+            VidHubInlineStepper("滚动速度", "%.1f×".format(DanmakuStyle.speed.doubleValue)) { up ->
+                scope.launch { DanmakuStyle.set(app, "speed", DanmakuStyle.step(DanmakuStyle.speed.doubleValue, up, 0.1, 0.1, 3.0)) }
+            }
+        }
+        item("dm_top") {
+            VidHubInlineStepper("置顶行数", DanmakuStyle.topLines.intValue.toString()) { up ->
+                scope.launch {
+                    DanmakuStyle.set(app, "top_lines", (DanmakuStyle.topLines.intValue + if (up) 1 else -1).coerceIn(0, 20))
+                }
+            }
+        }
+        item("dm_bottom") {
+            VidHubInlineStepper("置底行数", DanmakuStyle.bottomLines.intValue.toString()) { up ->
+                scope.launch {
+                    DanmakuStyle.set(app, "bottom_lines", (DanmakuStyle.bottomLines.intValue + if (up) 1 else -1).coerceIn(0, 20))
+                }
+            }
+        }
+        item("dm_div2") { DrawerLine() }
+        item("dm_merge") {
+            VidHubSwitchRow("合并重复弹幕", DanmakuStyle.merge.value) {
+                scope.launch { DanmakuStyle.set(app, "merge", it) }
+            }
+        }
+        item("dm_bold") {
+            VidHubSwitchRow("粗体弹幕", DanmakuStyle.bold.value) {
+                scope.launch { DanmakuStyle.set(app, "bold", it) }
+            }
+        }
+        item("dm_heat") {
+            VidHubSwitchRow("进度条热力图", DanmakuStyle.heatmap.value) {
+                scope.launch { DanmakuStyle.set(app, "heatmap", it) }
+            }
+        }
+        item("dm_tail") { Spacer(Modifier.height(10.dp)) }
+    }
+}
+
+/* ───────────────────────────── 5. 选集专用抽屉（含 25 集分段跳转） ───────────────────────────── */
+
+@Composable
+private fun EpisodesDrawerContent(
+    app: xyz.linplayer.app.data.AppState,
+    itemId: String,
+    episodes: List<Item>,
+    onPick: (Item) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    var list by remember(itemId, episodes) { mutableStateOf(episodes) }
+    var loading by remember(itemId, episodes) { mutableStateOf(episodes.isEmpty()) }
+
+    LaunchedEffect(itemId, episodes) {
+        if (episodes.isNotEmpty()) {
+            list = episodes
+            loading = false
+            return@LaunchedEffect
+        }
+        loading = true
+        val d = runCatching { app.call("emby.itemDetail", args("item_id" to itemId)) }.getOrNull().obj()
+        val season = d.str("season_id")
+        if (season != null) list = app.fetchSeasonEpisodesCached(season)
+        loading = false
+    }
+
+    LaunchedEffect(list, itemId) {
+        val idx = list.indexOfFirst { it.id == itemId }
+        if (idx >= 0) listState.scrollToItem(idx)
+    }
+
+    val chunkSize = 25
+    val chunkCount = if (list.isEmpty()) 0 else (list.size + chunkSize - 1) / chunkSize
+    val activeChunk by remember(list) {
+        derivedStateOf {
+            if (list.isEmpty()) 0
+            else (listState.firstVisibleItemIndex / chunkSize).coerceIn(0, (chunkCount - 1).coerceAtLeast(0))
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("选集", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            if (list.isNotEmpty()) {
+                Text("共 ${list.size} 集", color = Color.White.copy(alpha = 0.56f), fontSize = 12.5.sp)
+            }
+        }
+
+        if (chunkCount > 1) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                repeat(chunkCount) { ci ->
+                    val sNo = ci * chunkSize + 1
+                    val eNo = minOf((ci + 1) * chunkSize, list.size)
+                    DrawerPillChip("$sNo-$eNo", ci == activeChunk) {
+                        scope.launch { listState.animateScrollToItem(ci * chunkSize) }
+                    }
+                }
+            }
+        }
+
+        DrawerLine()
+        Spacer(Modifier.height(8.dp))
+
+        when {
+            loading -> Dim3("正在加载分集…")
+            list.isEmpty() -> Dim3("暂无分集列表")
+            else -> LazyColumn(
+                Modifier.fillMaxWidth().weight(1f),
+                state = listState,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                items(list, key = { it.id }) { ep ->
+                    val isCur = ep.id == itemId
+                    val epTag = "S${ep.seasonNo ?: 1}E${ep.episodeNo ?: 1}"
+                    val dur = if (ep.runtimeSecs > 0) "${(ep.runtimeSecs / 60).toInt()} 分钟" else null
+                    DrawerOptionRow(
+                        label = "$epTag · ${ep.name}",
+                        badge = if (ep.played && !isCur) "已看" else dur,
+                        selected = isCur,
+                    ) { onPick(ep) }
+                }
+            }
+        }
+    }
+}
+
+/* ───────────────────────────── 6. 倍速专用抽屉 ───────────────────────────── */
+
+@Composable
+private fun SpeedDrawerContent(
+    speed: Double,
+    onSpeed: (Double) -> Unit,
+) {
+    val presets = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
+    Column(Modifier.fillMaxSize()) {
+        DrawerHeader("倍速播放")
+        Spacer(Modifier.height(8.dp))
+        DrawerLine()
+        Spacer(Modifier.height(6.dp))
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            items(presets, key = { it.toString() }) { v ->
+                val selected = kotlin.math.abs(v - speed) < 0.02
+                val label = if (v == 1.0) "1.0x  正常" else "${"%.2f".format(v).trimEnd('0').trimEnd('.')}x"
+                DrawerOptionRow(label = label, badge = null, selected = selected) { onSpeed(v) }
+            }
+        }
+    }
+}
+
+/* ───────────────────────────── 通用 VidHub 抽屉原子控件 ───────────────────────────── */
+
+@Composable
+private fun DrawerHeader(title: String) {
+    Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+}
+
+@Composable
+private fun DrawerLine() {
+    Box(Modifier.fillMaxWidth().height(0.6.dp).background(DrawerDivider))
+}
+
+@Composable
+private fun VidHubSwitchRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            label,
+            color = Color.White.copy(alpha = 0.92f),
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.Medium,
         )
-        StepKey("+") { onStep(true) }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = VidHubGreen,
+                uncheckedThumbColor = Color.White.copy(alpha = 0.85f),
+                uncheckedTrackColor = Color.White.copy(alpha = 0.22f),
+                uncheckedBorderColor = Color.Transparent,
+            ),
+        )
+    }
+}
+
+/** VidHub 风格「自定义片头/片尾秒数」块：上行标题 +「使用当前时间」描边按钮，下行数值胶囊 + `− | +` 分段胶囊。 */
+@Composable
+private fun VidHubSecAdjustBlock(
+    label: String,
+    valueText: String,
+    onUseCurrent: () -> Unit,
+    onMinus: () -> Unit,
+    onPlus: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(label, color = Color.White.copy(alpha = 0.92f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            DrawerOutlineBtn("使用当前时间", onClick = onUseCurrent)
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier.width(74.dp).height(34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(DrawerPillBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(valueText, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Row(
+                Modifier.height(34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(DrawerPillBg),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.width(44.dp).fillMaxHeight().pressable(onClick = onMinus),
+                    contentAlignment = Alignment.Center,
+                ) { Text("−", color = Color.White, fontSize = 18.sp) }
+                Box(Modifier.width(0.8.dp).height(18.dp).background(Color.White.copy(alpha = 0.16f)))
+                Box(
+                    Modifier.width(44.dp).fillMaxHeight().pressable(onClick = onPlus),
+                    contentAlignment = Alignment.Center,
+                ) { Text("+", color = Color.White, fontSize = 17.sp) }
+            }
+        }
     }
 }
 
 @Composable
-private fun StepKey(glyph: String, onClick: () -> Unit) = Box(
-    // pressable 是全站统一的那个(带按压反馈),不自己再搭一套
-    Modifier.width(36.dp).height(36.dp).pressable(onClick, null),
-    contentAlignment = Alignment.Center,
-) {
-    androidx.compose.material3.Text(glyph, color = Lp.colors.fg, fontSize = 16.sp)
-}
-
-private suspend fun pick(
-    app: xyz.linplayer.app.data.AppState, kind: String, id: String, itemId: String,
-    exo: androidx.media3.exoplayer.ExoPlayer? = null,
-    displayHz: Float = 0f,
-) {
-    if (exo != null && (kind == "audio" || kind == "subtitle")) {
-        runCatching { exoPick(exo, kind, id) }.onFailure { app.report(it) }
-        return
-    }
-    runCatching {
-        when (kind) {
-            "audio" -> app.call("player.setTrack", args("kind" to "audio", "id" to id))
-            "subtitle" -> app.call("player.setTrack", args("kind" to "sub", "id" to id))
-            "source" -> app.call("player.play", args("item_id" to itemId, "media_source_id" to id))
-            "episodes" -> app.call("player.play", args("item_id" to id))
-            /* ★ 超分**必须看返回体**:`setShaderLevel` 在着色器跑不起来时会
-               自己退回关闭并带上 `reverted` —— 不看就是「界面说已启用、实际是关的」,
-               本仓最贵的那类 bug。核心层把原因写在 note 里,原样转给用户。 */
-            // 补帧。挂上只说明滤镜收下了;跑不动由 player.interpReverted 事件回来说(PlayerPage 订阅)
-            "quality" -> if (id.startsWith("interp:")) {
-                val level = id.removePrefix("interp:")
-                val r = app.call("player.setInterpLevel",
-                    args("level" to level, "display_hz" to displayHz.toDouble())).obj()
-                if (r.bool("reverted")) app.toast(r.str("note") ?: "补帧开不了", ToastKind.Error)
-                else if (level != "off") app.toast("补帧已开启,光流起来要一两秒")
-            } else {
-                val r = app.call("player.setShaderLevel", args("level" to id)).obj()
-                if (r.bool("reverted")) {
-                    app.toast(r.str("note") ?: "这档在你这台机器上跑不起来", ToastKind.Error)
-                }
+private fun VidHubInlineStepper(label: String, valueText: String, onStep: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, color = Color.White.copy(alpha = 0.90f), fontSize = 14.sp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                valueText,
+                Modifier.width(54.dp),
+                color = Color.White.copy(alpha = 0.90f),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+            Row(
+                Modifier.height(32.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(DrawerPillBg),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.width(38.dp).fillMaxHeight().pressable(onClick = { onStep(false) }),
+                    contentAlignment = Alignment.Center,
+                ) { Text("−", color = Color.White, fontSize = 17.sp) }
+                Box(Modifier.width(0.8.dp).height(16.dp).background(Color.White.copy(alpha = 0.16f)))
+                Box(
+                    Modifier.width(38.dp).fillMaxHeight().pressable(onClick = { onStep(true) }),
+                    contentAlignment = Alignment.Center,
+                ) { Text("+", color = Color.White, fontSize = 16.sp) }
             }
-            else -> Unit
         }
-    }.onFailure { app.report(it) }
+    }
 }
 
-/**
- * 匹配本片弹幕并灌进播放器。
- *
- * ★ 匹配不上**不弹错**:九成片子本来就没有弹幕,弹一次错等于骂用户一次。
- *   `danmaku.autoLoad` 分不够时返回 null,那是正常结果不是失败。
- */
-/**
- * 起播时的弹幕。**换一集必须先清**:核心层存的是上一集的语料,
- * 这一集匹配不上时它会原样留着 —— 表现是新一集播着上一集的弹幕。
- */
-private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectTapClose(onClose: () -> Unit) {
-    detectTapGestures { onClose() }
+@Composable
+private fun DrawerOutlineBtn(label: String, m: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        m.height(32.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .border(0.8.dp, Color.White.copy(alpha = 0.36f), RoundedCornerShape(8.dp))
+            .pressable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = Color.White.copy(alpha = 0.92f), fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun DrawerPillChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.height(30.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) VidHubGreen.copy(alpha = 0.20f) else DrawerPillBg)
+            .border(
+                0.8.dp,
+                if (selected) VidHubGreen else Color.Transparent,
+                RoundedCornerShape(8.dp),
+            )
+            .pressable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = if (selected) VidHubGreen else Color.White.copy(alpha = 0.88f),
+            fontSize = 12.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun DrawerOptionRow(
+    label: String,
+    badge: String?,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) VidHubGreen.copy(alpha = 0.14f) else Color.Transparent)
+            .pressable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            label,
+            Modifier.weight(1f),
+            color = if (selected) VidHubGreen else Color.White.copy(alpha = 0.90f),
+            fontSize = 14.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!badge.isNullOrBlank()) {
+            Text(
+                badge,
+                color = if (selected) VidHubGreen.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.48f),
+                fontSize = 11.5.sp,
+                maxLines = 1,
+            )
+        }
+        if (selected) {
+            Icon(LpIcons.check, null, Modifier.size(16.dp), tint = VidHubGreen)
+        }
+    }
 }
