@@ -61,8 +61,10 @@ import xyz.linplayer.app.data.Account
 import xyz.linplayer.app.data.Block
 import xyz.linplayer.app.data.Item
 import xyz.linplayer.app.data.LocalApp
+import xyz.linplayer.app.data.MetaCache
 import xyz.linplayer.app.data.View
 import xyz.linplayer.app.data.block
+import xyz.linplayer.app.data.cachedBlock
 import xyz.linplayer.app.data.keepState
 import xyz.linplayer.app.data.ToastKind
 import xyz.linplayer.app.data.arr
@@ -128,6 +130,7 @@ fun HomePage(nav: NavController) {
     var collections by keepState<Block<List<Item>>>("home.collections") { Block.Loading }
     var accounts by keepState<List<Account>>("home.accounts") { emptyList() }
     var reload by remember { mutableStateOf(0) }
+    var forceTick by remember { mutableStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
     /* 插件声明的首页栏目(SPEC 6.1,D156 D303)。
        ☠ 这张表以前**声明了没人画** —— 插件写了 homeSections,核心层没有取它的命令,
@@ -141,25 +144,48 @@ fun HomePage(nav: NavController) {
     /** 顶栏那颗胶囊点开的**服务器选择弹窗**。全站没有 bottom sheet,一律居中弹窗。 */
     var pickServer by remember { mutableStateOf(false) }
 
-    // 每一块自己一个 launch:一块回来就画一块,谁也不等谁。coroutineScope 等待全部完成后自动收起下拉刷新指示器。
-    LaunchedEffect(reload) {
-        if (reload == 0 && views is Block.Ok) {
+    // 每一块独立走持久化磁盘 MetaCache + SWR 后台静默更新：
+    // 杀后台冷启动也能 ~2ms 秒显本地缓存，新鲜期内 0 次请求极空间；仅下拉刷新/切服时强制全量重拉。
+    LaunchedEffect(reload, forceTick) {
+        val forceAll = forceTick > 0 && refreshing
+        if (reload == 0 && forceTick == 0 && views is Block.Ok) {
             refreshing = false
             return@LaunchedEffect
         }
         try {
             coroutineScope {
-                launch { hero = app.block("emby.listRandom", args("limit" to 5)).map { Item.list(it) } }
-                launch { resume = app.block("emby.listResume", args("limit" to 12)).map { Item.list(it) } }
-                launch { nextUp = app.block("emby.listNextUp", args("limit" to 20)).map { Item.list(it) } }
-                launch { collections = app.block("emby.listCollections").map { Item.list(it) } }
+                launch {
+                    hero = app.cachedBlock(
+                        "home:hero", 600_000L, "emby.listRandom", args("limit" to 5), forceAll,
+                    ) { fresh -> hero = Block.Ok(Item.list(fresh)) }.map { Item.list(it) }
+                }
+                launch {
+                    resume = app.cachedBlock(
+                        "home:resume", 45_000L, "emby.listResume", args("limit" to 12), forceAll || reload > 0,
+                    ) { fresh -> resume = Block.Ok(Item.list(fresh)) }.map { Item.list(it) }
+                }
+                launch {
+                    nextUp = app.cachedBlock(
+                        "home:nextup", 90_000L, "emby.listNextUp", args("limit" to 20), forceAll || reload > 0,
+                    ) { fresh -> nextUp = Block.Ok(Item.list(fresh)) }.map { Item.list(it) }
+                }
+                launch {
+                    collections = app.cachedBlock(
+                        "home:collections", 900_000L, "emby.listCollections", null, forceAll,
+                    ) { fresh -> collections = Block.Ok(Item.list(fresh)) }.map { Item.list(it) }
+                }
                 launch { accounts = Account.list(app.block("account.listAccounts").valueOrNull) }
                 launch {
-                    val v = app.block("emby.views").map { View.list(it) }
+                    val v = app.cachedBlock(
+                        "home:views", 600_000L, "emby.views", null, forceAll,
+                    ) { fresh -> views = Block.Ok(View.list(fresh)) }.map { View.list(it) }
                     views = v
                     v.valueOrNull?.forEach { view ->
                         launch {
-                            val r = app.block("emby.listLatest", args("parent_id" to view.id, "limit" to 16))
+                            val r = app.cachedBlock(
+                                "home:latest:${view.id}", 600_000L,
+                                "emby.listLatest", args("parent_id" to view.id, "limit" to 16), forceAll,
+                            ) { fresh -> latest = latest + (view.id to Item.list(fresh)) }
                             r.valueOrNull?.let { latest = latest + (view.id to Item.list(it)) }
                         }
                     }
@@ -170,10 +196,16 @@ fun HomePage(nav: NavController) {
         }
     }
 
-    // 屏蔽条目后**整页重拉,不在 UI 逐个过滤** —— 首页手里有六份互不相干的列表副本,
-    // 挨个过滤 = 把核心层的规则在 UI 再抄一遍,抄错还不报错
+    // 播放结束或状态变更后刷新续播进度；换服/手动刷新时才强制全量重拉
     LaunchedEffect(Unit) {
-        app.invalidate.collect { if (it == "library" || it == "accounts" || it == "all") reload++ }
+        app.invalidate.collect {
+            if (it == "accounts" || it == "all") {
+                refreshing = true
+                forceTick++
+            } else if (it == "library") {
+                reload++
+            }
+        }
     }
 
     val open: (Item) -> Unit = { nav.navigate(Route.Detail(it.id, it.type)) }
@@ -186,6 +218,7 @@ fun HomePage(nav: NavController) {
                 runCatching { app.call("emby.hideResume", args("item_id" to item.id, "hide" to true)) }
                     .onSuccess {
                         resume = resume.map { l -> l.filter { it.id != item.id } }
+                        app.invalidateItemMeta(item.id)
                         app.toast("已从继续观看中移除", ToastKind.Ok)
                     }
                     .onFailure { app.report(it) }
@@ -207,7 +240,8 @@ fun HomePage(nav: NavController) {
                     // ★ **必须等 refreshSession**:首页各块读的是新会话,
                     //   不等的话它们拿旧服务器的凭据去拉内容
                     app.refreshSession()
-                    reload++
+                    refreshing = true
+                    forceTick++
                     app.toast("已切到「${a.name}」", ToastKind.Ok)
                 }
                 .onFailure { app.report(it) }
@@ -274,7 +308,7 @@ fun HomePage(nav: NavController) {
             isRefreshing = refreshing,
             onRefresh = {
                 refreshing = true
-                reload++
+                forceTick++
             },
             modifier = Modifier.fillMaxSize().background(homeBgBrush),
         ) {

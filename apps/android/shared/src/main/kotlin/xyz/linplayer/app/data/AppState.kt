@@ -212,6 +212,24 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
     /** 在播放页且没暂停时才进 PiP(U1.25)。不在播放页按 Home 进 PiP 是纯噪音。 */
     @Volatile var wantsPip: Boolean = false
 
+    /** 当前账号的缓存命名空间（`server|userId`），切服/换号自动隔离。 */
+    fun cacheScope(): String {
+        val s = _session.value ?: return ""
+        return "${s.server.trimEnd('/')}|${s.userId}"
+    }
+
+    /** 精准失效单个条目关联的持久化缓存（播放结束/收藏/已看变更后调用）。 */
+    fun invalidateItemMeta(itemId: String, seasonId: String? = null) {
+        val sc = cacheScope()
+        if (sc.isEmpty()) return
+        MetaCache.invalidate("$sc|detail_v1:$itemId")
+        MetaCache.invalidate("$sc|home:resume")
+        MetaCache.invalidate("$sc|home:nextup")
+        if (!seasonId.isNullOrBlank()) {
+            MetaCache.invalidate("$sc|season_eps_v1:$seasonId")
+        }
+    }
+
     /** 高度归档:每种尺寸一个缓存键,不归档就是几十个键各存一份。 */
     private fun ladder(h: Int) = when {
         h <= 120 -> 120
@@ -239,3 +257,39 @@ suspend fun AppState.block(command: String, args: JsonObject? = null): Block<Jso
     } catch (e: Throwable) {
         Block.Fail("E_INTERNAL", e.message ?: "出错了")
     }
+
+/**
+ * 带本地持久化磁盘缓存 + SWR 后台静默刷新的命令调用。
+ *
+ * - 命中缓存且未强制刷新时立即返回本地数据（新鲜期内 0 网络请求）；
+ * - 缓存过期时先返回本地缓存让页面秒显，再在后台静默拉取最新数据并在有变化时回调 [onFresh]。
+ */
+suspend fun AppState.cachedBlock(
+    subKey: String,
+    freshMs: Long,
+    command: String,
+    args: JsonObject? = null,
+    forceRefresh: Boolean = false,
+    onFresh: ((JsonElement) -> Unit)? = null,
+): Block<JsonElement> {
+    val sc = cacheScope()
+    val fullKey = if (sc.isNotEmpty()) "$sc|$subKey" else ""
+    if (!forceRefresh && fullKey.isNotEmpty()) {
+        val hit = MetaCache.get(fullKey, freshMs)
+        if (hit != null) {
+            if (!hit.isFresh) {
+                MetaCache.scheduleBgRefresh(bg, fullKey) {
+                    val fresh = runCatching { call(command, args) }.getOrNull() ?: return@scheduleBgRefresh
+                    MetaCache.put(fullKey, fresh)
+                    if (fresh != hit.value) onFresh?.invoke(fresh)
+                }
+            }
+            return Block.Ok(hit.value)
+        }
+    }
+    val res = block(command, args)
+    if (res is Block.Ok && fullKey.isNotEmpty()) {
+        MetaCache.put(fullKey, res.value)
+    }
+    return res
+}

@@ -65,7 +65,9 @@ import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.arr
 import xyz.linplayer.app.data.block
 import xyz.linplayer.app.data.bool
+import xyz.linplayer.app.data.cachedBlock
 import xyz.linplayer.app.data.dbl
+import xyz.linplayer.app.data.fetchSeasonEpisodesCached
 import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.namedList
 import xyz.linplayer.app.data.obj
@@ -185,10 +187,26 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
         app.invalidate.collect { if (it == "library" || it == "all") reloadTick++ }
     }
 
-    // 详情与 itemMedia **并行**;相似推荐也并发;分集要等详情回来(series_id 只有详情才给)
+    // 详情 / 季 / 整季分集 / 媒体源 / 相似推荐全部走本地磁盘持久化 MetaCache + SWR：
+    // 再次进入或杀后台重开 0ms 秒显，新鲜期内不发请求给极空间；播放返回后自动刷新最新续播与已看状态。
     LaunchedEffect(route.itemId, reloadTick) {
+        val force = reloadTick > 0
         launch {
-            val d = app.block("emby.itemDetail", args("item_id" to route.itemId))
+            val d = app.cachedBlock(
+                "detail_v1:${route.itemId}",
+                300_000L,
+                "emby.itemDetail",
+                args("item_id" to route.itemId),
+                forceRefresh = force,
+                onFresh = { fresh ->
+                    val fo = fresh.obj()
+                    if (fo != null) {
+                        detail = Block.Ok(fo)
+                        favorite = fo.bool("is_favorite")
+                        played = fo.bool("played")
+                    }
+                },
+            )
             detail = when (d) {
                 is Block.Ok -> Block.Ok(d.value.obj() ?: JsonObject(emptyMap()))
                 is Block.Fail -> d
@@ -203,26 +221,43 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             }
 
             val seriesId = o.str("series_id") ?: route.itemId.takeIf { route.type == "Series" }
-            // ★ 这两个值都从**详情**里取,在发下一条命令之前就读完 ——
-            //   夹在 seriesSeasons 调用后面的话,`check-android-fields.py` 的窗口
-            //   会把它算成 SeasonInfo 的字段,报一条查不出所以然的假红
             val wantSeason = o.str("season_id") ?: route.itemId
             if (seriesId != null &&
                 (route.type == "Series" || route.type == "Season" || route.type == "Episode")) {
                 launch {
-                    seasons = Item.list(app.block("emby.seriesSeasons",
-                        args("series_id" to seriesId)).valueOrNull)
-                    // 集详情页要定位到**这一集所属的季**,不是第一季；分页拉满整季分集并逐页回传，首屏秒出分集卡
+                    seasons = Item.list(
+                        app.cachedBlock(
+                            "seasons:$seriesId", 600_000L,
+                            "emby.seriesSeasons", args("series_id" to seriesId), forceRefresh = force,
+                        ) { fresh -> seasons = Item.list(fresh) }.valueOrNull
+                    )
+                    // 集详情页要定位到**这一集所属的季**,不是第一季；共用持久化整季缓存，长番秒显
                     val s = seasons.firstOrNull { it.id == wantSeason } ?: seasons.firstOrNull()
                     curSeason = s
-                    if (s != null) episodes = fetchAllSeasonEpisodes(app, s.id) { partial ->
-                        if (curSeason?.id == s.id) episodes = partial
+                    if (s != null) {
+                        episodes = app.fetchSeasonEpisodesCached(s.id, forceRefresh = force) { partial ->
+                            if (curSeason?.id == s.id) episodes = partial
+                        }
                     }
                 }
             }
         }
-        launch { versions = Version.list(app.block("emby.itemMedia", args("item_id" to route.itemId)).valueOrNull) }
-        launch { similar = Item.list(app.block("emby.similarItems", args("item_id" to route.itemId)).valueOrNull) }
+        launch {
+            versions = Version.list(
+                app.cachedBlock(
+                    "media:${route.itemId}", 600_000L,
+                    "emby.itemMedia", args("item_id" to route.itemId), forceRefresh = force,
+                ) { fresh -> versions = Version.list(fresh) }.valueOrNull
+            )
+        }
+        launch {
+            similar = Item.list(
+                app.cachedBlock(
+                    "similar:${route.itemId}", 1_200_000L,
+                    "emby.similarItems", args("item_id" to route.itemId), forceRefresh = force,
+                ) { fresh -> similar = Item.list(fresh) }.valueOrNull
+            )
+        }
         launch {
             val p = runCatching { app.call("prefs.getPrefs") }.getOrNull().obj()
             audioLang = p.str("audio_lang"); subLang = p.str("sub_lang")
@@ -418,6 +453,8 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                                     favorite = want
                                     runCatching {
                                         app.call("emby.setFavorite", args("item_id" to route.itemId, "fav" to want))
+                                    }.onSuccess {
+                                        app.invalidateItemMeta(route.itemId, curSeason?.id)
                                     }.onFailure { favorite = !want; app.report(it) }
                                 }
                             }
@@ -431,6 +468,8 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                                     played = want
                                     runCatching {
                                         app.call("emby.setPlayed", args("item_id" to route.itemId, "played" to want))
+                                    }.onSuccess {
+                                        app.invalidateItemMeta(route.itemId, curSeason?.id)
                                     }.onFailure { played = !want; app.report(it) }
                                 }
                             }
@@ -495,7 +534,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                             curSeason = s2
                             episodes = emptyList()
                             scope.launch {
-                                episodes = fetchAllSeasonEpisodes(app, s2.id) { partial ->
+                                episodes = app.fetchSeasonEpisodesCached(s2.id) { partial ->
                                     if (curSeason?.id == s2.id) episodes = partial
                                 }
                             }
@@ -635,31 +674,6 @@ private suspend fun savePrefs(app: xyz.linplayer.app.data.AppState, audio: Strin
             put("sub_enabled", kotlinx.serialization.json.JsonPrimitive(sub != ""))
         }))
     }.onFailure { app.report(it) }
-}
-
-/** 分页拉满整季分集（上限 2000 集），每页到达即通过 onPage 增量回传，避免长番等待全部页才渲染。 */
-private suspend fun fetchAllSeasonEpisodes(
-    app: xyz.linplayer.app.data.AppState,
-    parentId: String,
-    onPage: (List<Item>) -> Unit = {},
-): List<Item> {
-    val all = mutableListOf<Item>()
-    var start = 0
-    val pageSize = 100
-    while (all.size < 2000) {
-        val raw = app.block(
-            "emby.seasonEpisodes",
-            args("parent_id" to parentId, "start_index" to start, "limit" to pageSize),
-        ).valueOrNull ?: break
-        val page = xyz.linplayer.app.data.Page.from(raw)
-        if (page.items.isEmpty()) break
-        all.addAll(page.items)
-        onPage(all.toList())
-        start += page.items.size
-        val total = page.total ?: 0L
-        if ((total > 0L && all.size >= total) || page.items.size < pageSize) break
-    }
-    return all
 }
 
 /* ───────────────────────────── VidHub 风格头部与主按钮 ───────────────────────────── */

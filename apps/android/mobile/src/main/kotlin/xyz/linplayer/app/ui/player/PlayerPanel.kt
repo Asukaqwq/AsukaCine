@@ -42,6 +42,7 @@ import xyz.linplayer.app.data.arr
 import xyz.linplayer.app.data.bool
 import xyz.linplayer.app.data.boolOrNull
 import xyz.linplayer.app.data.dbl
+import xyz.linplayer.app.data.fetchSeasonEpisodesCached
 import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.strList
 import xyz.linplayer.app.data.obj
@@ -147,7 +148,7 @@ fun PlayerPanel(
                     val d = runCatching { app.call("emby.itemDetail", args("item_id" to itemId)) }
                         .getOrNull().obj()
                     val season = d.str("season_id")
-                    if (season != null) fetchAllPlayerSeasonEpisodes(app, season) else emptyList()
+                    if (season != null) app.fetchSeasonEpisodesCached(season) else emptyList()
                 }
                 options = list2.map {
                     Triple(
@@ -702,29 +703,4 @@ private suspend fun pick(
  */
 private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectTapClose(onClose: () -> Unit) {
     detectTapGestures { onClose() }
-}
-
-/** 分页拉满整季分集（上限 2000 集），确保长番选集面板和自动连播下一集覆盖全季。 */
-internal suspend fun fetchAllPlayerSeasonEpisodes(
-    app: xyz.linplayer.app.data.AppState,
-    seasonId: String,
-): List<Item> {
-    val all = mutableListOf<Item>()
-    var start = 0
-    val pageSize = 100
-    while (all.size < 2000) {
-        val raw = runCatching {
-            app.call(
-                "emby.seasonEpisodes",
-                args("parent_id" to seasonId, "start_index" to start, "limit" to pageSize),
-            )
-        }.getOrNull() ?: break
-        val page = xyz.linplayer.app.data.Page.from(raw)
-        if (page.items.isEmpty()) break
-        all.addAll(page.items)
-        start += page.items.size
-        val total = page.total ?: 0L
-        if ((total > 0L && all.size >= total) || page.items.size < pageSize) break
-    }
-    return all
 }

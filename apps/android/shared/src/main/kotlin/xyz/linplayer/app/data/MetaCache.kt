@@ -1,0 +1,240 @@
+package xyz.linplayer.app.data
+
+import android.util.LruCache
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * 安卓端持久化元数据缓存（L1 内存 LRU + L2 本地磁盘 JSON + 后台静默更新 SWR）。
+ *
+ * 与 Windows 端 `metacache.rs` 同架构：
+ * - 打开首页、详情页、选集列表时 0ms 直接从本地磁盘秒显，杀后台重开也秒出；
+ * - 新鲜期内完全不向极空间/Emby 发重复请求，减少唤醒 NAS 硬盘；
+ * - 过期时先渲染本地缓存，再在后台去重静默刷新最新进度与已看状态；
+ * - 所有缓存仅存于 App 私有 `cacheDir/meta-cache/`，绝不触碰 NAS 文件。
+ */
+object MetaCache {
+    private const val MAX_AGE_MS = 14L * 24L * 3600L * 1000L
+    private val json = Json { ignoreUnknownKeys = true }
+
+    data class Hit(val value: JsonElement, val isFresh: Boolean)
+
+    private data class MemEntry(val value: JsonElement, val savedAtMs: Long)
+
+    @Volatile
+    private var cacheDir: File? = null
+
+    private val mem = LruCache<String, MemEntry>(256)
+    private val inflight = ConcurrentHashMap<String, Boolean>()
+
+    fun init(appCacheDir: File) {
+        val dir = File(appCacheDir, "meta-cache")
+        runCatching { dir.mkdirs() }
+        cacheDir = dir
+        // 惰性后台清理超过 14 天的陈旧条目，避免缓存目录无限膨胀
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                val cutoff = System.currentTimeMillis() - MAX_AGE_MS
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && (f.name.endsWith(".tmp") || f.lastModified() < cutoff)) {
+                        f.delete()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun hashKey(key: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) {
+            sb.append(Character.forDigit((b.toInt() ushr 4) and 0xF, 16))
+            sb.append(Character.forDigit(b.toInt() and 0xF, 16))
+        }
+        return sb.toString()
+    }
+
+    private fun fileFor(key: String): File? {
+        val dir = cacheDir ?: return null
+        return File(dir, "${hashKey(key)}.json")
+    }
+
+    /** 同步读取内存层（零 IO），适合组合首帧判断是否已有缓存。 */
+    fun peekMem(key: String, freshMs: Long): Hit? {
+        val entry = mem.get(key) ?: return null
+        val age = System.currentTimeMillis() - entry.savedAtMs
+        return Hit(entry.value, age in 0..freshMs)
+    }
+
+    /** 读取 L1 内存 → 回落 L2 磁盘 JSON（IO 线程），命中磁盘自动回填 L1。 */
+    suspend fun get(key: String, freshMs: Long): Hit? {
+        peekMem(key, freshMs)?.let { return it }
+        val file = fileFor(key) ?: return null
+        val loaded = withContext(Dispatchers.IO) {
+            if (!file.isFile) return@withContext null
+            runCatching {
+                val raw = file.readText(Charsets.UTF_8)
+                val obj = json.parseToJsonElement(raw) as? JsonObject ?: return@runCatching null
+                val savedAt = (obj["saved_at"] as? JsonPrimitive)?.content?.toLongOrNull() ?: return@runCatching null
+                val value = obj["value"] ?: return@runCatching null
+                if (System.currentTimeMillis() - savedAt > MAX_AGE_MS) {
+                    file.delete()
+                    return@runCatching null
+                }
+                MemEntry(value, savedAt)
+            }.getOrNull()
+        } ?: return null
+        mem.put(key, loaded)
+        val age = System.currentTimeMillis() - loaded.savedAtMs
+        return Hit(loaded.value, age in 0..freshMs)
+    }
+
+    /** 立即写入 L1 内存，并原子异步落盘到 L2。 */
+    fun put(key: String, value: JsonElement) {
+        val now = System.currentTimeMillis()
+        mem.put(key, MemEntry(value, now))
+        val file = fileFor(key) ?: return
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                file.parentFile?.mkdirs()
+                val wrapper = JsonObject(
+                    mapOf(
+                        "saved_at" to JsonPrimitive(now),
+                        "value" to value,
+                    )
+                )
+                val tmp = File(file.parentFile, "${file.name}.tmp")
+                tmp.writeText(wrapper.toString(), Charsets.UTF_8)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(wrapper.toString(), Charsets.UTF_8)
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
+    /** 失效单个缓存键（内存 + 磁盘）。 */
+    fun invalidate(key: String) {
+        mem.remove(key)
+        val file = fileFor(key) ?: return
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            runCatching { if (file.exists()) file.delete() }
+        }
+    }
+
+    /** 清空全部元数据磁盘与内存缓存（退登 / 手动清缓存）。 */
+    fun clearAll() {
+        mem.evictAll()
+        val dir = cacheDir ?: return
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            runCatching { dir.listFiles()?.forEach { it.delete() } }
+        }
+    }
+
+    /** 去重调度一次后台静默刷新，防止短时间反复触发同一键。 */
+    fun scheduleBgRefresh(
+        scope: CoroutineScope,
+        key: String,
+        delayMs: Long = 350L,
+        block: suspend () -> Unit,
+    ) {
+        if (inflight.putIfAbsent(key, true) != null) return
+        scope.launch {
+            try {
+                if (delayMs > 0L) delay(delayMs)
+                block()
+            } finally {
+                inflight.remove(key)
+            }
+        }
+    }
+}
+
+/**
+ * 共享的整季分集持久化缓存加载器（详情页与播放页共用同一份本地 JSON 缓存）。
+ *
+ * - 命中缓存时 0ms 直接返回全季分集（支持长番 2000 集），新鲜期 10 分钟内 0 网络请求；
+ * - 过期时先秒显本地缓存，同时后台静默刷新最新观看进度并在变化时通过 [onPage] 回传；
+ * - 未命中时按每页 100 集流式拉取并通过 [onPage] 逐页上屏，拉满后合并落盘。
+ */
+suspend fun AppState.fetchSeasonEpisodesCached(
+    seasonId: String,
+    freshMs: Long = 600_000L,
+    forceRefresh: Boolean = false,
+    onPage: (List<Item>) -> Unit = {},
+): List<Item> {
+    val sc = cacheScope()
+    val fullKey = if (sc.isNotEmpty()) "$sc|season_eps_v1:$seasonId" else ""
+
+    suspend fun fetchRemote(stream: Boolean): Pair<List<Item>, List<JsonElement>> {
+        val allItems = mutableListOf<Item>()
+        val rawEls = mutableListOf<JsonElement>()
+        var start = 0
+        val pageSize = 100
+        while (allItems.size < 2000) {
+            val raw = runCatching {
+                call(
+                    "emby.seasonEpisodes",
+                    JsonObject(
+                        mapOf(
+                            "parent_id" to JsonPrimitive(seasonId),
+                            "start_index" to JsonPrimitive(start),
+                            "limit" to JsonPrimitive(pageSize),
+                        )
+                    ),
+                )
+            }.getOrNull() ?: break
+            val page = Page.from(raw)
+            val pageRawArr = when (raw) {
+                is JsonArray -> raw
+                is JsonObject -> raw["items"] as? JsonArray
+                else -> null
+            }
+            if (page.items.isEmpty()) break
+            allItems.addAll(page.items)
+            if (pageRawArr != null) rawEls.addAll(pageRawArr)
+            if (stream) onPage(allItems.toList())
+            start += page.items.size
+            val total = page.total ?: 0L
+            if ((total > 0L && allItems.size >= total) || page.items.size < pageSize) break
+        }
+        return allItems to rawEls
+    }
+
+    if (!forceRefresh && fullKey.isNotEmpty()) {
+        val hit = MetaCache.get(fullKey, freshMs)
+        if (hit != null) {
+            val cachedList = Item.list(hit.value)
+            if (cachedList.isNotEmpty()) {
+                if (!hit.isFresh) {
+                    MetaCache.scheduleBgRefresh(bg, fullKey, delayMs = 450L) {
+                        val (freshItems, freshRaw) = fetchRemote(stream = false)
+                        if (freshItems.isNotEmpty()) {
+                            val freshArr = JsonArray(freshRaw)
+                            MetaCache.put(fullKey, freshArr)
+                            if (freshArr != hit.value) onPage(freshItems)
+                        }
+                    }
+                }
+                return cachedList
+            }
+        }
+    }
+
+    val (fetched, rawEls) = fetchRemote(stream = true)
+    if (fetched.isNotEmpty() && fullKey.isNotEmpty() && rawEls.isNotEmpty()) {
+        MetaCache.put(fullKey, JsonArray(rawEls))
+    }
+    return fetched
+}

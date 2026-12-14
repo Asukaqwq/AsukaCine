@@ -990,6 +990,8 @@ private fun StoragePanel() {
         Hairline()
         LpCell("清理缓存", onClick = {
             scope.launch {
+                xyz.linplayer.app.data.MetaCache.clearAll()
+                xyz.linplayer.app.data.PageCache.clear()
                 runCatching { app.call("system.clearCache") }
                     .onSuccess { app.toast("缓存已清理", ToastKind.Ok); size = "0.0 MB" }
                     .onFailure { app.report(it) }

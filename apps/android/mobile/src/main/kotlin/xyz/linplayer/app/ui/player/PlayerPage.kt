@@ -71,7 +71,9 @@ import xyz.linplayer.app.data.ToastKind
 import xyz.linplayer.app.data.arr
 import xyz.linplayer.app.data.bool
 import xyz.linplayer.app.data.boolOrNull
+import xyz.linplayer.app.data.cachedBlock
 import xyz.linplayer.app.data.dbl
+import xyz.linplayer.app.data.fetchSeasonEpisodesCached
 import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
@@ -287,11 +289,15 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     /* 片源比例。**起手就是详情页带过来的那一份**(`Route.Player.ar`),
        0 = 详情页也不知道(strm / 网盘源常见),那时下面那个 LaunchedEffect 去问一次。 */
     var srcAr by remember(route.itemId) { mutableFloatStateOf(route.ar) }
-    // 拉取当前条目的季信息与完整分集列表（支持长番 2000 集以内全量选集与自动连播下一集）
+    // 优先复用详情页已落盘的本地持久化缓存（0ms 拿整季分集与标题，零重复请求极空间）
     LaunchedEffect(activeItemId) {
         if (route.src != null) return@LaunchedEffect
-        val detailObj = runCatching { app.call("emby.itemDetail", args("item_id" to activeItemId)) }
-            .getOrNull().obj() ?: return@LaunchedEffect
+        val detailObj = app.cachedBlock(
+            "detail_v1:$activeItemId",
+            300_000L,
+            "emby.itemDetail",
+            args("item_id" to activeItemId),
+        ).valueOrNull.obj() ?: return@LaunchedEffect
         val sid = detailObj.str("season_id")
         if (!sid.isNullOrBlank()) activeSeasonId = sid
         val sName = detailObj.str("series_name")?.takeIf { it.isNotBlank() }
@@ -308,7 +314,9 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     }
     LaunchedEffect(activeSeasonId) {
         val sid = activeSeasonId ?: return@LaunchedEffect
-        seasonEpisodes = fetchAllPlayerSeasonEpisodes(app, sid)
+        seasonEpisodes = app.fetchSeasonEpisodesCached(sid) { updated ->
+            if (activeSeasonId == sid) seasonEpisodes = updated
+        }
     }
     val curEpIdx = remember(seasonEpisodes, activeItemId) {
         seasonEpisodes.indexOfFirst { it.id == activeItemId }
@@ -321,6 +329,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     }
     val hasEpisodes = seasonEpisodes.isNotEmpty()
     val latestNextEp by rememberUpdatedState(nextEp)
+    val latestActiveId by rememberUpdatedState(activeItemId)
+    val latestActiveSeason by rememberUpdatedState(activeSeasonId)
     val latestPos by rememberUpdatedState(position)
     val latestDur by rememberUpdatedState(duration)
 
@@ -415,6 +425,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                     runCatching { app.call("emby.reportProgress", args("pos" to prevDur, "paused" to false)) }
                 }
                 runCatching { app.call("emby.setPlayed", args("item_id" to prevId, "played" to true)) }
+                app.invalidateItemMeta(prevId, activeSeasonId)
             }
             runCatching {
                 // 详情页选了版本就带上。没选就传空 —— **不许自己回落 versions[0]**,
@@ -564,13 +575,16 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             Libass.reset()
             val finalPos = latestPos
             val finalDur = latestDur
+            val finalId = latestActiveId
+            val finalSeason = latestActiveSeason
             // ★ 走 app.bg 不走 scope:后者正在被取消,launch 出去的活一件都不跑
             app.bg.launch {
                 runCatching {
                     val p = if (finalDur > 0 && finalPos >= finalDur - 2) finalDur else finalPos
                     app.call("player.stopPlayback", args("pos" to p))
                 }
-                // 退出播放并上报进度后，通知首页与详情页自动刷新续播进度
+                // 退出播放并上报进度后，精准失效该集与首页续播缓存并通知界面静默更新
+                app.invalidateItemMeta(finalId, finalSeason)
                 app.notifyInvalidate("library")
             }
         }
