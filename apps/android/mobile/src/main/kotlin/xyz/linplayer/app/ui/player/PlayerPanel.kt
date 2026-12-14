@@ -58,7 +58,7 @@ import xyz.linplayer.app.ui.theme.LpR as R
 import xyz.linplayer.app.ui.theme.Sp
 
 /** 让开底排控件和进度条的高度。改了 OSD 底排的高度就要改它,否则面板压在进度条上。 */
-private val OsdClearance = 92.dp
+private val OsdClearance = 104.dp
 
 /**
  * 播放器面板。**从侧边推入,只占屏宽 42%**,不做通栏 sheet(UI_MOBILE.md §8.1 收纳手法 4)。
@@ -75,10 +75,15 @@ fun PlayerPanel(
     fit: VideoFit = VideoFit.Source,
     position: Double = 0.0,
     duration: Double = 0.0,
+    speed: Double = 1.0,
+    episodes: List<Item> = emptyList(),
     /** 这一格是插件标签时的那一行(`plugin.playerSurfaces` 的 panel),官方面板是 null。 */
     pluginPanel: xyz.linplayer.app.ui.plugin.PlayerSurfaceInfo? = null,
+    pluginPanels: List<xyz.linplayer.app.ui.plugin.PlayerSurfaceInfo> = emptyList(),
     onOpen: (String) -> Unit = {},
     onFit: (VideoFit) -> Unit = {},
+    onSpeed: (Double) -> Unit = {},
+    onPickEpisode: (Item) -> Unit = {},
     // 搜索弹幕是**居中大弹窗**,不塞进这个 236dp 的小面板里 ——
     // 搜索结果是「源 → 条目 → 集数」三层,一列 236dp 摊不开
     onSearch: () -> Unit = {},
@@ -100,7 +105,7 @@ fun PlayerPanel(
     val displayHz = androidx.compose.ui.platform.LocalView.current.display?.refreshRate ?: 0f
     var loading by remember { mutableStateOf(true) }
 
-    LaunchedEffect(kind, itemId) {
+    LaunchedEffect(kind, itemId, episodes) {
         loading = true; options = emptyList()
         when (kind) {
             "audio", "subtitle" -> if (exo != null) {
@@ -138,20 +143,30 @@ fun PlayerPanel(
                 }
             }
             "episodes" -> {
-                val d = runCatching { app.call("emby.itemDetail", args("item_id" to itemId)) }
-                    .getOrNull().obj()
-                // ★ 季的主键叫 season_id(核心层这次补上的);Emby 的 ParentId 不在详情里
-                val season = d.str("season_id")
-                if (season != null) {
-                    // 播放中**只拉一屏 40 条**
-                    options = Item.list(runCatching {
-                        app.call("emby.seasonEpisodes", args("parent_id" to season, "limit" to 40))
-                    }.getOrNull()).map {
-                        Triple(it.id, "${(it.runtimeSecs / 60).toInt()} 分钟",
-                            "S${it.seasonNo ?: 1}E${it.episodeNo ?: 1} ${it.name}")
-                    }
-                    current = itemId
+                val list2 = if (episodes.isNotEmpty()) episodes else {
+                    val d = runCatching { app.call("emby.itemDetail", args("item_id" to itemId)) }
+                        .getOrNull().obj()
+                    val season = d.str("season_id")
+                    if (season != null) fetchAllPlayerSeasonEpisodes(app, season) else emptyList()
                 }
+                options = list2.map {
+                    Triple(
+                        it.id,
+                        if (it.runtimeSecs > 0) "${(it.runtimeSecs / 60).toInt()} 分钟" else null,
+                        "S${it.seasonNo ?: 1}E${it.episodeNo ?: 1} ${it.name}",
+                    )
+                }
+                current = itemId
+            }
+            "speed" -> {
+                val presets = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
+                options = presets.map { v ->
+                    val label = if (v == 1.0) "1.0x · 正常" else "${"%.2f".format(v).trimEnd('0').trimEnd('.')}x"
+                    Triple(v.toString(), null, label)
+                }
+                current = presets.minByOrNull { kotlin.math.abs(it - speed) }
+                    ?.takeIf { kotlin.math.abs(it - speed) < 0.02 }
+                    ?.toString()
             }
             /* 画面增强。★ **`will_run == false` 的档位不进列表**
                ——【用户定 2026-09-04:「不生效的选项直接删掉,不要展示出来」】。
@@ -204,21 +219,25 @@ fun PlayerPanel(
                ☠ 上一版把它当设置项走 `pick`,而 pick 的 when 里根本没有 "more"
                   这一支 —— 落到 `else -> Unit`,表现是「更多里点什么都没反应」。 */
             "more" -> {
-                options = listOfNotNull(
-                    Triple("ratio", null, "画面比例"),
-                    Triple("source", null, "版本与线路"),
+                val base = listOfNotNull(
                     Triple("audio", null, "音轨"),
-                    /* ☠ **Exo 内核下没有「画面增强」这一项。** 它是 mpv 的 glsl-shaders,
-                       Exo 那条路上 mpv 手里根本没有这一片 —— 挂上去是空转,
-                       而 `player.setShaderLevel` 照样返回成功。
-                       一颗「点开永远没效果」的按钮比没有它更糟。 */
+                    Triple("subtitle", null, "字幕"),
+                    Triple("source", null, "版本与线路"),
+                    Triple("ratio", null, "画面比例"),
                     if (exo == null) Triple("quality", null, "画面增强") else null,
-                    // 弹幕两个内核下都有:它画在 View 层,和 mpv 没关系(见 DanmakuLayer)
-                    Triple("danmaku", null, "弹幕"),
+                    Triple("danmaku", null, "弹幕设置"),
                     Triple("skip", null, "跳过片头片尾"),
                     Triple("substyle", null, "字幕样式"),
                     Triple("stats", if (showStats) "已开启" else null, if (showStats) "隐藏实时统计" else "视频实时统计"),
                 )
+                val extras = pluginPanels.map { p ->
+                    Triple(
+                        xyz.linplayer.app.ui.plugin.pluginPanelKind(p),
+                        "插件",
+                        p.title.ifBlank { p.target },
+                    )
+                }
+                options = base + extras
             }
         }
         loading = false
@@ -233,7 +252,7 @@ fun PlayerPanel(
         else -> when (kind) {
             "source" -> "版本与线路"; "audio" -> "音轨"; "subtitle" -> "字幕"
             "episodes" -> "选集"; "quality" -> "画面增强"; "danmaku" -> "弹幕"
-            "skip" -> "跳过片头片尾"
+            "skip" -> "跳过片头片尾"; "speed" -> "倍速播放"
             "ratio" -> "画面比例"; "substyle" -> "字幕样式"; else -> "更多"
         }
     }
@@ -294,15 +313,33 @@ fun PlayerPanel(
                         if (kind == "subtitle") item("substyle") {
                             OptRow("字幕样式…", { onOpen("substyle") }, selected = false)
                         }
+                        if (kind == "subtitle") item("audio_jump") {
+                            OptRow("切换音轨…", { onOpen("audio") }, selected = false)
+                        }
                         items(options, key = { it.first }) { (id, badge, label) ->
                             OptRow(label, {
-                                if (id == "stats") { onToggleStats(); onClose() }
-                                else if (kind == "more" || id == "substyle") onOpen(id)
-                                else if (id == "interp:na") app.toast(label, ToastKind.Error)
-                                else if (kind == "ratio") { onFit(VideoFit.of(id)); onClose() }
-                                else {
-                                    scope.launch { pick(app, kind, id, itemId, exo, displayHz) }
-                                    onClose()
+                                when {
+                                    id == "stats" -> { onToggleStats(); onClose() }
+                                    kind == "more" || id == "substyle" -> onOpen(id)
+                                    id == "interp:na" -> app.toast(label, ToastKind.Error)
+                                    kind == "ratio" -> { onFit(VideoFit.of(id)); onClose() }
+                                    kind == "speed" -> {
+                                        id.toDoubleOrNull()?.let { onSpeed(it) }
+                                        onClose()
+                                    }
+                                    kind == "episodes" -> {
+                                        val hit = episodes.firstOrNull { it.id == id }
+                                        if (hit != null) {
+                                            onPickEpisode(hit)
+                                        } else {
+                                            scope.launch { pick(app, kind, id, itemId, exo, displayHz) }
+                                        }
+                                        onClose()
+                                    }
+                                    else -> {
+                                        scope.launch { pick(app, kind, id, itemId, exo, displayHz) }
+                                        onClose()
+                                    }
                                 }
                             }, selected = id == current || id == currentInterp, badge = badge)
                         }
@@ -665,4 +702,29 @@ private suspend fun pick(
  */
 private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectTapClose(onClose: () -> Unit) {
     detectTapGestures { onClose() }
+}
+
+/** 分页拉满整季分集（上限 2000 集），确保长番选集面板和自动连播下一集覆盖全季。 */
+internal suspend fun fetchAllPlayerSeasonEpisodes(
+    app: xyz.linplayer.app.data.AppState,
+    seasonId: String,
+): List<Item> {
+    val all = mutableListOf<Item>()
+    var start = 0
+    val pageSize = 100
+    while (all.size < 2000) {
+        val raw = runCatching {
+            app.call(
+                "emby.seasonEpisodes",
+                args("parent_id" to seasonId, "start_index" to start, "limit" to pageSize),
+            )
+        }.getOrNull() ?: break
+        val page = xyz.linplayer.app.data.Page.from(raw)
+        if (page.items.isEmpty()) break
+        all.addAll(page.items)
+        start += page.items.size
+        val total = page.total ?: 0L
+        if ((total > 0L && all.size >= total) || page.items.size < pageSize) break
+    }
+    return all
 }

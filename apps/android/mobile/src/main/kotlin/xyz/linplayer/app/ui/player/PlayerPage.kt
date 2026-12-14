@@ -44,6 +44,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -186,6 +187,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
 
     var position by remember { mutableStateOf(0.0) }
     var duration by remember { mutableStateOf(0.0) }
+    var bufferedPos by remember { mutableStateOf(0.0) }
     var paused by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
     /** ☠ 「时间真的往前走了」才撤黑幕,不是 `position > 0`。 */
@@ -198,11 +200,23 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var statsRows by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var dmSearch by remember { mutableStateOf(false) }
     var srcSwitch by remember { mutableStateOf(false) }
+
+    // 页内连播/切集状态：不退回详情页即可直接切上一集/下一集/跳过片尾自动连播
+    var activeItemId by remember(route.itemId) { mutableStateOf(route.itemId) }
+    var activeTitle by remember(route.itemId) { mutableStateOf(route.title) }
+    var activeVersionId by remember(route.itemId) { mutableStateOf(route.versionId) }
+    var activeSeasonId by remember(route.itemId) { mutableStateOf<String?>(null) }
+    var activeSeriesName by remember(route.itemId) { mutableStateOf<String?>(null) }
+    var seasonEpisodes by remember(route.itemId) { mutableStateOf<List<xyz.linplayer.app.data.Item>>(emptyList()) }
+    var switchingEpisode by remember(route.itemId) { mutableStateOf(false) }
+    var pendingWatchedId by remember(route.itemId) { mutableStateOf<String?>(null) }
+    var pendingWatchedDur by remember(route.itemId) { mutableStateOf(0.0) }
+
     /** 弹幕密度。空表 = 不画(关了热力图、或者这一集没弹幕)。 */
     var heat by remember { mutableStateOf<List<Float>>(emptyList()) }
     /* 语料换了要重取一次。**跟着弹幕开关和热力图开关走**,不做轮询 ——
        密度是一集一份的静态数据,每秒问一次纯属白烧。 */
-    LaunchedEffect(DanmakuStyle.enabled.value, DanmakuStyle.heatmap.value, duration) {
+    LaunchedEffect(DanmakuStyle.enabled.value, DanmakuStyle.heatmap.value, duration, activeItemId) {
         heat = if (!DanmakuStyle.enabled.value || !DanmakuStyle.heatmap.value) emptyList()
         else runCatching {
             app.call("player.danmakuHeatmap", args("buckets" to 120, "duration" to duration))
@@ -214,8 +228,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
        上一版只有「拨开关」和「重新匹配」两条路会去匹配 —— 而开关是**落库**的:
        用户上一集打开过,这一集进来面板上写着「已打开」,却一条弹幕都没取。
        表现就是「不会自动加载弹幕」,而且看上去还像是开着的。
-       ★ 挂在 itemId 上:换一集就重来一遍。匹配不上不弹错(九成片子没弹幕)。 */
-    LaunchedEffect(route.itemId) { startDanmakuFor(app, route.itemId) }
+       ★ 挂在 activeItemId 上:换一集就重来一遍。匹配不上不弹错(九成片子没弹幕)。 */
+    LaunchedEffect(activeItemId) { startDanmakuFor(app, activeItemId) }
     /** 跟手 seek 的预览值。**松手才发命令** —— 跟着滑发是每帧一条,把核心层的 seek 闩打乱。 */
     var seekPreview by remember { mutableStateOf<Double?>(null) }
     var volume by remember { mutableFloatStateOf(1f) }
@@ -273,11 +287,79 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     /* 片源比例。**起手就是详情页带过来的那一份**(`Route.Player.ar`),
        0 = 详情页也不知道(strm / 网盘源常见),那时下面那个 LaunchedEffect 去问一次。 */
     var srcAr by remember(route.itemId) { mutableFloatStateOf(route.ar) }
-    /** 有没有「同一季的其它集」。**电影没有,所以电影不该有那颗「选集」**【用户定 2026-09-07】。 */
-    var hasEpisodes by remember(route.itemId) { mutableStateOf(false) }
-    LaunchedEffect(route.itemId) {
-        hasEpisodes = runCatching { app.call("emby.itemDetail", args("item_id" to route.itemId)) }
-            .getOrNull().obj().str("season_id") != null
+    // 拉取当前条目的季信息与完整分集列表（支持长番 2000 集以内全量选集与自动连播下一集）
+    LaunchedEffect(activeItemId) {
+        if (route.src != null) return@LaunchedEffect
+        val detailObj = runCatching { app.call("emby.itemDetail", args("item_id" to activeItemId)) }
+            .getOrNull().obj() ?: return@LaunchedEffect
+        val sid = detailObj.str("season_id")
+        if (!sid.isNullOrBlank()) activeSeasonId = sid
+        val sName = detailObj.str("series_name")?.takeIf { it.isNotBlank() }
+        if (sName != null) activeSeriesName = sName
+        val epName = detailObj.str("name")?.takeIf { it.isNotBlank() }
+        val sNo = detailObj.long("season_no")
+        val eNo = detailObj.long("episode_no")
+        if (sName != null && eNo != null) {
+            val tag = if (sNo != null) "S${sNo}E${eNo}" else "E${eNo}"
+            activeTitle = listOfNotNull(sName, tag, epName).joinToString(" · ")
+        } else if (epName != null && activeTitle.isBlank()) {
+            activeTitle = epName
+        }
+    }
+    LaunchedEffect(activeSeasonId) {
+        val sid = activeSeasonId ?: return@LaunchedEffect
+        seasonEpisodes = fetchAllPlayerSeasonEpisodes(app, sid)
+    }
+    val curEpIdx = remember(seasonEpisodes, activeItemId) {
+        seasonEpisodes.indexOfFirst { it.id == activeItemId }
+    }
+    val prevEp = remember(seasonEpisodes, curEpIdx) {
+        if (curEpIdx > 0) seasonEpisodes[curEpIdx - 1] else null
+    }
+    val nextEp = remember(seasonEpisodes, curEpIdx) {
+        if (curEpIdx >= 0 && curEpIdx + 1 < seasonEpisodes.size) seasonEpisodes[curEpIdx + 1] else null
+    }
+    val hasEpisodes = seasonEpisodes.isNotEmpty()
+    val latestNextEp by rememberUpdatedState(nextEp)
+    val latestPos by rememberUpdatedState(position)
+    val latestDur by rememberUpdatedState(duration)
+
+    // 跳过片头 / 片尾状态提前声明，便于切集函数统一重置
+    var introRange by remember(route.itemId) { mutableStateOf<ClosedFloatingPointRange<Double>?>(null) }
+    var outroRange by remember(route.itemId) { mutableStateOf<ClosedFloatingPointRange<Double>?>(null) }
+    var skipAuto by remember(route.itemId) { mutableStateOf(false) }
+    var skipWhat by remember(route.itemId) { mutableStateOf<String?>(null) }
+    var skipRefreshTick by remember(route.itemId) { mutableStateOf(0) }
+    var skippedIntro by remember(route.itemId) { mutableStateOf(false) }
+    var skippedOutro by remember(route.itemId) { mutableStateOf(false) }
+
+    fun switchToEpisode(ep: xyz.linplayer.app.data.Item, markCurrentWatched: Boolean = false, toastMsg: String? = null) {
+        if (switchingEpisode || ep.id == activeItemId) return
+        if (markCurrentWatched) {
+            pendingWatchedId = activeItemId
+            pendingWatchedDur = duration
+        }
+        switchingEpisode = true
+        everMoved = false
+        buffering = true
+        position = 0.0
+        duration = 0.0
+        bufferedPos = 0.0
+        introRange = null
+        outroRange = null
+        skipWhat = null
+        skippedIntro = false
+        skippedOutro = false
+        panel = null
+        activeVersionId = null
+        val epTag = "S${ep.seasonNo ?: 1}E${ep.episodeNo ?: 1}"
+        activeTitle = listOfNotNull(
+            activeSeriesName?.takeIf { it.isNotBlank() },
+            epTag,
+            ep.name.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
+        activeItemId = ep.id
+        if (!toastMsg.isNullOrBlank()) app.toast(toastMsg, ToastKind.Ok)
     }
 
     /* 沉浸式:**两个内核都要**【用户报 2026-09-07】。
@@ -314,46 +396,56 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             exo?.volume = v
         }
     }
-    LaunchedEffect(route.itemId) {
-        everMoved = false; buffering = true; position = 0.0; duration = 0.0; openFailed = false
+    LaunchedEffect(activeItemId) {
+        everMoved = false; buffering = true; position = 0.0; duration = 0.0; bufferedPos = 0.0; openFailed = false
         // ☠ 换片必须连 libass 的事件缓存一起清:留着就是把上一集的字幕画给这一集
         Libass.reset()
         // 通知权限在**这里**要,不在冷启动时要(U1.27):它只在后台播放挂通知栏时有意义
         (activity as? xyz.linplayer.app.MainActivity)?.askNotificationPermission()
         activity?.let { runCatching { PlaybackService.start(it) } }
         app.wantsPip = true
-        runCatching {
-            // 详情页选了版本就带上。没选就传空 —— **不许自己回落 versions[0]**,
-            // 那会把核心层的版本正则整个跳过
-            val a = buildMap<String, Any> {
-                put("item_id", route.itemId)
-                put("engine", engine)
-                route.versionId?.let { put("media_source_id", it) }
+        try {
+            // 若是从上一集片尾/播完连播切过来的，先把上一集标记为已看再起播下一集（杜绝 stopPlayback 竞态）
+            val prevId = pendingWatchedId
+            if (prevId != null) {
+                val prevDur = pendingWatchedDur
+                pendingWatchedId = null
+                pendingWatchedDur = 0.0
+                if (prevDur > 0.0) {
+                    runCatching { app.call("emby.reportProgress", args("pos" to prevDur, "paused" to false)) }
+                }
+                runCatching { app.call("emby.setPlayed", args("item_id" to prevId, "played" to true)) }
             }
-            val src = route.src?.let { kotlinx.serialization.json.Json.parseToJsonElement(it).obj() }
-            if (src != null) {
-                // resume 不给 = 让核心层按观看记录定;换源 / 切线路带过来的进度才显式送
-                val pos = src["resume_secs"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull() } ?: 0.0
-                app.call("source.playItem", kotlinx.serialization.json.JsonObject(src.filterKeys { k -> k != "resume_secs" || pos > 0 }))
-                return@runCatching
-            }
-            val r = app.call("player.play", args(*a.toList().toTypedArray())).obj()
-            /* engine=exo 时核心层**只算不播**:它把该播的那条地址和续播位置回给这里,
-               由 ExoPlayer 去 loadfile。地址一律用它回的这个 —— 在 UI 里自己拼
-               是明令禁止的(反代只在 /emby/ 下处理 Range,拼错的表现是
-               「跳到没缓冲的位置就卡死」,而且查不出来)。 */
-            val url = r.str("play_url")
-            if (exo != null && url != null) exo.load(url, r.dbl("resume_secs") ?: 0.0)
-            /* 外挂 ASS。**压制组单独发的那种字幕才是「特效字幕」的大头** ——
-               内封 ASS 走 media3 的解析器那条路(ExoSurface 里按选中轨切),
-               外挂的核心层根本不交给 ExoPlayer,得自己取回来喂 libass。
-               ★ fire-and-forget:取不到就没有特效字幕,不该挡住播放。 */
-            if (exo != null && !subOff) loadExternalAss(app, r?.get("external_subs"))
-            /* 内嵌字体(MKV 附件)。**特效字幕的字形全靠它** ——
-               ExoPlayer 不解析 Attachments,不自己抠的话 libass 只能回落系统字体。
-               ★ 和上面那条一样是 fire-and-forget:抠不到只是字形不对,不该挡住播放。 */
-            if (exo != null && url != null) loadEmbeddedFonts(url)
-        }.onFailure { app.report(it); if (route.src != null) srcSwitch = true }
+            runCatching {
+                // 详情页选了版本就带上。没选就传空 —— **不许自己回落 versions[0]**,
+                // 那会把核心层的版本正则整个跳过
+                val a = buildMap<String, Any> {
+                    put("item_id", activeItemId)
+                    put("engine", engine)
+                    activeVersionId?.let { put("media_source_id", it) }
+                }
+                val src = if (activeItemId == route.itemId) {
+                    route.src?.let { kotlinx.serialization.json.Json.parseToJsonElement(it).obj() }
+                } else null
+                if (src != null) {
+                    val pos = src["resume_secs"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull() } ?: 0.0
+                    app.call("source.playItem", kotlinx.serialization.json.JsonObject(src.filterKeys { k -> k != "resume_secs" || pos > 0 }))
+                    return@runCatching
+                }
+                val r = app.call("player.play", args(*a.toList().toTypedArray())).obj()
+                val url = r.str("play_url")
+                if (exo != null && url != null) {
+                    exo.load(url, r.dbl("resume_secs") ?: 0.0)
+                    if (speed != 1.0) exo.setPlaybackSpeed(speed.toFloat())
+                } else if (exo == null && speed != 1.0) {
+                    runCatching { app.call("player.setSpeed", args("speed" to speed)) }
+                }
+                if (exo != null && !subOff) loadExternalAss(app, r?.get("external_subs"))
+                if (exo != null && url != null) loadEmbeddedFonts(url)
+            }.onFailure { app.report(it); if (route.src != null) srcSwitch = true }
+        } finally {
+            switchingEpisode = false
+        }
     }
     /* 数据源播放失败**不自动切线路**,直接弹换源列表让用户选(D263)。
        进度带过去:从别的源接着看同一集。 */
@@ -363,13 +455,14 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
        ★ 只能在主线程读 ExoPlayer(它是单线程模型),`LaunchedEffect` 正好跑在
          composition 的调度器上,也就是主线程 —— 挪到别的 dispatcher 会当场抛
          「Player is accessed on the wrong thread」。 */
-    LaunchedEffect(exo, route.itemId) {
+    LaunchedEffect(exo, activeItemId) {
         val e = exo ?: return@LaunchedEffect
         while (true) {
             val p = e.currentPosition / 1000.0
             if (advancedNaturally(position, p)) everMoved = true
             position = p
             e.duration.takeIf { it > 0 }?.let { duration = it / 1000.0 }
+            bufferedPos = (e.bufferedPosition.coerceAtLeast(0L) / 1000.0)
             paused = !e.playWhenReady
             buffering = e.playbackState == androidx.media3.common.Player.STATE_BUFFERING
             // 起播失败要**说出来**,不许静默退回去 —— 和 mpv 那条同一条口径
@@ -378,8 +471,17 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 openFailed = true
                 return@LaunchedEffect
             }
-            if (e.playbackState == androidx.media3.common.Player.STATE_ENDED) {
-                if (everMoved) leave() else openFailed = true
+            if (e.playbackState == androidx.media3.common.Player.STATE_ENDED && !switchingEpisode) {
+                if (everMoved) {
+                    val nxt = latestNextEp
+                    if (nxt != null) {
+                        switchToEpisode(nxt, markCurrentWatched = true, toastMsg = "即将播放下一集 · S${nxt.seasonNo ?: 1}E${nxt.episodeNo ?: 1}")
+                    } else {
+                        leave()
+                    }
+                } else {
+                    openFailed = true
+                }
                 return@LaunchedEffect
             }
             delay(250)
@@ -400,19 +502,27 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         if (exo != null) return@LaunchedEffect
         app.core.events.collect { ev ->
             if (ev.name != "player.status") return@collect
+            if (switchingEpisode) return@collect
             val o = ev.data as? JsonObject
             val p = o.dbl("position") ?: 0.0
             if (advancedNaturally(position, p)) everMoved = true
             position = p
             duration = o.dbl("duration") ?: duration
+            val cacheAhead = o.dbl("cache_secs") ?: 0.0
+            if (cacheAhead > 0.0) bufferedPos = (p + cacheAhead).coerceAtMost(duration.coerceAtLeast(p))
             paused = o.bool("paused")
             buffering = o.bool("buffering")
             /* ☠ 判播完必须读 eof —— keep-open 下 END_FILE 永远不发。
-               ★ 但「时间一次都没往前走过就 eof」不是播完,是**起播失败**:
-                 直接 popBackStack 会让用户看到「点了播放,闪一下就回来了」,
-                 什么都没说。这种时候把 mpv 报的原因显示出来。 */
+               ★ 播完一集优先无缝连播下一集；只有没有下一集（电影或季终）才退出返回详情页。 */
             if (o.bool("eof")) {
-                if (everMoved) leave() else {
+                if (everMoved) {
+                    val nxt = latestNextEp
+                    if (nxt != null) {
+                        switchToEpisode(nxt, markCurrentWatched = true, toastMsg = "即将播放下一集 · S${nxt.seasonNo ?: 1}E${nxt.episodeNo ?: 1}")
+                    } else {
+                        leave()
+                    }
+                } else {
                     failReason = failureDiag(app)
                     openFailed = true
                 }
@@ -421,16 +531,12 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     }
 
     // 4 秒兜底放行:但**放行前必须先确认不在等缓冲**
-    LaunchedEffect(route.itemId) {
+    LaunchedEffect(activeItemId) {
         delay(4000)
         if (!buffering) everMoved = true
     }
-    /* 12 秒**无条件**撤黑幕。
-       ☠ 上面那条兜底带着 `!buffering` 这个前提,而前提本身可能是假的
-       (状态事件根本没来的时候 buffering 停在初值 true)—— 于是兜底不兜。
-       这一条不带任何前提:真没画面的话用户看到的是黑画面 + 一个缓冲提示,
-       和现在一样;而画面其实在的话,他至少看得见。 */
-    LaunchedEffect(route.itemId) {
+    /* 12 秒**无条件**撤黑幕。 */
+    LaunchedEffect(activeItemId) {
         delay(12_000)
         everMoved = true
     }
@@ -443,12 +549,10 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     }
 
     // 进度上报:播放中每 10s 一次 + 暂停 / 退出各一次
-    LaunchedEffect(route.itemId) {
+    LaunchedEffect(activeItemId) {
         while (true) {
             delay(10_000)
             if (!paused && position > 0) runCatching {
-                // ★ 不传 item_id:核心层从**当前播放目标**取(连同 PlaySessionId)。
-                //   让调用方传 = 传错一次就是「看一半退出进度不落地」,而且查不出来
                 app.call("emby.reportProgress", args("pos" to position, "paused" to paused))
             }
         }
@@ -458,10 +562,12 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             app.wantsPip = false
             activity?.let { runCatching { PlaybackService.stop(it) } }
             Libass.reset()
+            val finalPos = latestPos
+            val finalDur = latestDur
             // ★ 走 app.bg 不走 scope:后者正在被取消,launch 出去的活一件都不跑
             app.bg.launch {
                 runCatching {
-                    val p = if (duration > 0 && position >= duration - 2) duration else position
+                    val p = if (finalDur > 0 && finalPos >= finalDur - 2) finalDur else finalPos
                     app.call("player.stopPlayback", args("pos" to p))
                 }
                 // 退出播放并上报进度后，通知首页与详情页自动刷新续播进度
@@ -585,7 +691,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     LaunchedEffect(Unit) { sampleNetSpeed { netSpeed = it } }
 
     // 实时播放统计（仅在浮层开启时 1Hz 采样，关闭零开销；同时兼容 mpv 与 ExoPlayer）
-    LaunchedEffect(showStats, engine, exo, route.itemId) {
+    LaunchedEffect(showStats, engine, exo, activeItemId) {
         if (!showStats) return@LaunchedEffect
         while (true) {
             statsRows = if (exo != null) {
@@ -599,18 +705,10 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     }
 
     // 跳过片头 / 片尾（支持 Emby 章节、在线库与本剧手动设定 skip_overrides）
-    var introRange by remember(route.itemId) { mutableStateOf<ClosedFloatingPointRange<Double>?>(null) }
-    var outroRange by remember(route.itemId) { mutableStateOf<ClosedFloatingPointRange<Double>?>(null) }
-    var skipAuto by remember(route.itemId) { mutableStateOf(false) }
-    var skipWhat by remember(route.itemId) { mutableStateOf<String?>(null) }
-    var skipRefreshTick by remember(route.itemId) { mutableStateOf(0) }
-    var skippedIntro by remember(route.itemId) { mutableStateOf(false) }
-    var skippedOutro by remember(route.itemId) { mutableStateOf(false) }
-
-    LaunchedEffect(route.itemId, duration > 0, skipRefreshTick) {
+    LaunchedEffect(activeItemId, duration > 0, skipRefreshTick) {
         if (duration <= 0) return@LaunchedEffect
         val c = runCatching {
-            app.call("player.chapterInfo", args("item_id" to route.itemId, "runtime_secs" to duration))
+            app.call("player.chapterInfo", args("item_id" to activeItemId, "runtime_secs" to duration))
         }.getOrNull().obj()
         fun rangeOf(k: String) = c?.get(k).obj()?.let { o ->
             val s = o.dbl("start"); val e = o.dbl("end")
@@ -621,7 +719,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         skipAuto = c.bool("skip_auto")
     }
 
-    LaunchedEffect(position.toLong(), introRange, outroRange, skipAuto) {
+    LaunchedEffect(position.toLong(), introRange, outroRange, skipAuto, nextEp) {
+        if (switchingEpisode) return@LaunchedEffect
         val p = position
         val intro = introRange
         val outro = outroRange
@@ -639,10 +738,15 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             }
             outro != null && !skippedOutro && p >= outro.start && p < outro.endInclusive - 1.0 -> {
                 skippedOutro = true
-                val targetPos = outro.endInclusive.coerceAtMost((duration - 0.5).coerceAtLeast(0.0))
                 if (skipAuto) {
-                    doSeek(targetPos)
-                    app.toast("已跳过片尾", ToastKind.Ok)
+                    val nxt = nextEp
+                    if (nxt != null) {
+                        switchToEpisode(nxt, markCurrentWatched = true, toastMsg = "已跳过片尾 · 播放下一集")
+                    } else {
+                        val targetPos = outro.endInclusive.coerceAtMost((duration - 0.5).coerceAtLeast(0.0))
+                        doSeek(targetPos)
+                        app.toast("已跳过片尾", ToastKind.Ok)
+                    }
                 } else {
                     skipWhat = "outro"
                     delay(12_000)
@@ -844,21 +948,49 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             enter = fadeIn(), exit = fadeOut(),
         ) {
             Osd(
-                portrait = portrait, netSpeed = netSpeed,
-                title = route.title, position = seekPreview ?: position, duration = duration,
-                paused = paused, speed = speed, hasEpisodes = hasEpisodes, heat = heat,
-                showCenter = panel == null && seekPreview == null && hud == null && !(everMoved && buffering),
-                pluginPanels = pluginPanels,
+                portrait = portrait,
+                netSpeed = netSpeed,
+                title = activeTitle,
+                position = seekPreview ?: position,
+                duration = duration,
+                bufferedPos = bufferedPos,
+                paused = paused,
+                speed = speed,
+                hasEpisodes = hasEpisodes,
+                hasPrevEp = prevEp != null,
+                hasNextEp = nextEp != null,
+                danmakuOn = DanmakuStyle.enabled.value,
+                introRange = introRange,
+                outroRange = outroRange,
+                heat = heat,
                 onBack = leave,
                 onToggle = { doPause(!paused) },
                 onSeek = { t -> doSeek(t) },
-                onSpeed = { v -> speed = v; doSpeed(v) },
+                onPrevEp = { prevEp?.let { switchToEpisode(it, toastMsg = "上一集 · S${it.seasonNo ?: 1}E${it.episodeNo ?: 1}") } },
+                onNextEp = { nextEp?.let { switchToEpisode(it, toastMsg = "下一集 · S${it.seasonNo ?: 1}E${it.episodeNo ?: 1}") } },
                 onLock = { locked = true },
+                onRotate = {
+                    wantLandscape = portrait
+                },
                 onShot = {
                     scope.launch {
-                        val where = Shot.take(ctx, app, route.itemId)
+                        val where = Shot.take(ctx, app, activeItemId)
                         if (where != null) app.toast("已截屏 · $where", ToastKind.Ok)
                         else app.toast("这一帧截不下来", ToastKind.Error)
+                    }
+                },
+                onPip = {
+                    val a = activity
+                    if (a != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                        osd = false
+                        panel = null
+                        runCatching {
+                            a.enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().build())
+                        }.onFailure {
+                            app.toast("当前设备暂不支持画中画", ToastKind.Error)
+                        }
+                    } else {
+                        app.toast("当前系统版本不支持画中画", ToastKind.Error)
                     }
                 },
                 onPanel = { panel = it },
@@ -869,7 +1001,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         if (locked) Box(
             Modifier.align(Alignment.CenterStart).safeDrawingPadding().padding(start = 16.dp),
         ) {
-            PlayerCircleBtn(LpIcons.lock, "解锁", size = 42.dp, iconSize = 20.dp) { locked = false }
+            VidHubIconBtn(LpIcons.lock, "解锁", size = 42.dp, iconSize = 22.dp) { locked = false }
         }
 
         // 跳过片头 / 片尾悬浮胶囊（VidHub 暗色玻璃 + 苹果蓝描边）
@@ -878,7 +1010,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             Row(
                 Modifier.align(Alignment.BottomEnd)
                     .safeDrawingPadding()
-                    .padding(end = 18.dp, bottom = 92.dp)
+                    .padding(end = 18.dp, bottom = 104.dp)
                     .clip(RoundedCornerShape(R.pill))
                     .background(Color(0xE014161C))
                     .border(1.dp, Color(0x990A84FF), RoundedCornerShape(R.pill))
@@ -886,8 +1018,13 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                         if (activeSkip == "intro") {
                             introRange?.let { doSeek(it.endInclusive) }
                         } else {
-                            outroRange?.let {
-                                doSeek(it.endInclusive.coerceAtMost((duration - 0.5).coerceAtLeast(0.0)))
+                            val nxt = nextEp
+                            if (nxt != null) {
+                                switchToEpisode(nxt, markCurrentWatched = true, toastMsg = "已跳过片尾 · 播放下一集")
+                            } else {
+                                outroRange?.let {
+                                    doSeek(it.endInclusive.coerceAtMost((duration - 0.5).coerceAtLeast(0.0)))
+                                }
                             }
                         }
                         skipWhat = null
@@ -898,7 +1035,11 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             ) {
                 Icon(LpIcons.forward, null, Modifier.size(16.dp), tint = Color(0xFF0A84FF))
                 Text(
-                    if (activeSkip == "intro") "跳过片头" else "跳过片尾",
+                    when {
+                        activeSkip == "intro" -> "跳过片头"
+                        nextEp != null -> "跳过片尾 · 下一集"
+                        else -> "跳过片尾"
+                    },
                     color = Color.White,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -911,7 +1052,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             visible = showStats,
             modifier = Modifier.align(Alignment.TopStart)
                 .safeDrawingPadding()
-                .padding(start = 14.dp, top = if (osd) 58.dp else 14.dp),
+                .padding(start = 14.dp, top = if (osd) 86.dp else 14.dp),
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
@@ -923,14 +1064,21 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
 
         panel?.let {
             PlayerPanel(
-                it, route.itemId, exo,
+                it, activeItemId, exo,
                 fit = videoFit,
                 position = position,
                 duration = duration,
+                speed = speed,
+                episodes = seasonEpisodes,
                 pluginPanel = pluginPanels.firstOrNull { p ->
                     xyz.linplayer.app.ui.plugin.pluginPanelKind(p) == it
                 },
+                pluginPanels = pluginPanels,
                 onOpen = { k -> panel = k },
+                onSpeed = { v -> speed = v; doSpeed(v) },
+                onPickEpisode = { ep ->
+                    switchToEpisode(ep, toastMsg = "正在切换 · S${ep.seasonNo ?: 1}E${ep.episodeNo ?: 1}")
+                },
                 onSearch = { dmSearch = true },
                 onSkipChanged = {
                     skippedIntro = false
@@ -940,8 +1088,6 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 },
                 showStats = showStats,
                 onToggleStats = { showStats = !showStats },
-                /* mpv 那条路的比例在核心层改(keepaspect / video-aspect-override / panscan);
-                   Exo 那条路在 Compose 侧改尺寸。**同一个档位表**,不给用户两套说法。 */
                 onFit = { f ->
                     videoFit = f
                     if (exo == null) scope.launch {
@@ -951,8 +1097,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             ) { panel = null }
         }
 
-        // 弹幕搜索是**居中模态**,所以挂在整页最上面,不在那个 236dp 的小面板里
-        if (dmSearch) DanmakuSearchDialog(route.itemId, route.title) { dmSearch = false }
+        // 弹幕搜索是**居中模态**,所以挂在整页最上面,不在那个小面板里
+        if (dmSearch) DanmakuSearchDialog(activeItemId, activeTitle) { dmSearch = false }
     }
 }
 
@@ -975,126 +1121,320 @@ private val BottomVeil = Brush.verticalGradient(
     1.0f to Color.Black.copy(alpha = 0.84f),
 )
 
-/** VidHub / Infuse 风格圆形玻璃图标按钮。 */
+/** VidHub 风格极简无边框图标按钮（透明按压态，让画面保持纯粹通透）。 */
 @Composable
-private fun PlayerCircleBtn(
+private fun VidHubIconBtn(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     desc: String,
-    size: androidx.compose.ui.unit.Dp = 38.dp,
-    iconSize: androidx.compose.ui.unit.Dp = 19.dp,
-    bgAlpha: Float = 0.38f,
-    borderAlpha: Float = 0.16f,
+    size: androidx.compose.ui.unit.Dp = 40.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 22.dp,
+    tint: Color = Color.White,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Box(
         Modifier.size(size)
             .clip(CircleShape)
-            .background(Color.Black.copy(alpha = bgAlpha))
-            .border(1.dp, Color.White.copy(alpha = borderAlpha), CircleShape)
-            .pressable(onClick = onClick),
+            .let { if (enabled) it.pressable(onClick = onClick) else it },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, desc, Modifier.size(iconSize), tint = Color.White)
+        Icon(icon, desc, Modifier.size(iconSize), tint = if (enabled) tint else tint.copy(alpha = 0.34f))
+    }
+}
+
+/** 顶部系统信息栏（左侧实时网速 + 右侧时钟与电池电量，与 VidHub 布局一致）。 */
+@Composable
+private fun PlayerStatusStrip(netSpeed: String) {
+    val ctx = LocalContext.current
+    var clock by remember { mutableStateOf("") }
+    var batteryPct by remember { mutableStateOf(100) }
+    var charging by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val fmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+        while (true) {
+            clock = fmt.format(java.util.Date())
+            runCatching {
+                val intent = ctx.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+                if (intent != null) {
+                    val lvl = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+                    if (lvl >= 0) batteryPct = (lvl * 100 / scale).coerceIn(0, 100)
+                    val st = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+                    charging = st == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+                        st == android.os.BatteryManager.BATTERY_STATUS_FULL
+                }
+            }
+            delay(15_000)
+        }
+    }
+
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (netSpeed.isNotBlank()) {
+                Icon(LpIcons.line, null, Modifier.size(14.dp), tint = Color.White.copy(alpha = 0.90f))
+                Text(
+                    netSpeed,
+                    color = Color.White.copy(alpha = 0.92f),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            if (clock.isNotEmpty()) {
+                Text(
+                    clock,
+                    color = Color.White.copy(alpha = 0.92f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            BatteryGauge(batteryPct, charging)
+        }
+    }
+}
+
+@Composable
+private fun BatteryGauge(pct: Int, charging: Boolean) {
+    val fillColor = when {
+        charging -> Color(0xFF34C759)
+        pct <= 20 -> Color(0xFFFF453A)
+        else -> Color(0xFF34C759)
+    }
+    androidx.compose.foundation.Canvas(Modifier.size(22.dp, 11.dp)) {
+        val bodyW = size.width - 2.5.dp.toPx()
+        val bodyH = size.height
+        val r = androidx.compose.ui.geometry.CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+        drawRoundRect(
+            color = Color.White.copy(alpha = 0.55f),
+            size = androidx.compose.ui.geometry.Size(bodyW, bodyH),
+            cornerRadius = r,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
+        )
+        // 电池正极凸起
+        drawRoundRect(
+            color = Color.White.copy(alpha = 0.55f),
+            topLeft = Offset(bodyW + 0.8.dp.toPx(), bodyH * 0.28f),
+            size = androidx.compose.ui.geometry.Size(1.6.dp.toPx(), bodyH * 0.44f),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.dp.toPx(), 1.dp.toPx()),
+        )
+        val pad = 1.8.dp.toPx()
+        val maxFillW = (bodyW - pad * 2f).coerceAtLeast(0f)
+        val fillW = maxFillW * (pct / 100f).coerceIn(0.08f, 1f)
+        drawRoundRect(
+            color = fillColor,
+            topLeft = Offset(pad, pad),
+            size = androidx.compose.ui.geometry.Size(fillW, (bodyH - pad * 2f).coerceAtLeast(0f)),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.4.dp.toPx(), 1.4.dp.toPx()),
+        )
     }
 }
 
 /**
  * VidHub 风格移动端播放 OSD：
- * - 顶栏：圆形返回 + 清晰标题 + 实时网速胶囊 + 截屏 + 更多；
- * - 居中：-10s / 播放暂停 / +10s 玻璃圆钮（面板打开或拖拽提示时自动让位）；
- * - 左侧：独立锁屏圆钮；
- * - 底栏：纤细自定义蓝白进度条 + 倍速胶囊 + 弹幕/音轨/比例/字幕/选集胶囊。
+ * - 顶部状态栏：左网速 + 右时间/电量；
+ * - 顶栏：左返回 + 标题，右弹幕 + 更多；
+ * - 两侧居中：左（锁屏 + 旋转），右（截屏 + 画中画），中央画面完全无遮挡；
+ * - 底栏：全宽纤细白条进度条（左当前时间 / 右总时长）+ 左选集 · 中央五键播控（上一集/快退/播停/快进/下一集）· 右倍速/字幕/比例。
  */
 @Composable
 private fun Osd(
-    portrait: Boolean, netSpeed: String,
-    title: String, position: Double, duration: Double, paused: Boolean, speed: Double,
-    hasEpisodes: Boolean, heat: List<Float>,
-    showCenter: Boolean,
-    pluginPanels: List<xyz.linplayer.app.ui.plugin.PlayerSurfaceInfo>,
-    onBack: () -> Unit, onToggle: () -> Unit, onSeek: (Double) -> Unit,
-    onSpeed: (Double) -> Unit, onLock: () -> Unit, onShot: () -> Unit,
+    portrait: Boolean,
+    netSpeed: String,
+    title: String,
+    position: Double,
+    duration: Double,
+    bufferedPos: Double,
+    paused: Boolean,
+    speed: Double,
+    hasEpisodes: Boolean,
+    hasPrevEp: Boolean,
+    hasNextEp: Boolean,
+    danmakuOn: Boolean,
+    introRange: ClosedFloatingPointRange<Double>?,
+    outroRange: ClosedFloatingPointRange<Double>?,
+    heat: List<Float>,
+    onBack: () -> Unit,
+    onToggle: () -> Unit,
+    onSeek: (Double) -> Unit,
+    onPrevEp: () -> Unit,
+    onNextEp: () -> Unit,
+    onLock: () -> Unit,
+    onRotate: () -> Unit,
+    onShot: () -> Unit,
+    onPip: () -> Unit,
     onPanel: (String) -> Unit,
 ) {
     Box(Modifier.fillMaxSize()) {
-        // 顶栏
-        Row(
-            Modifier.align(Alignment.TopCenter).fillMaxWidth().background(TopVeil)
+        // 顶部状态带 + 顶栏
+        Column(
+            Modifier.align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(TopVeil)
                 .safeDrawingPadding()
-                .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(top = 6.dp, bottom = 14.dp),
         ) {
-            PlayerCircleBtn(LpIcons.back, "返回", size = 36.dp, iconSize = 18.dp, onClick = onBack)
-            Marquee(title, Modifier.weight(1f))
-            NetSpeed(netSpeed)
-            PlayerCircleBtn(LpIcons.camera, "截屏", size = 36.dp, iconSize = 17.dp, onClick = onShot)
-            PlayerCircleBtn(LpIcons.more, "更多", size = 36.dp, iconSize = 18.dp) { onPanel("more") }
-        }
-
-        // 左侧居中：锁屏圆钮
-        Box(
-            Modifier.align(Alignment.CenterStart).safeDrawingPadding().padding(start = 16.dp),
-        ) {
-            PlayerCircleBtn(LpIcons.unlock, "锁屏", size = 42.dp, iconSize = 20.dp, onClick = onLock)
-        }
-
-        // 屏幕中央：-10s / 播放暂停 / +10s
-        if (showCenter) {
+            PlayerStatusStrip(netSpeed)
+            Spacer(Modifier.height(4.dp))
             Row(
-                Modifier.align(Alignment.Center),
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(34.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                PlayerCircleBtn(
-                    LpIcons.rewind, "后退 10 秒",
-                    size = 46.dp, iconSize = 22.dp, bgAlpha = 0.44f, borderAlpha = 0.16f,
-                    onClick = { onSeek((position - 10).coerceAtLeast(0.0)) },
-                )
-                PlayerCircleBtn(
-                    if (paused) LpIcons.play else LpIcons.pause,
-                    if (paused) "播放" else "暂停",
-                    size = 64.dp, iconSize = 30.dp, bgAlpha = 0.54f, borderAlpha = 0.24f,
-                    onClick = onToggle,
-                )
-                PlayerCircleBtn(
-                    LpIcons.forward, "前进 10 秒",
-                    size = 46.dp, iconSize = 22.dp, bgAlpha = 0.44f, borderAlpha = 0.16f,
-                    onClick = { onSeek(position + 10) },
-                )
+                VidHubIconBtn(LpIcons.back, "返回", size = 40.dp, iconSize = 22.dp, onClick = onBack)
+                Marquee(title, Modifier.weight(1f))
+                VidHubIconBtn(
+                    LpIcons.danmaku,
+                    "弹幕",
+                    size = 40.dp,
+                    iconSize = 21.dp,
+                    tint = if (danmakuOn) Color(0xFF34C759) else Color.White,
+                ) { onPanel("danmaku") }
+                VidHubIconBtn(LpIcons.more, "更多", size = 40.dp, iconSize = 21.dp) { onPanel("more") }
             }
         }
 
-        // 底栏：进度条 + 精简功能胶囊行
+        // 左侧悬浮功能列：锁屏 + 屏幕旋转切换
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(BottomVeil)
+            Modifier.align(Alignment.CenterStart)
                 .safeDrawingPadding()
-                .padding(top = 14.dp, bottom = 6.dp),
+                .padding(start = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            ProgressRow(position, duration, heat, onSeek)
+            VidHubIconBtn(LpIcons.unlock, "锁屏", size = 42.dp, iconSize = 22.dp, onClick = onLock)
+            VidHubIconBtn(
+                LpIcons.rotateScreen,
+                "切换横竖屏",
+                size = 42.dp,
+                iconSize = 22.dp,
+                tint = if (!portrait) Color(0xFF34C759) else Color.White,
+                onClick = onRotate,
+            )
+        }
+
+        // 右侧悬浮功能列：截屏 + 画中画（与 VidHub 右侧图标一一对应）
+        Column(
+            Modifier.align(Alignment.CenterEnd)
+                .safeDrawingPadding()
+                .padding(end = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            VidHubIconBtn(LpIcons.image, "截屏", size = 42.dp, iconSize = 22.dp, onClick = onShot)
+            VidHubIconBtn(LpIcons.pip, "画中画", size = 42.dp, iconSize = 22.dp, onClick = onPip)
+        }
+
+        // 底栏：VidHub 两行结构（进度条 + 左选集 / 中央五键播控 / 右倍速字幕比例）
+        Column(
+            Modifier.align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(BottomVeil)
+                .safeDrawingPadding()
+                .padding(top = 14.dp, bottom = 8.dp),
+        ) {
+            ProgressRow(position, duration, bufferedPos, introRange, outroRange, heat, onSeek)
             Spacer(Modifier.height(4.dp))
-            Row(
+            Box(
                 Modifier.fillMaxWidth()
-                    .padding(horizontal = 14.dp)
-                    .horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .height(44.dp)
+                    .padding(horizontal = 16.dp),
             ) {
-                PlayerCircleBtn(
-                    if (paused) LpIcons.play else LpIcons.pause,
-                    if (paused) "播放" else "暂停",
-                    size = 34.dp, iconSize = 18.dp, bgAlpha = 0.30f, borderAlpha = 0.14f,
-                    onClick = onToggle,
-                )
-                SpeedGroup(speed, onSpeed)
-                Chip("弹幕") { onPanel("danmaku") }
-                if (!portrait) Chip("音轨") { onPanel("audio") }
-                if (!portrait) Chip("比例") { onPanel("ratio") }
-                Chip("字幕") { onPanel("subtitle") }
-                if (hasEpisodes) Chip("选集") { onPanel("episodes") }
-                pluginPanels.forEach { p ->
-                    Chip(p.title.ifBlank { p.target }, xyz.linplayer.app.ui.plugin.iconByName(p.icon)) {
-                        onPanel(xyz.linplayer.app.ui.plugin.pluginPanelKind(p))
+                // 左侧：选集入口（电影无分集时留空，保持中央严格居中）
+                Row(
+                    Modifier.align(Alignment.CenterStart),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (hasEpisodes) {
+                        VidHubIconBtn(LpIcons.playlistPlay, "选集", size = 40.dp, iconSize = 22.dp) {
+                            onPanel("episodes")
+                        }
+                    }
+                }
+
+                // 中央：上一集 / 快退10秒 / 播放暂停 / 快进10秒 / 下一集
+                Row(
+                    Modifier.align(Alignment.Center),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (portrait) 8.dp else 18.dp),
+                ) {
+                    if (hasEpisodes) {
+                        VidHubIconBtn(
+                            LpIcons.skipPrev, "上一集",
+                            size = 38.dp, iconSize = 20.dp,
+                            enabled = hasPrevEp,
+                            onClick = onPrevEp,
+                        )
+                    }
+                    VidHubIconBtn(
+                        LpIcons.rewind, "快退 10 秒",
+                        size = 40.dp, iconSize = 21.dp,
+                        onClick = { onSeek((position - 10).coerceAtLeast(0.0)) },
+                    )
+                    VidHubIconBtn(
+                        if (paused) LpIcons.play else LpIcons.pause,
+                        if (paused) "播放" else "暂停",
+                        size = 44.dp, iconSize = 28.dp,
+                        onClick = onToggle,
+                    )
+                    VidHubIconBtn(
+                        LpIcons.forward, "快进 10 秒",
+                        size = 40.dp, iconSize = 21.dp,
+                        onClick = { onSeek(position + 10) },
+                    )
+                    if (hasEpisodes) {
+                        VidHubIconBtn(
+                            LpIcons.skipNext, "下一集",
+                            size = 38.dp, iconSize = 20.dp,
+                            enabled = hasNextEp,
+                            onClick = onNextEp,
+                        )
+                    }
+                }
+
+                // 右侧：倍速文字 + 字幕 + 画面比例
+                Row(
+                    Modifier.align(Alignment.CenterEnd),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (portrait) 2.dp else 8.dp),
+                ) {
+                    val speedText = if (speed == speed.toInt().toDouble()) {
+                        "%.1fx".format(speed)
+                    } else {
+                        "%.2fx".format(speed).trimEnd('0').let { if (it.endsWith(".")) "${it}0x" else it }
+                    }
+                    Box(
+                        Modifier.height(36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .pressable(onClick = { onPanel("speed") })
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            speedText,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                    VidHubIconBtn(LpIcons.sub, "字幕与音轨", size = 38.dp, iconSize = 21.dp) {
+                        onPanel("subtitle")
+                    }
+                    VidHubIconBtn(LpIcons.fullscreenFit, "画面比例", size = 38.dp, iconSize = 21.dp) {
+                        onPanel("ratio")
                     }
                 }
             }
@@ -1128,7 +1468,7 @@ private fun AdjustHud(brightness: Boolean, value: Float) {
                     Modifier.fillMaxWidth(value.coerceIn(0f, 1f))
                         .height(5.dp)
                         .clip(RoundedCornerShape(R.pill))
-                        .background(Color(0xFF0A84FF)),
+                        .background(Color.White),
                 )
             }
             Text(
@@ -1141,106 +1481,41 @@ private fun AdjustHud(brightness: Boolean, value: Float) {
     }
 }
 
-/** 右上角的网速读数胶囊。 */
-@Composable
-private fun NetSpeed(text: String) {
-    if (text.isEmpty()) return
-    Box(
-        Modifier.clip(RoundedCornerShape(R.pill))
-            .background(Color.White.copy(alpha = 0.14f))
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-    ) {
-        Text(text, color = Color.White.copy(alpha = 0.92f), fontSize = 11.sp, maxLines = 1)
-    }
-}
-
-/** 倍速:**连续不是档位**。点一下走 0.25。 */
-private fun step(cur: Double, dir: Int) =
-    ((cur + dir * 0.25).coerceIn(SP_MIN, SP_MAX) * 100).toInt() / 100.0
-
-/** `− 1.0× +` 胶囊倍速条。 */
-@Composable
-private fun SpeedGroup(speed: Double, onSpeed: (Double) -> Unit) {
-    Row(
-        Modifier.height(34.dp)
-            .clip(RoundedCornerShape(R.pill))
-            .background(Color.White.copy(alpha = 0.14f))
-            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(R.pill))
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier.size(28.dp).clip(CircleShape)
-                .pressable(onClick = { onSpeed(step(speed, -1)) }),
-            contentAlignment = Alignment.Center,
-        ) { Icon(LpIcons.minus, "减速", Modifier.size(14.dp), tint = Color.White) }
-        Text(
-            "%.2f×".format(speed).replace(".00", ""),
-            Modifier.padding(horizontal = 4.dp),
-            color = Color.White,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Box(
-            Modifier.size(28.dp).clip(CircleShape)
-                .pressable(onClick = { onSpeed(step(speed, +1)) }),
-            contentAlignment = Alignment.Center,
-        ) { Icon(LpIcons.plus, "加速", Modifier.size(14.dp), tint = Color.White) }
-    }
-}
-
-/** OSD 底部功能胶囊（清晰半透明玻璃底，高辨识度）。 */
-@Composable
-private fun Chip(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-    onClick: () -> Unit,
-) {
-    Row(
-        Modifier.height(34.dp)
-            .clip(RoundedCornerShape(R.pill))
-            .background(Color.White.copy(alpha = 0.14f))
-            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(R.pill))
-            .pressable(onClick = onClick)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (icon != null) {
-            Icon(icon, null, Modifier.size(15.dp), tint = Color.White)
-            Spacer(Modifier.width(5.dp))
-        }
-        Text(label, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-    }
-}
-
 /**
  * 纤细 VidHub 风格进度条：
- * - 32dp 垂直点击/拖拽热区，视觉上是 4dp 圆角细轨 + 12dp 纯白圆点 + 苹果蓝进度填充；
- * - 支持点按直达和拖动松手 seek，上方无缝叠加弹幕热力图。
+ * - 左侧当前时间 / 右侧总时长，纯白进度填充 + 缓冲条 + 精巧白点；
+ * - 支持片头/片尾区段微标与弹幕热力图叠加，支持点按与拖动松手 seek。
  */
 @Composable
 private fun ProgressRow(
-    position: Double, duration: Double, heat: List<Float>, onSeek: (Double) -> Unit,
+    position: Double,
+    duration: Double,
+    bufferedPos: Double,
+    introRange: ClosedFloatingPointRange<Double>?,
+    outroRange: ClosedFloatingPointRange<Double>?,
+    heat: List<Float>,
+    onSeek: (Double) -> Unit,
 ) {
     val enabled = duration > 0
     var dragging by remember { mutableStateOf(false) }
     var dragRatio by remember { mutableFloatStateOf(0f) }
     val shownPos = if (enabled && dragging) dragRatio * duration else position
     val frac = if (enabled) (shownPos / duration).toFloat().coerceIn(0f, 1f) else 0f
+    val bufFrac = if (enabled) (bufferedPos / duration).toFloat().coerceIn(frac, 1f) else 0f
 
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
             fmtTime(shownPos),
-            color = Color.White.copy(alpha = 0.92f),
-            fontSize = 11.5.sp,
+            color = Color.White.copy(alpha = 0.94f),
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
         )
         Box(
-            Modifier.weight(1f).height(32.dp)
+            Modifier.weight(1f).height(30.dp)
                 .pointerInput(enabled, duration) {
                     if (!enabled) return@pointerInput
                     detectTapGestures { offset ->
@@ -1285,23 +1560,47 @@ private fun ProgressRow(
                 val trackH = if (dragging) 5.dp.toPx() else 3.5.dp.toPx()
                 val corner = androidx.compose.ui.geometry.CornerRadius(trackH / 2f, trackH / 2f)
                 drawRoundRect(
-                    color = Color.White.copy(alpha = 0.26f),
+                    color = Color.White.copy(alpha = 0.24f),
                     topLeft = Offset(0f, cy - trackH / 2f),
                     size = androidx.compose.ui.geometry.Size(size.width, trackH),
                     cornerRadius = corner,
                 )
+                val bufW = (size.width * bufFrac).coerceIn(0f, size.width)
+                if (bufW > 0f) {
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.42f),
+                        topLeft = Offset(0f, cy - trackH / 2f),
+                        size = androidx.compose.ui.geometry.Size(bufW, trackH),
+                        cornerRadius = corner,
+                    )
+                }
+                // 片头/片尾区间淡琥珀标记
+                if (enabled) {
+                    listOfNotNull(introRange, outroRange).forEach { seg ->
+                        val sx = ((seg.start / duration).toFloat().coerceIn(0f, 1f)) * size.width
+                        val ex = ((seg.endInclusive / duration).toFloat().coerceIn(0f, 1f)) * size.width
+                        if (ex > sx) {
+                            drawRoundRect(
+                                color = Color(0xFFFFD60A).copy(alpha = 0.52f),
+                                topLeft = Offset(sx, cy - trackH / 2f),
+                                size = androidx.compose.ui.geometry.Size(ex - sx, trackH),
+                                cornerRadius = corner,
+                            )
+                        }
+                    }
+                }
                 val activeW = (size.width * frac).coerceIn(0f, size.width)
                 if (activeW > 0f) {
                     drawRoundRect(
-                        color = Color(0xFF0A84FF),
+                        color = Color.White,
                         topLeft = Offset(0f, cy - trackH / 2f),
                         size = androidx.compose.ui.geometry.Size(activeW, trackH),
                         cornerRadius = corner,
                     )
                 }
-                val thumbR = if (dragging) 7.5.dp.toPx() else 5.5.dp.toPx()
+                val thumbR = if (dragging) 7.dp.toPx() else 5.dp.toPx()
                 drawCircle(
-                    color = Color.Black.copy(alpha = 0.35f),
+                    color = Color.Black.copy(alpha = 0.32f),
                     radius = thumbR + 1.dp.toPx(),
                     center = Offset(activeW.coerceIn(thumbR, (size.width - thumbR).coerceAtLeast(thumbR)), cy),
                 )
@@ -1313,9 +1612,9 @@ private fun ProgressRow(
             }
         }
         Text(
-            if (enabled) "-" + fmtTime((duration - shownPos).coerceAtLeast(0.0)) else "--:--",
-            color = Color.White.copy(alpha = 0.80f),
-            fontSize = 11.5.sp,
+            if (enabled) fmtTime(duration) else "--:--",
+            color = Color.White.copy(alpha = 0.90f),
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
         )
     }

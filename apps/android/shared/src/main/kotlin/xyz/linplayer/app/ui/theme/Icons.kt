@@ -97,4 +97,24 @@ object LpIcons {
     val skipNext = icon("skipNext", "M17.5 5.5v13" to false, "M5.5 5.5 14.5 12l-9 6.5z" to true)
     val chapter = stroke("chapter", "M4 6h9M4 12h16M4 18h9M16.5 4v4M16.5 16v4")
     val qr = stroke("qr", "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2.5v2.5H14zM17.5 17.5H20V20h-2.5zM14 20h1M20 14v1")
+
+    // VidHub 风格移动端播放器控制图标
+    val rotateScreen = stroke(
+        "rotateScreen",
+        "M7 4.5h6a1.5 1.5 0 0 1 1.5 1.5v12A1.5 1.5 0 0 1 13 19.5H7A1.5 1.5 0 0 1 5.5 18V6A1.5 1.5 0 0 1 7 4.5zM17.5 7.5a5 5 0 0 1 2 4v5.5M17 14.5l2.5 2.5 2.5-2.5",
+    )
+    val pip = icon(
+        "pip",
+        "M3 6.2A2.2 2.2 0 0 1 5.2 4h13.6A2.2 2.2 0 0 1 21 6.2v7.6M3 6.2v11.6A2.2 2.2 0 0 0 5.2 20h6.3M7.5 8.5l4.2 4.2M11.7 9.5v3.2H8.5" to false,
+        "M13.5 14h7.5v6h-7.5z" to true,
+    )
+    val playlistPlay = icon(
+        "playlistPlay",
+        "M3.5 6.4A2.4 2.4 0 0 1 5.9 4h12.2a2.4 2.4 0 0 1 2.4 2.4v11.2a2.4 2.4 0 0 1-2.4 2.4H5.9a2.4 2.4 0 0 1-2.4-2.4zM10.5 8.8h6.5M10.5 12h6.5M7 15.2h10" to false,
+        "M6.6 8.2 9.2 10.4 6.6 12.6z" to true,
+    )
+    val fullscreenFit = stroke(
+        "fullscreenFit",
+        "M3 6.4A2.4 2.4 0 0 1 5.4 4h13.2A2.4 2.4 0 0 1 21 6.4v11.2a2.4 2.4 0 0 1-2.4 2.4H5.4A2.4 2.4 0 0 1 3 17.6zM7 10.5V7.8h2.7M17 13.5v2.7h-2.7",
+    )
 }
