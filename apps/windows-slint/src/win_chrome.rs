@@ -30,7 +30,9 @@ use windows::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
 };
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, ReleaseCapture, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetDoubleClickTime, ReleaseCapture, SetActiveWindow, SetFocus,
+};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     DragAcceptFiles, DragFinish, DragQueryFileW, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
@@ -40,15 +42,16 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, GWLP_HWNDPARENT, GWLP_WNDPROC, GetClientRect, GetCursorPos,
     GetForegroundWindow, GetSystemMetrics, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-    HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, ICON_BIG, ICON_SMALL,
-    IMAGE_ICON, IsIconic, IsWindowVisible, IsZoomed, LR_DEFAULTCOLOR, LR_SHARED,
+    HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, ICON_BIG,
+    ICON_SMALL, IMAGE_ICON, IsIconic, IsWindowVisible, IsZoomed, LR_DEFAULTCOLOR, LR_SHARED,
     LoadImageW, MINMAXINFO, PostMessageW, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXDOUBLECLK,
     SM_CXICON, SM_CXSMICON, SM_CYDOUBLECLK, SM_CYICON, SM_CYSMICON, SPI_GETWHEELSCROLLLINES,
     SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, WM_DROPFILES, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCHITTEST,
-    WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED, WNDPROC,
+    SystemParametersInfoW, WA_INACTIVE, WM_ACTIVATE, WM_DROPFILES, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_MOVE, WM_NCACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE, WM_SYSCOMMAND,
+    WM_WINDOWPOSCHANGED, WNDPROC,
 };
 use windows::core::{PCWSTR, w};
 
@@ -61,11 +64,62 @@ pub enum DroppedFile {
 
 type MaxStateCb = Arc<dyn Fn(bool) + Send + Sync>;
 type DropFileCb = Arc<dyn Fn(DroppedFile) + Send + Sync>;
+type FocusCb = Arc<dyn Fn() + Send + Sync>;
+
+/// 跟踪「从外部窗口左键点击播放覆盖窗以激活窗口」的 3 态状态机：
+/// - `WM_MOUSEACTIVATE`（外部前台切入）-> `Armed`
+/// - 紧随其后的 `WM_LBUTTONDOWN` -> `Consuming`（若无前置 `WM_MOUSEACTIVATE` 则归 `Idle`）
+/// - 空白画布 `clicked` 消费一次 `Consuming` 并抑制误暂停；若是点在「跳过片头」等按钮上，
+///   按钮照常响应，下一次 `WM_LBUTTONDOWN` 会自动清回 `Idle`，绝不吞掉正常点击。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActivationClickState {
+    Idle,
+    Armed(Instant),
+    Consuming(Instant),
+}
+
+const ACTIVATION_ARM_WINDOW: Duration = Duration::from_millis(250);
+const ACTIVATION_CONSUME_WINDOW: Duration = Duration::from_millis(2000);
+
+fn next_state_on_mouse_activate(now: Instant) -> ActivationClickState {
+    ActivationClickState::Armed(now)
+}
+
+fn next_state_on_lbutton_down(
+    prev: ActivationClickState,
+    now: Instant,
+) -> ActivationClickState {
+    match prev {
+        ActivationClickState::Armed(t)
+            if now.saturating_duration_since(t) <= ACTIVATION_ARM_WINDOW =>
+        {
+            ActivationClickState::Consuming(now)
+        }
+        _ => ActivationClickState::Idle,
+    }
+}
+
+fn consume_activation_state(
+    prev: ActivationClickState,
+    now: Instant,
+) -> (ActivationClickState, bool) {
+    match prev {
+        ActivationClickState::Consuming(t)
+            if now.saturating_duration_since(t) <= ACTIVATION_CONSUME_WINDOW =>
+        {
+            (ActivationClickState::Idle, true)
+        }
+        _ => (ActivationClickState::Idle, false),
+    }
+}
 
 static ORIG_WNDPROCS: OnceLock<Mutex<HashMap<isize, isize>>> = OnceLock::new();
 static MAX_CALLBACKS: OnceLock<Mutex<HashMap<isize, MaxStateCb>>> = OnceLock::new();
 static LAST_ZOOMED: OnceLock<Mutex<HashMap<isize, bool>>> = OnceLock::new();
 static DROP_CALLBACKS: OnceLock<Mutex<HashMap<isize, DropFileCb>>> = OnceLock::new();
+static OVERLAY_FOCUS_CALLBACKS: OnceLock<Mutex<HashMap<isize, FocusCb>>> = OnceLock::new();
+static OVERLAY_ACTIVATING_CLICK: OnceLock<Mutex<HashMap<isize, ActivationClickState>>> =
+    OnceLock::new();
 static WAS_MAX_BEFORE_FS: OnceLock<Mutex<HashMap<isize, bool>>> = OnceLock::new();
 static LAST_DRAG_CLICK: OnceLock<Mutex<HashMap<isize, (Instant, i32, i32)>>> = OnceLock::new();
 static CAPTION_DRAG_ACTIVE: OnceLock<Mutex<HashSet<isize>>> = OnceLock::new();
@@ -178,7 +232,126 @@ pub fn detach_player_overlay(parent_win: &slint::Window) {
         {
             g.remove(&ok);
         }
+        if let Some(m) = OVERLAY_FOCUS_CALLBACKS.get() {
+            if let Ok(mut g) = m.lock() {
+                g.remove(&ok);
+            }
+        }
+        if let Some(m) = OVERLAY_ACTIVATING_CLICK.get() {
+            if let Ok(mut g) = m.lock() {
+                g.remove(&ok);
+            }
+        }
     }
+}
+
+/// 注册播放覆盖窗获得系统激活时的回调（用于同步恢复 Slint `player-focus` 焦点，确保 Alt+Tab / 任务栏切换后按 Enter 直接生效）。
+pub fn set_overlay_focus_callback<F>(ov_win: &slint::Window, cb: F)
+where
+    F: Fn() + Send + Sync + 'static,
+{
+    let Some(ov_hwnd) = hwnd_of(ov_win) else {
+        return;
+    };
+    if let Ok(mut g) = OVERLAY_FOCUS_CALLBACKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        g.insert(ov_hwnd.0 as isize, Arc::new(cb));
+    }
+}
+
+/// 若本次单击是由「外部窗口切回播放覆盖窗的激活点击」触发，则消费该标记并返回 `true`（仅聚焦不暂停）。
+pub fn consume_overlay_activation_click(ov_win: &slint::Window) -> bool {
+    let Some(ov_hwnd) = hwnd_of(ov_win) else {
+        return false;
+    };
+    let key = ov_hwnd.0 as isize;
+    let now = Instant::now();
+    OVERLAY_ACTIVATING_CLICK
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|mut g| {
+            let prev = g.get(&key).copied().unwrap_or(ActivationClickState::Idle);
+            let (next, consumed) = consume_activation_state(prev, now);
+            g.insert(key, next);
+            consumed
+        })
+        .unwrap_or(false)
+}
+
+fn record_overlay_mouse_activate(ov_key: isize, now: Instant) {
+    if let Ok(mut g) = OVERLAY_ACTIVATING_CLICK
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        g.insert(ov_key, next_state_on_mouse_activate(now));
+    }
+}
+
+fn record_overlay_lbutton_down(ov_key: isize, now: Instant) {
+    if let Ok(mut g) = OVERLAY_ACTIVATING_CLICK
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        let prev = g.get(&ov_key).copied().unwrap_or(ActivationClickState::Idle);
+        g.insert(ov_key, next_state_on_lbutton_down(prev, now));
+    }
+}
+
+fn notify_overlay_focused(ov_key: isize) {
+    let cb = OVERLAY_FOCUS_CALLBACKS
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|g| g.get(&ov_key).cloned());
+    if let Some(cb) = cb {
+        let _ = slint::invoke_from_event_loop(move || {
+            cb();
+        });
+    }
+}
+
+/// 当宿主窗口通过 Alt+Tab / 任务栏 / 拖拽结束重新获得激活态时，自动把键盘焦点平滑交接给已绑定的播放覆盖窗，
+/// 让用户在切换回播放窗口后无需先点击画面即可直接按 Enter 跳过片头/片尾或按 Space/方向键操控播放。
+fn schedule_focus_linked_overlay(parent_hwnd: HWND) {
+    let pk = parent_hwnd.0 as isize;
+    let Some((ov_raw, _)) = PLAYER_OVERLAY_LINKS
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|g| g.get(&pk).copied())
+    else {
+        return;
+    };
+    let focus_cb = OVERLAY_FOCUS_CALLBACKS
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|g| g.get(&ov_raw).cloned());
+    let _ = slint::invoke_from_event_loop(move || {
+        let ph = HWND(pk as *mut std::ffi::c_void);
+        let ov = HWND(ov_raw as *mut std::ffi::c_void);
+        if is_caption_drag_active(pk) {
+            return;
+        }
+        unsafe {
+            if IsIconic(ph).as_bool() || !IsWindowVisible(ph).as_bool() {
+                return;
+            }
+            if !IsWindowVisible(ov).as_bool() {
+                sync_linked_overlay(ph);
+            }
+            if !IsWindowVisible(ov).as_bool() {
+                return;
+            }
+            // 仅在当前前台仍是宿主窗口时交接焦点，避免用户在极短时间内切走后抢夺其他软件焦点
+            if GetForegroundWindow() == ph {
+                let _ = SetActiveWindow(ov);
+                let _ = SetFocus(ov);
+                if let Some(cb) = focus_cb {
+                    cb();
+                }
+            }
+        }
+    });
 }
 
 /// 判断主窗口或其已绑定的播放覆盖窗当前是否处于前台且未最小化（后台线程可安全调用）。
@@ -331,6 +504,14 @@ fn take_caption_drag(key: isize) -> bool {
         .get()
         .and_then(|m| m.lock().ok())
         .map(|mut g| g.remove(&key))
+        .unwrap_or(false)
+}
+
+fn is_caption_drag_active(key: isize) -> bool {
+    CAPTION_DRAG_ACTIVE
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|g| g.contains(&key))
         .unwrap_or(false)
 }
 
@@ -661,6 +842,28 @@ unsafe extern "system" fn frameless_wndproc(
         };
         unsafe { sync_linked_overlay(hwnd) };
         return res;
+    } else if msg == WM_ACTIVATE {
+        let res = if orig != 0 {
+            let proc: WNDPROC = unsafe { std::mem::transmute(orig) };
+            unsafe { CallWindowProcW(proc, hwnd, msg, wparam, lparam) }
+        } else {
+            LRESULT(0)
+        };
+        let state = (wparam.0 & 0xFFFF) as u32;
+        let minimized = ((wparam.0 >> 16) & 0xFFFF) != 0;
+        let prev_hwnd = lparam.0 as isize;
+        let pk = hwnd.0 as isize;
+        if state != WA_INACTIVE && !minimized && !is_caption_drag_active(pk) {
+            let ov_raw = PLAYER_OVERLAY_LINKS
+                .get()
+                .and_then(|m| m.lock().ok())
+                .and_then(|g| g.get(&pk).map(|(o, _)| *o))
+                .unwrap_or(0);
+            if ov_raw != 0 && prev_hwnd != ov_raw {
+                schedule_focus_linked_overlay(hwnd);
+            }
+        }
+        return res;
     } else if msg == WM_NCLBUTTONDOWN && wparam.0 == HTCAPTION as usize {
         let res = if orig != 0 {
             let proc: WNDPROC = unsafe { std::mem::transmute(orig) };
@@ -668,11 +871,13 @@ unsafe extern "system" fn frameless_wndproc(
         } else {
             LRESULT(0)
         };
-        // 模态拖拽/单击返回后，确保释放被 Windows 吞掉的 WM_LBUTTONUP，不让顶栏按钮失灵
+        // 模态拖拽/单击返回后，确保释放被 Windows 吞掉的 WM_LBUTTONUP，并把键盘焦点交回播放覆盖窗
         unsafe { finish_caption_drag(hwnd) };
+        schedule_focus_linked_overlay(hwnd);
         return res;
     } else if msg == WM_EXITSIZEMOVE {
         unsafe { finish_caption_drag(hwnd) };
+        schedule_focus_linked_overlay(hwnd);
     } else if msg == WM_MOUSEWHEEL && orig != 0 {
         // 严禁用 Win32 WM_TIMER 把单次滚轮拆包喂给 winit/Slint：
         // 拆包会与 Slint 内置渲染帧动画双重打架，导致「往下滑一段→再来一段→再来一小段」的阶梯卡顿。
@@ -832,6 +1037,42 @@ unsafe extern "system" fn drop_only_wndproc(
                 return LRESULT(0);
             }
         }
+    }
+    if msg == WM_MOUSEACTIVATE {
+        let hit_test = (lparam.0 & 0xFFFF) as u32;
+        let mouse_msg = ((lparam.0 >> 16) & 0xFFFF) as u32;
+        if hit_test == HTCLIENT && mouse_msg == WM_LBUTTONDOWN {
+            let ok = hwnd.0 as isize;
+            let owner_raw = OVERLAY_OWNERS
+                .get()
+                .and_then(|m| m.lock().ok())
+                .and_then(|g| g.get(&ok).copied())
+                .unwrap_or(0);
+            let fg = unsafe { GetForegroundWindow() };
+            if fg != hwnd && (owner_raw == 0 || fg.0 as isize != owner_raw) {
+                record_overlay_mouse_activate(ok, Instant::now());
+            }
+        }
+    } else if msg == WM_LBUTTONDOWN {
+        record_overlay_lbutton_down(hwnd.0 as isize, Instant::now());
+    } else if msg == WM_ACTIVATE {
+        let orig = ORIG_WNDPROCS
+            .get()
+            .and_then(|m| m.lock().ok())
+            .and_then(|g| g.get(&(hwnd.0 as isize)).copied())
+            .unwrap_or(0);
+        let res = if orig != 0 {
+            let proc: WNDPROC = unsafe { std::mem::transmute(orig) };
+            unsafe { CallWindowProcW(proc, hwnd, msg, wparam, lparam) }
+        } else {
+            LRESULT(0)
+        };
+        let state = (wparam.0 & 0xFFFF) as u32;
+        let minimized = ((wparam.0 >> 16) & 0xFFFF) != 0;
+        if state != WA_INACTIVE && !minimized {
+            notify_overlay_focused(hwnd.0 as isize);
+        }
+        return res;
     }
     if msg == WM_DROPFILES {
         let hdrop = HDROP(wparam.0 as *mut std::ffi::c_void);
@@ -1588,5 +1829,32 @@ mod tests {
         let (pos2, sz2) = compute_maximized_bounds(work, mon);
         assert_eq!((pos2.x, pos2.y), (0, 0));
         assert_eq!((sz2.x, sz2.y), (2560, 1528));
+    }
+
+    #[test]
+    fn activation_click_suppresses_canvas_pause_only_on_activating_click() {
+        let t0 = Instant::now();
+        // 1. 从外部窗口点击视频空白区：WM_MOUSEACTIVATE -> WM_LBUTTONDOWN -> canvas clicked 消费一次
+        let s1 = next_state_on_mouse_activate(t0);
+        let s2 = next_state_on_lbutton_down(s1, t0 + Duration::from_millis(5));
+        let (s3, consumed) = consume_activation_state(s2, t0 + Duration::from_millis(80));
+        assert!(consumed);
+        assert_eq!(s3, ActivationClickState::Idle);
+        // 二次点击（此时已在前台，无 WM_MOUSEACTIVATE）必须正常触发暂停
+        let s4 = next_state_on_lbutton_down(s3, t0 + Duration::from_millis(200));
+        let (_, consumed2) = consume_activation_state(s4, t0 + Duration::from_millis(260));
+        assert!(!consumed2);
+
+        // 2. 从外部窗口直接点在按钮上（不消费 canvas），下一次正常点击空白区不得被误吞
+        let b1 = next_state_on_mouse_activate(t0);
+        let b2 = next_state_on_lbutton_down(b1, t0 + Duration::from_millis(5));
+        let b3 = next_state_on_lbutton_down(b2, t0 + Duration::from_millis(120));
+        let (_, consumed_after_btn) = consume_activation_state(b3, t0 + Duration::from_millis(170));
+        assert!(!consumed_after_btn);
+
+        // 3. 超时自动失效，不残留误吞
+        let e1 = next_state_on_mouse_activate(t0);
+        let e2 = next_state_on_lbutton_down(e1, t0 + Duration::from_millis(500));
+        assert_eq!(e2, ActivationClickState::Idle);
     }
 }

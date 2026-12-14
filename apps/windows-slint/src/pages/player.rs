@@ -419,6 +419,16 @@ impl PlayerController {
 
         // 播放 / 暂停
         {
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_consume_activation_click(move || {
+                ctrl_c
+                    .overlay
+                    .upgrade()
+                    .map(|ov| win_chrome::consume_overlay_activation_click(ov.window()))
+                    .unwrap_or(false)
+            });
+        }
+        {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_toggle_pause(move || {
@@ -2803,6 +2813,16 @@ impl PlayerController {
             self.with_host_window(ctx, |win| {
                 win_chrome::attach_player_overlay(win, ov.window(), vid_hwnd);
             });
+            {
+                let ov_focus_weak = ov.as_weak();
+                win_chrome::set_overlay_focus_callback(ov.window(), move || {
+                    if let Some(ov_ref) = ov_focus_weak.upgrade() {
+                        if ov_ref.get_drawer_tab().is_empty() {
+                            ov_ref.invoke_focus_player();
+                        }
+                    }
+                });
+            }
             self.sync_overlay_geometry(parent_hwnd, &ov);
             // 起播后把 Win32 键盘焦点与 Slint FocusScope 同步交到覆盖窗，确保所有播放快捷键即刻生效
             win_chrome::focus_window(ov.window());

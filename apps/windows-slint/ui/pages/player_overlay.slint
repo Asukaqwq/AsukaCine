@@ -557,6 +557,7 @@ export component PlayerOverlayWindow inherits Window {
     }
 
     callback toggle-pause();
+    callback consume-activation-click() -> bool;
     callback seek(float);
     callback seek-relative(float);
     callback set-volume(float);
@@ -658,6 +659,10 @@ export component PlayerOverlayWindow inherits Window {
                 root.pointer-activity();
                 if root.canvas-drag-fired {
                     root.canvas-drag-fired = false;
+                    return;
+                }
+                // 从其他窗口切换并单击视频空白区时仅聚焦播放窗口与唤起控制条，不误触发暂停
+                if root.consume-activation-click() {
                     return;
                 }
                 if root.drawer-tab != "" {
