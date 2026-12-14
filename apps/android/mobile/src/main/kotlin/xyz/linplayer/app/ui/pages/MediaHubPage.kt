@@ -23,10 +23,13 @@ import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,8 +49,11 @@ import androidx.navigation.NavController
 import xyz.linplayer.app.data.Block
 import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.View
+import xyz.linplayer.app.data.cachedBlock
+import xyz.linplayer.app.data.keepState
 import xyz.linplayer.app.ui.Route
 import xyz.linplayer.app.ui.components.EmptyState
+import xyz.linplayer.app.ui.components.ErrorState
 import xyz.linplayer.app.ui.components.Hairline
 import xyz.linplayer.app.ui.components.LocalTabClearance
 import xyz.linplayer.app.ui.components.LpCell
@@ -64,20 +70,54 @@ import xyz.linplayer.app.ui.theme.Sp
 /**
  * VidHub 风格「媒体库」主 Tab：大标题 + 搜索条 + 2 列媒体库卡片网格 + 发现与工具分组。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MediaHubPage(nav: NavController) {
     val app = LocalApp.current
     val c = Lp.colors
     val list = rememberLazyListState()
     val session by app.session.collectAsStateWithLifecycle()
+    val activeSource by app.activeSource.collectAsState()
+    val curAccVer by app.accountsVersion.collectAsState()
 
-    var views by remember { mutableStateOf<Block<List<View>>>(Block.Loading) }
-    LaunchedEffect(session?.server, session?.userId) {
-        views = runCatching { View.list(app.call("emby.views")) }
-            .fold(
-                onSuccess = { Block.Ok(it) },
-                onFailure = { Block.Fail("E_ERR", it.message ?: "加载媒体库失败") },
-            )
+    var views by keepState<Block<List<View>>>("hub.views") { Block.Loading }
+    var fetchedScope by keepState<String?>("hub.scope") { null }
+    var seenAccVer by keepState("hub.seenAccVer") { curAccVer }
+    var reload by remember { mutableStateOf(0) }
+    var refreshing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(curAccVer) {
+        if (curAccVer != seenAccVer) {
+            seenAccVer = curAccVer
+            reload++
+        }
+    }
+
+    LaunchedEffect(session?.server, session?.userId, activeSource?.id, reload) {
+        if (activeSource != null) {
+            views = Block.Ok(emptyList())
+            refreshing = false
+            return@LaunchedEffect
+        }
+        val scopeKey = "${session?.server.orEmpty()}|${session?.userId.orEmpty()}"
+        val force = reload > 0 && refreshing
+        if (reload == 0 && views is Block.Ok && fetchedScope == scopeKey) {
+            refreshing = false
+            return@LaunchedEffect
+        }
+        if (views !is Block.Ok) views = Block.Loading
+        try {
+            views = app.cachedBlock(
+                "home:views",
+                600_000L,
+                "emby.views",
+                null,
+                forceRefresh = force,
+            ) { fresh -> views = Block.Ok(View.list(fresh)) }.map { View.list(it) }
+            fetchedScope = scopeKey
+        } finally {
+            refreshing = false
+        }
     }
 
     val screenW = LocalConfiguration.current.screenWidthDp
@@ -91,7 +131,11 @@ fun MediaHubPage(nav: NavController) {
     val bottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
         LocalTabClearance.current + Sp.x16
 
-    Box(Modifier.fillMaxSize().background(c.bg)) {
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = { refreshing = true; reload++ },
+        modifier = Modifier.fillMaxSize().background(c.bg),
+    ) {
         LazyColumn(
             Modifier.fillMaxSize(),
             state = list,
@@ -150,7 +194,9 @@ fun MediaHubPage(nav: NavController) {
                         }
                     }
                     is Block.Ok -> {
-                        if (v.value.isEmpty()) {
+                        if (activeSource != null) {
+                            EmptyState("当前使用插件数据源", "切回 Emby 服务器后这里会展示对应媒体库，或直接点上方搜索跨源查找。")
+                        } else if (v.value.isEmpty()) {
                             EmptyState("暂无媒体库", "请确认当前 Emby 服务器已配置媒体库")
                         } else {
                             Column(
@@ -173,7 +219,14 @@ fun MediaHubPage(nav: NavController) {
                             }
                         }
                     }
-                    is Block.Fail -> Unit
+                    is Block.Fail -> ErrorState(
+                        v.message,
+                        onRetry = {
+                            views = Block.Loading
+                            refreshing = true
+                            reload++
+                        },
+                    )
                 }
             }
 

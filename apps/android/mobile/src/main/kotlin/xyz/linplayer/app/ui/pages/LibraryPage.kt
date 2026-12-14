@@ -26,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +60,7 @@ import xyz.linplayer.app.ui.components.LongShotTarget
 import xyz.linplayer.app.ui.components.BlockBox
 import xyz.linplayer.app.ui.components.BtnKind
 import xyz.linplayer.app.ui.components.Dim2
+import xyz.linplayer.app.ui.components.Dim3
 import xyz.linplayer.app.ui.components.EmptyState
 import xyz.linplayer.app.ui.components.GlassIcon
 import xyz.linplayer.app.ui.components.Kicker
@@ -119,6 +121,7 @@ internal fun needRefetch(hasItems: Boolean, ok: Boolean, fetchedAs: String?, key
  * ★ **排序一律走服务端。** 本地排只能排到已加载的那一页,翻页后顺序就乱了。
  * ★ 分页在核心层(offset/limit),UI 只负责**什么时候要下一页**(§10.2)。
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
     val route = entry.toRoute<Route.Library>()
@@ -136,6 +139,17 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
     var total by xyz.linplayer.app.data.keepState<Long?>("$ck.total") { null }
     var first by xyz.linplayer.app.data.keepState<Block<Unit>>("$ck.first") { Block.Loading }
     var loadingMore by remember { mutableStateOf(false) }
+    var loadMoreErr by remember { mutableStateOf<String?>(null) }
+    var refreshing by remember { mutableStateOf(false) }
+    var reloadTick by remember { mutableStateOf(0) }
+    var seenLibVer by xyz.linplayer.app.data.keepState("$ck.seenLibVer") { app.libraryVersion.value }
+    val curLibVer by app.libraryVersion.collectAsState()
+    LaunchedEffect(curLibVer) {
+        if (curLibVer != seenLibVer) {
+            seenLibVer = curLibVer
+            reloadTick++
+        }
+    }
     // 排序/筛选也留住:返回后筛选条被重置回默认,和「白重拉一次」一样恼人
     var sort by xyz.linplayer.app.data.keepState("$ck.sort") { SORTS[0] }
     var minRating by xyz.linplayer.app.data.keepState("$ck.rating") { RATINGS[0] }
@@ -171,29 +185,43 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
                 val p = Page.from(r.value)
                 items = if (offset == 0) p.items.distinctBy { it.id } else (items + p.items).distinctBy { it.id }
                 total = p.total
+                loadMoreErr = null
                 first = Block.Ok(Unit)
             }
-            is Block.Fail -> if (offset == 0) first = r
+            is Block.Fail -> {
+                if (offset == 0) first = r else loadMoreErr = r.message
+            }
             else -> Unit
         }
     }
 
     // 进库时**并发**拉分面与第一页条目
-    LaunchedEffect(route.viewId, filterKey) {
-        // 判据见 [needRefetch] —— [ck] 这个键里不含筛选条件,光看「有没有结果」会漏掉换筛选
-        if (!needRefetch(items.isNotEmpty(), first is Block.Ok, fetchedAs, filterKey)) return@LaunchedEffect
-        first = Block.Loading; items = emptyList(); total = null
+    LaunchedEffect(route.viewId, filterKey, reloadTick) {
+        val force = reloadTick > 0
+        val filterChanged = fetchedAs != null && fetchedAs != filterKey
+        if (!force && !needRefetch(items.isNotEmpty(), first is Block.Ok, fetchedAs, filterKey)) {
+            refreshing = false
+            return@LaunchedEffect
+        }
+        if (filterChanged || items.isEmpty()) {
+            first = Block.Loading; items = emptyList(); total = null; loadMoreErr = null
+            runCatching { grid.scrollToItem(0) }
+        }
         fetchedAs = filterKey
-        coroutineScope {
-            launch { fetch(0) }
-            // 分面只跟库走,换筛选不必再拉一遍
-            if (filters !is Block.Ok) launch {
-                filters = when (val r = app.block("emby.getFilters", args("parent_id" to route.viewId))) {
-                    is Block.Ok -> Block.Ok(r.value.obj().strList("genres"))
-                    is Block.Fail -> r
-                    else -> Block.Loading
+        try {
+            coroutineScope {
+                launch { fetch(0) }
+                // 分面只跟库走,换筛选不必再拉一遍
+                if (filters !is Block.Ok) launch {
+                    filters = when (val r = app.block("emby.getFilters", args("parent_id" to route.viewId))) {
+                        is Block.Ok -> Block.Ok(r.value.obj().strList("genres"))
+                        is Block.Fail -> r
+                        else -> Block.Loading
+                    }
                 }
             }
+        } finally {
+            refreshing = false
         }
     }
 
@@ -212,7 +240,7 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
     }
     LaunchedEffect(Unit) {
         snapshotFlow { needMore }.collect { want ->
-            if (!want || loadingMore) return@collect
+            if (!want || loadingMore || loadMoreErr != null) return@collect
             if (total != null && items.size >= (total ?: 0)) return@collect
             loadingMore = true
             fetch(items.size)
@@ -230,9 +258,19 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
         GlassIcon(LpIcons.search, "在这个库里搜") { nav.navigate(Route.Search(route.viewId)) }
         GlassIcon(LpIcons.sort, "筛选与排序") { showFilter = true }
     }) { pad ->
-        Box(Modifier.fillMaxSize().background(toneScene(tone, c.bg, depth = 0.62f))) {
-            BlockBox(first, onRetry = { scope.launch { fetch(0) } },
-                skeleton = { GridSkeleton(pad) }) {
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = { refreshing = true; reloadTick++ },
+            modifier = Modifier.fillMaxSize().background(toneScene(tone, c.bg, depth = 0.62f)),
+        ) {
+            BlockBox(
+                first,
+                onRetry = {
+                    first = Block.Loading
+                    scope.launch { fetch(0) }
+                },
+                skeleton = { GridSkeleton(pad) },
+            ) {
                 if (items.isEmpty()) {
                     // 空态区分三种:这里是「被筛掉了」
                     EmptyState(
@@ -240,6 +278,7 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
                         if (hasFilter) "把条件放宽一点,或者清除筛选。" else "服务器上这个库是空的。",
                         actionLabel = if (hasFilter) "清除筛选" else null,
                         onAction = if (hasFilter) ({ genre = null; minRating = RATINGS[0] }) else null,
+                        m = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()),
                     )
                 } else LazyVerticalGrid(
                     GridCells.Fixed(cols), Modifier.fillMaxSize(), grid,
@@ -269,6 +308,31 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
                             Modifier.fillMaxWidth(),
                             menu = cardActions(app, scope, it2),
                         )
+                    }
+                    if (loadingMore || loadMoreErr != null) {
+                        item("more_status", span = { GridItemSpan(maxLineSpan) }) {
+                            Box(
+                                Modifier.fillMaxWidth().padding(vertical = Sp.x12),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (loadMoreErr != null) {
+                                    LpButton(
+                                        "加载更多失败 · 点击重试",
+                                        {
+                                            loadMoreErr = null
+                                            scope.launch {
+                                                loadingMore = true
+                                                fetch(items.size)
+                                                loadingMore = false
+                                            }
+                                        },
+                                        kind = xyz.linplayer.app.ui.components.BtnKind.Secondary,
+                                    )
+                                } else {
+                                    Dim3("正在加载更多…")
+                                }
+                            }
+                        }
                     }
                 }
             }

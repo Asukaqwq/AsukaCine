@@ -491,6 +491,7 @@ private fun BackupPanel() {
         }
     }
 
+    var pendingRestore by remember { mutableStateOf<Pair<String, String>?>(null) }
     val open = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -506,16 +507,39 @@ private fun BackupPanel() {
                         })
                     }
                 } ?: error("读不出这个文件")
-                // 先看清楚再写:还原是不可逆的,选错一个文件只能一台一台删回去
+                // 先预览并由用户二次确认再执行不可逆导入
                 val pv = app.call("prefs.backupPreview", args("content" to text)).obj()
-                val r = app.call("prefs.backupImport", args(
-                    "content" to text,
-                    "accounts" to withAccounts, "settings" to withSettings)).obj()
-                note = "这份备份来自 ${pv.str("from") ?: "?"};还原 ${r.long("imported") ?: 0} 台," +
-                    "现在共 ${r.long("total") ?: 0} 台。" +
-                    if (r.bool("settings_restored")) "软件设置已还原,重启后全部生效。"
-                    else "这份备份里没有软件设置。"
-            }.onSuccess { app.toast("已还原", ToastKind.Ok) }.onFailure { app.report(it) }
+                val summary = "来源：${pv.str("from") ?: "未知"}\n" +
+                    "将导入：${if (withAccounts) "服务器与账号" else ""}" +
+                    "${if (withAccounts && withSettings) " + " else ""}" +
+                    "${if (withSettings) "软件设置" else ""}"
+                pendingRestore = text to summary
+            }.onFailure { app.report(it) }
+        }
+    }
+
+    pendingRestore?.let { (content, summary) ->
+        xyz.linplayer.app.ui.components.LpDialog({ pendingRestore = null }, "确认从备份还原？") {
+            xyz.linplayer.app.ui.components.Body(summary)
+            Spacer(Modifier.height(Sp.x16))
+            Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                LpButton("取消", { pendingRestore = null }, Modifier.weight(1f), BtnKind.Secondary)
+                LpButton("确认还原", {
+                    pendingRestore = null
+                    scope.launch {
+                        runCatching {
+                            val r = app.call("prefs.backupImport", args(
+                                "content" to content,
+                                "accounts" to withAccounts, "settings" to withSettings)).obj()
+                            app.refreshSession()
+                            app.notifyInvalidate("all")
+                            note = "已还原 ${r.long("imported") ?: 0} 台，现在共 ${r.long("total") ?: 0} 台。" +
+                                if (r.bool("settings_restored")) "软件设置已还原，部分设置重启后生效。"
+                                else "这份备份里没有软件设置。"
+                        }.onSuccess { app.toast("已还原", ToastKind.Ok) }.onFailure { app.report(it) }
+                    }
+                }, Modifier.weight(1f))
+            }
         }
     }
 
@@ -1274,13 +1298,15 @@ private fun SyncAccountsPanel() {
 
     LaunchedEffect(reload) {
         loaded = false
-        // 同一面板里的多个请求必须并发
-        launch { trakt = runCatching { app.call("sync.traktAccount") }.getOrNull().obj() }
-        launch { bangumi = runCatching { app.call("sync.bangumiAccount") }.getOrNull().obj() }
-        launch {
-            bgmUrl = runCatching { app.call("sync.bangumiAuthorizeUrl") }.getOrNull().let {
-                (it as? JsonPrimitive)?.content ?: it.obj().str("url")
-            } ?: ""
+        // 并发请求全部回来后再置 loaded=true，避免先闪一帧「未连接」
+        kotlinx.coroutines.coroutineScope {
+            launch { trakt = runCatching { app.call("sync.traktAccount") }.getOrNull().obj() }
+            launch { bangumi = runCatching { app.call("sync.bangumiAccount") }.getOrNull().obj() }
+            launch {
+                bgmUrl = runCatching { app.call("sync.bangumiAuthorizeUrl") }.getOrNull().let {
+                    (it as? JsonPrimitive)?.content ?: it.obj().str("url")
+                } ?: ""
+            }
         }
         loaded = true
     }

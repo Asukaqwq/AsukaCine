@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -686,12 +688,14 @@ fun LpDialog(onDismiss: () -> Unit, title: String? = null, content: @Composable 
                 .background(Color.Black.copy(alpha = if (c.isDark) 0.62f else 0.42f))
                 .clickable(interactionSource = remember { MutableInteractionSource() },
                     indication = null, onClick = onDismiss)
+                .imePadding()
                 .padding(Sp.x20),
             contentAlignment = Alignment.Center,
         ) {
             Column(
                 Modifier.width(dialogWidth(
                     androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp).dp)
+                    .heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.84f).dp)
                     // ★ 吞掉点击:不吞的话点面板里的空白也会走到上面那层的 onDismiss
                     .clickable(interactionSource = remember { MutableInteractionSource() },
                         indication = null, onClick = {})
@@ -699,6 +703,7 @@ fun LpDialog(onDismiss: () -> Unit, title: String? = null, content: @Composable 
                     .clip(cardShape)
                     .background(c.s1)
                     .border(Dim.hairline, c.line, cardShape)
+                    .verticalScroll(rememberScrollState())
                     .padding(Sp.x20),
             ) {
                 if (title != null) {

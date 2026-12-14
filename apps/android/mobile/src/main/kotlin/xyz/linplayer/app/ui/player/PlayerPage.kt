@@ -475,7 +475,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         onDispose { w?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
-    // 起播。★ 换片时**先立「未就绪」再发命令**,不能排在两个 await 之后
+    // 起播读取默认音量与默认倍速（ExoPlayer 与 mpv 口径一致），并复位 mpv 上一片残留比例
     LaunchedEffect(exo) {
         val pf = runCatching { app.call("prefs.getPrefs") }.getOrNull().obj()
         val saved = pf.dbl("player_volume")
@@ -483,6 +483,14 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             val v = (saved / 100.0).toFloat().coerceIn(0f, 1f)
             volume = v
             exo?.volume = v
+        }
+        val defSpeed = pf.dbl("default_speed")
+        if (defSpeed != null && defSpeed in 0.5..3.0 && defSpeed != 1.0) {
+            speed = defSpeed
+            exo?.setPlaybackSpeed(defSpeed.toFloat())
+        }
+        if (exo == null) {
+            runCatching { app.call("player.setAspectRatio", args("ratio" to VideoFit.Source.mpvRatio)) }
         }
     }
     LaunchedEffect(activeItemId) {
@@ -804,7 +812,15 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
        不然那台设备上顶栏永远出不来。 */
     val turning = turningTo(wantLandscape, portrait)
     var turnGaveUp by remember(route.itemId) { mutableStateOf(false) }
-    LaunchedEffect(turning) { if (turning) { delay(TurnGiveUpMs); turnGaveUp = true } }
+    LaunchedEffect(turning) {
+        if (turning) {
+            turnGaveUp = false
+            delay(TurnGiveUpMs)
+            turnGaveUp = true
+        } else {
+            turnGaveUp = false
+        }
+    }
 
     /* 网速读数。**在这一层数,不在 OSD 里数**【用户定 2026-09-12:「网速显示要常驻,
        不需要打开再统计再显示,跟随状态栏显隐就行了」】。

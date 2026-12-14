@@ -159,7 +159,6 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     val c = Lp.colors
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
-    if (switching) EmbySwitchSource(nav, route.itemId) { switching = false }
     // 截长屏认的就是这个滚动容器(设置里开了才画按钮,见 LongShot)
     LongShotTarget(list)
 
@@ -398,17 +397,25 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     val ver = activeVersions.firstOrNull { it.id == pickedVersion }
         ?: defaultVersion(activeVersions) ?: activeVersions.firstOrNull()
     val actionItemId = if (isEpisodic) (activeEpId ?: route.itemId) else route.itemId
-    // 切换选中分集时同步已看状态；点「标已看/未看」后直接以 played 为唯一界面真值，避免被旧 epDetail 遮蔽
+    val favoriteTargetId = if (isEpisode) actionItemId else route.itemId
+    if (switching) EmbySwitchSource(nav, actionItemId) { switching = false }
+    // 切换选中分集时同步已看/收藏状态；点「标已看/未看」后直接以 played 为唯一界面真值，避免被旧 epDetail 遮蔽
     var epPlayedSyncedId by remember(route.itemId) { mutableStateOf<String?>(null) }
     LaunchedEffect(activeEpId, activeEp?.played) {
-        if (switchingToOtherEp && activeEpId != null && epPlayedSyncedId != activeEpId) {
+        if (switchingToOtherEp && epPlayedSyncedId != activeEpId) {
             epPlayedSyncedId = activeEpId
             activeEp?.let { played = it.played }
         } else if (!switchingToOtherEp) {
             epPlayedSyncedId = null
         }
     }
+    LaunchedEffect(epDetail, isEpisode) {
+        if (isEpisode && switchingToOtherEp && epDetail != null) {
+            favorite = epDetail.bool("is_favorite")
+        }
+    }
     val displayPlayed = played
+    var confirmBlock by remember { mutableStateOf(false) }
 
     // 取色直接来自详情页展示的 Backdrop 横图，让整页底色与主视觉自然统一（VidHub 封面主色沉浸质感）
     val visualId = if (isEpisode) d.str("series_id")?.takeIf { it.isNotBlank() } ?: route.itemId else route.itemId
@@ -528,12 +535,13 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         // VidHub 标志性大胶囊双行主播放按钮（大气磨砂柔白质感，无割裂分块）
+                        val playReady = !isSeries || activeEp != null || detail !is Block.Loading
                         VidHubPlayButton(
-                            title = primaryTitle,
-                            subtitle = primarySub,
+                            title = if (playReady) primaryTitle else "正在加载分集…",
+                            subtitle = if (playReady) primarySub else null,
                             m = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-                            onLongClick = { toPlayer(playTarget, xyz.linplayer.app.data.UiPrefs.otherEngine()) },
-                            onClick = { toPlayer(playTarget, null) },
+                            onLongClick = { if (playReady) toPlayer(playTarget, xyz.linplayer.app.data.UiPrefs.otherEngine()) },
+                            onClick = { if (playReady) toPlayer(playTarget, null) },
                         )
 
                         Spacer(Modifier.height(12.dp))
@@ -554,9 +562,9 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                                     val want = !favorite
                                     favorite = want
                                     runCatching {
-                                        app.call("emby.setFavorite", args("item_id" to route.itemId, "fav" to want))
+                                        app.call("emby.setFavorite", args("item_id" to favoriteTargetId, "fav" to want))
                                     }.onSuccess {
-                                        app.invalidateItemMeta(route.itemId, curSeason?.id)
+                                        app.invalidateItemMeta(favoriteTargetId, curSeason?.id)
                                         app.notifyInvalidate("library")
                                     }.onFailure { favorite = !want; app.report(it) }
                                 }
@@ -601,7 +609,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                                     sheet = "version"
                                 }
                             }
-                            if (ver != null && ver.of("Audio").size > 1) {
+                            if (ver != null && ver.of("Audio").mapNotNull { it.lang?.takeIf { s -> s.isNotBlank() } }.distinct().size > 1) {
                                 DetailActionIcon(LpIcons.audio, "音轨", actionTint) {
                                     sheet = "audio"
                                 }
@@ -710,7 +718,9 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                 }
 
                 item("people") { Anchored(PluginAnchors.DETAIL_CAST, Modifier.padding(horizontal = Sp.x16)) {
-                    if (people.isNotEmpty()) People(app, people)
+                    if (people.isNotEmpty()) People(app, people) { p ->
+                        nav.navigate(Route.Facet("person", p.id, p.name))
+                    }
                 } }
 
                 item("tags") {
@@ -801,6 +811,23 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                 }
                 OptRow("屏蔽这个条目", {
                     sheet = null
+                    confirmBlock = true
+                })
+                Spacer(Modifier.height(Sp.x8))
+                LpButton("关闭", { sheet = null }, Modifier.fillMaxWidth(),
+                    xyz.linplayer.app.ui.components.BtnKind.Secondary)
+            }
+        }
+    }
+    if (confirmBlock) {
+        LpDialog({ confirmBlock = false }, "屏蔽「$title」？") {
+            xyz.linplayer.app.ui.components.Body("屏蔽后将从首页和媒体库中隐藏，可在设置 → 屏蔽条目中恢复。")
+            Spacer(Modifier.height(Sp.x16))
+            Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                LpButton("取消", { confirmBlock = false }, Modifier.weight(1f),
+                    xyz.linplayer.app.ui.components.BtnKind.Secondary)
+                LpButton("屏蔽", {
+                    confirmBlock = false
                     scope.launch {
                         runCatching {
                             app.call("emby.setBlocked",
@@ -808,13 +835,11 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                         }.onSuccess {
                             app.invalidateItemMeta(route.itemId, curSeason?.id)
                             app.notifyInvalidate("library")
+                            app.toast("已屏蔽「$title」", xyz.linplayer.app.data.ToastKind.Ok)
                             nav.popBackStack()
                         }.onFailure { app.report(it) }
                     }
-                })
-                Spacer(Modifier.height(Sp.x8))
-                LpButton("关闭", { sheet = null }, Modifier.fillMaxWidth(),
-                    xyz.linplayer.app.ui.components.BtnKind.Secondary)
+                }, Modifier.weight(1f), xyz.linplayer.app.ui.components.BtnKind.Danger)
             }
         }
     }
@@ -1273,7 +1298,7 @@ private fun Tag(text: String, onClick: (() -> Unit)? = null) {
 }
 
 @Composable
-private fun People(app: xyz.linplayer.app.data.AppState, people: List<Person>) {
+private fun People(app: xyz.linplayer.app.data.AppState, people: List<Person>, onPick: (Person) -> Unit) {
     val c = Lp.colors
     SectionTitle("演职人员")
     LazyRow(
@@ -1282,7 +1307,12 @@ private fun People(app: xyz.linplayer.app.data.AppState, people: List<Person>) {
         horizontalArrangement = Arrangement.spacedBy(Sp.x12),
     ) {
         items(people.take(20), key = { it.id }, contentType = { "person" }) { p ->
-            Column(Modifier.width(74.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                Modifier.width(74.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .pressable(onClick = { onPick(p) }),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 NetImage(app.imageUrl(p.id, "Primary", 180), p.name, Modifier.size(74.dp, 92.dp), 12.dp)
                 Spacer(Modifier.height(6.dp))
                 Text(p.name, color = c.fg, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 2,

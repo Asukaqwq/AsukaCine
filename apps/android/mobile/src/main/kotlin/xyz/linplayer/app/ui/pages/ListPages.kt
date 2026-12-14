@@ -186,10 +186,28 @@ fun FavoritesPage(nav: NavController) {
                             FAV_SORTS.forEach { s -> ToneChip(s, on = s == sort) { sort = s } }
                         }
                     }
-                    items(items, key = { it.id }) {
-                        MediaCard(it, app.imageUrl(it.id, "Primary", 480),
-                            { nav.navigate(Route.Detail(it.id, it.type)) },
-                            Modifier.fillMaxWidth(), menu = cardActions(app, scope, it))
+                    items(items, key = { it.id }) { favItem ->
+                        val favMenu = cardActions(app, scope, favItem).map { act ->
+                            if (act.label == "收藏") {
+                                xyz.linplayer.app.ui.components.CardAction("取消收藏") {
+                                    scope.launch {
+                                        runCatching {
+                                            app.call("emby.setFavorite", args("item_id" to favItem.id, "fav" to false))
+                                        }.onSuccess {
+                                            block = block.let { b ->
+                                                if (b is Block.Ok) Block.Ok(b.value.filter { x -> x.id != favItem.id }) else b
+                                            }
+                                            app.invalidateItemMeta(favItem.id)
+                                            app.notifyInvalidate("library")
+                                            app.toast("已取消收藏", ToastKind.Ok)
+                                        }.onFailure { app.report(it) }
+                                    }
+                                }
+                            } else act
+                        }
+                        MediaCard(favItem, app.imageUrl(favItem.id, "Primary", 480),
+                            { nav.navigate(Route.Detail(favItem.id, favItem.type)) },
+                            Modifier.fillMaxWidth(), menu = favMenu)
                     }
                 }
             }
@@ -441,12 +459,28 @@ fun FacetPage(nav: NavController, entry: androidx.navigation.NavBackStackEntry) 
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     val grid = rememberLazyGridState()
-    var items by remember { mutableStateOf<List<Item>>(emptyList()) }
-    var first by remember { mutableStateOf<Block<Unit>>(Block.Loading) }
-    var total by remember { mutableStateOf<Long?>(null) }
+    val ck = "facet.${route.kind}.${route.value}"
+    var items by xyz.linplayer.app.data.keepState<List<Item>>("$ck.items") { emptyList() }
+    var first by xyz.linplayer.app.data.keepState<Block<Unit>>("$ck.first") { Block.Loading }
+    var total by xyz.linplayer.app.data.keepState<Long?>("$ck.total") { null }
     var loading by remember { mutableStateOf(false) }
+    var loadMoreErr by remember { mutableStateOf<String?>(null) }
 
     suspend fun fetch(offset: Int) {
+        if (route.kind == "person") {
+            when (val r = app.block("emby.personItems", args("person_id" to route.value, "limit" to FACET_PAGE))) {
+                is Block.Ok -> {
+                    val list = Item.list(r.value).distinctBy { it.id }
+                    items = list
+                    total = list.size.toLong()
+                    loadMoreErr = null
+                    first = Block.Ok(Unit)
+                }
+                is Block.Fail -> first = r
+                else -> Unit
+            }
+            return
+        }
         val q = buildMap<String, Any> {
             put("start_index", offset); put("limit", FACET_PAGE)
             put("sort_by", "SortName"); put("sort_order", "Ascending")
@@ -459,33 +493,42 @@ fun FacetPage(nav: NavController, entry: androidx.navigation.NavBackStackEntry) 
                 val p = Page.from(r.value)
                 items = if (offset == 0) p.items.distinctBy { it.id } else (items + p.items).distinctBy { it.id }
                 total = p.total
+                loadMoreErr = null
                 first = Block.Ok(Unit)
             }
-            is Block.Fail -> if (offset == 0) first = r
+            is Block.Fail -> if (offset == 0) first = r else loadMoreErr = r.message
             else -> Unit
         }
     }
-    LaunchedEffect(route.kind, route.value) { fetch(0) }
+    LaunchedEffect(route.kind, route.value) {
+        if (first is Block.Ok && items.isNotEmpty()) return@LaunchedEffect
+        fetch(0)
+    }
 
     // 滚到底再拉下一页。闩防重入 —— 没有它的话一屏滚动能连发四五次同一页
     val needMore by remember {
         derivedStateOf {
             val last = grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            items.isNotEmpty() && last >= items.size - 8 &&
+            route.kind != "person" && items.isNotEmpty() && last >= items.size - 8 &&
                 (total == null || items.size < (total ?: 0))
         }
     }
     LaunchedEffect(needMore) {
-        if (!needMore || loading) return@LaunchedEffect
+        if (!needMore || loading || loadMoreErr != null) return@LaunchedEffect
         loading = true
         fetch(items.size)
         loading = false
     }
 
-    val kindName = when (route.kind) { "tag" -> "标签"; "studio" -> "工作室"; else -> "类型" }
+    val kindName = when (route.kind) {
+        "tag" -> "标签"
+        "studio" -> "工作室"
+        "person" -> "演职员作品"
+        else -> "类型"
+    }
     LpScaffold(route.label, subtitle = kindName, onBack = { nav.popBackStack() },
         scrolled = rememberScrolled(grid)) { pad ->
-        BlockBox(first, { scope.launch { fetch(0) } }, skeleton = { GridSkel(pad) }) {
+        BlockBox(first, { first = Block.Loading; scope.launch { fetch(0) } }, skeleton = { GridSkel(pad) }) {
             if (items.isEmpty()) EmptyState(
                 "没有找到「${route.label}」下的内容",
                 "这台服务器上可能没有刮到这一项,或者它只挂在被屏蔽的库里。",
@@ -500,6 +543,24 @@ fun FacetPage(nav: NavController, entry: androidx.navigation.NavBackStackEntry) 
                     MediaCard(it, app.imageUrl(it.id, "Primary", 330),
                         { nav.navigate(Route.Detail(it.id, it.type)) },
                         Modifier.fillMaxWidth(), menu = cardActions(app, scope, it))
+                }
+                if (loading || loadMoreErr != null) {
+                    item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                        Box(Modifier.fillMaxWidth().padding(vertical = Sp.x12), contentAlignment = Alignment.Center) {
+                            if (loadMoreErr != null) {
+                                xyz.linplayer.app.ui.components.LpButton(
+                                    "加载更多失败 · 点击重试",
+                                    {
+                                        loadMoreErr = null
+                                        scope.launch { loading = true; fetch(items.size); loading = false }
+                                    },
+                                    kind = xyz.linplayer.app.ui.components.BtnKind.Secondary,
+                                )
+                            } else {
+                                Dim3("正在加载更多…")
+                            }
+                        }
+                    }
                 }
             }
         }

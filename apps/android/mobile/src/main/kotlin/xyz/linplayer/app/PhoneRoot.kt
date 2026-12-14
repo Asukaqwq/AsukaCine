@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +33,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import xyz.linplayer.app.data.AppState
 import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.ToastKind
@@ -140,15 +142,16 @@ private fun MainShell() {
     }
 
     val route = entry?.destination?.route.orEmpty()
+    val activeSource by app.activeSource.collectAsState()
     val tab = when {
-        route.endsWith("Home") -> 0
-        route.endsWith("MediaHub") -> 1
-        route.endsWith("Favorites") -> 2
-        route.endsWith("Settings") -> 3
+        route.endsWith(".Home") -> 0
+        route.endsWith(".MediaHub") -> 1
+        route.endsWith(".Favorites") -> 2
+        route.endsWith(".Settings") -> 3
         else -> -1
     }
-    // 首页与详情页顶部均为全幅封面图（带顶部压暗），状态栏图标保持白色；其他页面随深浅主题自动切换
-    val immersiveBackdropRoute = route.endsWith("Home") || route.contains(".Detail")
+    // Emby 首页与详情页顶部均为全幅封面图（带顶部压暗），状态栏图标保持白色；插件源首页与其他页随深浅主题切换
+    val immersiveBackdropRoute = (route.endsWith(".Home") && activeSource == null) || route.contains(".Detail")
     val view = androidx.compose.ui.platform.LocalView.current
     val appDark = Lp.colors.isDark
     androidx.compose.runtime.SideEffect {
@@ -303,7 +306,7 @@ private fun ToastHost() {
     var cur by remember { mutableStateOf<xyz.linplayer.app.data.Toast?>(null) }
 
     LaunchedEffect(Unit) {
-        app.toasts.collect {
+        app.toasts.collectLatest {
             cur = it
             delay(if (it.kind == ToastKind.Error) 5000 else 3000)
             cur = null
