@@ -171,6 +171,12 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     var seasons by remember { mutableStateOf<List<Item>>(emptyList()) }
     var curSeason by remember { mutableStateOf<Item?>(null) }
     var episodes by remember { mutableStateOf<List<Item>>(emptyList()) }
+    // 原地切换分集状态：点击分集卡直接在当前详情页切换，不再压栈打开新详情页
+    var selectedEpId by remember(route.itemId) {
+        mutableStateOf<String?>(if (route.type == "Episode") route.itemId else null)
+    }
+    var epDetail by remember(route.itemId) { mutableStateOf<JsonObject?>(null) }
+    var epVersions by remember(route.itemId) { mutableStateOf<List<Version>>(emptyList()) }
     var similar by remember { mutableStateOf<List<Item>>(emptyList()) }
     var people by remember { mutableStateOf<List<Person>>(emptyList()) }
     var favorite by remember { mutableStateOf(false) }
@@ -294,6 +300,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     val title = d.str("name") ?: ""
     val isEpisode = route.type == "Episode"
     val isSeries = route.type == "Series" || route.type == "Season"
+    val isEpisodic = isSeries || isEpisode
     /* ☠ **合集原来一个字都画不出来。** 详情那条链只对 Series/Season 拉子项,
        而合集本身没有简介、没有年份、没有演职员 —— 整页只剩一个标题
        (用户 2026-09-08:「合集无法正确显示,显示不出来任何的东西」)。
@@ -311,6 +318,75 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
         boxOthers = Item.list(r?.get("others"))
         boxLoading = false
     }
+
+    // 当前原地选中的分集：优先取用户点选的 selectedEpId，其次自动定位正在看/下一未看集
+    val defaultEp = remember(episodes) {
+        episodes.firstOrNull { it.progress > 0f && !it.played }
+            ?: episodes.firstOrNull { !it.played }
+            ?: episodes.firstOrNull()
+    }
+    val activeEp = remember(episodes, selectedEpId, defaultEp, isEpisodic) {
+        if (!isEpisodic) null
+        else selectedEpId?.let { id -> episodes.firstOrNull { it.id == id } } ?: defaultEp
+    }
+    val activeEpId = if (isEpisodic) (selectedEpId ?: activeEp?.id) else null
+    val switchingToOtherEp = isEpisodic && activeEpId != null && activeEpId != route.itemId
+
+    // 原地切到另一集时，按本地持久化 MetaCache 异步刷新该集的详细简介、媒体源与预热流（不重刷剧集背景/海报/评分）
+    LaunchedEffect(activeEpId, reloadTick) {
+        val epId = activeEpId ?: return@LaunchedEffect
+        if (epId == route.itemId) {
+            epDetail = null
+            epVersions = emptyList()
+            return@LaunchedEffect
+        }
+        val force = reloadTick > 0
+        launch {
+            val r = app.cachedBlock(
+                "detail_v1:$epId",
+                300_000L,
+                "emby.itemDetail",
+                args("item_id" to epId),
+                forceRefresh = force,
+                onFresh = { fresh ->
+                    val fo = fresh.obj()
+                    if (fo != null && (selectedEpId ?: activeEp?.id) == epId) {
+                        epDetail = fo
+                        played = fo.bool("played")
+                    }
+                },
+            )
+            val o = r.valueOrNull.obj()
+            if ((selectedEpId ?: activeEp?.id) == epId) {
+                epDetail = o
+                if (o != null) played = o.bool("played")
+            }
+        }
+        launch {
+            val r = app.cachedBlock(
+                "media:$epId",
+                600_000L,
+                "emby.itemMedia",
+                args("item_id" to epId),
+                forceRefresh = force,
+                onFresh = { fresh ->
+                    if ((selectedEpId ?: activeEp?.id) == epId) {
+                        epVersions = Version.list(fresh)
+                    }
+                },
+            )
+            if ((selectedEpId ?: activeEp?.id) == epId) {
+                epVersions = Version.list(r.valueOrNull)
+            }
+        }
+        launch {
+            runCatching { app.call("prefs.preloadCancel") }
+            runCatching { app.call("prefs.preloadItem", args("item_id" to epId)) }
+        }
+    }
+
+    val activeDetail = if (switchingToOtherEp) epDetail else d
+    val activeVersions = if (switchingToOtherEp) epVersions else versions
     /* ☠☠ **展示用的版本和「发给核心层的版本 id」是两回事,以前混成了一个。**
        `defaultVersion` 只认核心层标的 `preferred`,标不出来时返回 null —— 那是对的,
        因为**不许替核心层挑一个 id 发过去**(版本正则会被整个跳过)。
@@ -319,8 +395,14 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
          · 「媒体信息」整块 `if (ver != null)` 不成立 → **整块不画**
        用户报的「音轨字幕选不了、缺媒体信息模块」是同一个 null。
        所以这里分成两个值:**展示**可以回落到第一条,**发命令**仍然只认 preferred。 */
-    val ver = versions.firstOrNull { it.id == pickedVersion }
-        ?: defaultVersion(versions) ?: versions.firstOrNull()
+    val ver = activeVersions.firstOrNull { it.id == pickedVersion }
+        ?: defaultVersion(activeVersions) ?: activeVersions.firstOrNull()
+    val actionItemId = if (isEpisodic) (activeEpId ?: route.itemId) else route.itemId
+    val displayPlayed = if (switchingToOtherEp) {
+        epDetail?.bool("played") ?: activeEp?.played ?: played
+    } else {
+        played
+    }
 
     // 取色直接来自详情页展示的 Backdrop 横图，让整页底色与主视觉自然统一（VidHub 封面主色沉浸质感）
     val visualId = if (isEpisode) d.str("series_id")?.takeIf { it.isNotBlank() } ?: route.itemId else route.itemId
@@ -328,10 +410,17 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     val imdbIdStr = d.str("imdb_id")
     val extRatings = rememberExternalRatings(app, route.type, tmdbIdStr, imdbIdStr)
 
+    val playTitle = if (isEpisodic && activeEp != null) {
+        val epName = activeDetail.str("name")?.takeIf { it.isNotBlank() } ?: activeEp.name
+        val seriesTitle = d.str("series_name")?.takeIf { it.isNotBlank() } ?: title
+        if (epName.isNotBlank() && epName != seriesTitle) "$seriesTitle · $epName" else seriesTitle
+    } else {
+        title
+    }
     val toPlayer: (String, String?) -> Unit = { target, engine ->
         nav.navigate(Route.Player(
-            target, title, pickedVersion ?: ver?.takeIf { it.preferred }?.id, engine,
-            ar = if (target == route.itemId) arOf(ver) else 0f))
+            target, playTitle, pickedVersion ?: ver?.takeIf { it.preferred }?.id, engine,
+            ar = if (target == actionItemId) arOf(ver) else 0f))
     }
 
     // 读取外部深浅设置，整页由封面动态主色无缝融为一体：
@@ -388,6 +477,8 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                             app = app,
                             id = route.itemId,
                             d = d,
+                            ep = activeEp,
+                            epDetail = activeDetail,
                             ver = ver,
                             seasonCount = seasons.size,
                             isEpisode = isEpisode,
@@ -406,19 +497,20 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
 
                 item("actions") { Anchored(PluginAnchors.DETAIL_ACTIONS, Modifier.padding(horizontal = Sp.x16)) {
                     if (isBoxSet) return@Anchored
-                    val resume = d.dbl("resume_secs") ?: 0.0
-                    val runtime = d.dbl("runtime_secs") ?: 0.0
-                    val nextEp = episodes.firstOrNull { !it.played } ?: episodes.firstOrNull()
-                    val playTarget = if (isSeries) (nextEp?.id ?: route.itemId) else route.itemId
-                    val progress = if (runtime > 0 && resume > 0) (resume / runtime).toFloat().coerceIn(0f, 1f) else 0f
+                    val resume = activeDetail.dbl("resume_secs") ?: activeEp?.resumeSecs ?: 0.0
+                    val runtime = activeDetail.dbl("runtime_secs") ?: activeEp?.runtimeSecs ?: d.dbl("runtime_secs") ?: 0.0
+                    val playTarget = actionItemId
+                    val epCode = activeEp?.let { "S${it.seasonNo ?: 1}E${it.episodeNo ?: 1}" }
+                    val epTitle = activeDetail.str("name")?.takeIf { it.isNotBlank() } ?: activeEp?.name
                     val primaryTitle = when {
+                        resume > 0 && runtime > resume && epCode != null -> "继续播放 $epCode"
                         resume > 0 && runtime > resume -> "继续播放"
-                        isSeries && nextEp != null -> "播放 S${nextEp.seasonNo ?: 1}E${nextEp.episodeNo ?: 1}"
+                        epCode != null -> "播放 $epCode"
                         else -> "立即播放"
                     }
                     val primarySub = when {
                         resume > 0 && runtime > resume -> "上次播放到: ${fmtTime(resume)}"
-                        isSeries && nextEp != null && nextEp.name.isNotBlank() -> nextEp.name
+                        isEpisodic && !epTitle.isNullOrBlank() -> epTitle
                         else -> null
                     }
                     Column(
@@ -460,30 +552,43 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                             }
                             DetailActionIcon(
                                 icon = LpIcons.check,
-                                desc = if (played) "标未看" else "标已看",
-                                tint = if (played) Color(0xFF30D158) else actionTint,
+                                desc = if (displayPlayed) "标未看" else "标已看",
+                                tint = if (displayPlayed) Color(0xFF30D158) else actionTint,
                             ) {
                                 scope.launch {
-                                    val want = !played
+                                    val want = !displayPlayed
                                     played = want
+                                    if (isEpisodic && activeEpId != null) {
+                                        episodes = episodes.map { e ->
+                                            if (e.id == activeEpId) e.copy(played = want) else e
+                                        }
+                                    }
                                     runCatching {
-                                        app.call("emby.setPlayed", args("item_id" to route.itemId, "played" to want))
+                                        app.call("emby.setPlayed", args("item_id" to actionItemId, "played" to want))
                                     }.onSuccess {
-                                        app.invalidateItemMeta(route.itemId, curSeason?.id)
-                                    }.onFailure { played = !want; app.report(it) }
+                                        app.invalidateItemMeta(actionItemId, curSeason?.id)
+                                    }.onFailure {
+                                        played = !want
+                                        if (isEpisodic && activeEpId != null) {
+                                            episodes = episodes.map { e ->
+                                                if (e.id == activeEpId) e.copy(played = !want) else e
+                                            }
+                                        }
+                                        app.report(it)
+                                    }
                                 }
                             }
-                            if (!isSeries && ver != null && versions.size > 1) {
+                            if (ver != null && activeVersions.size > 1) {
                                 DetailActionIcon(LpIcons.version, "版本", actionTint) {
                                     sheet = "version"
                                 }
                             }
-                            if (!isSeries && ver != null && ver.of("Audio").size > 1) {
+                            if (ver != null && ver.of("Audio").size > 1) {
                                 DetailActionIcon(LpIcons.audio, "音轨", actionTint) {
                                     sheet = "audio"
                                 }
                             }
-                            if (!isSeries && ver != null && ver.of("Subtitle").isNotEmpty()) {
+                            if (ver != null && ver.of("Subtitle").isNotEmpty()) {
                                 DetailActionIcon(LpIcons.sub, "字幕", actionTint) {
                                     sheet = "sub"
                                 }
@@ -491,7 +596,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                             DetailActionIcon(LpIcons.download, "下载", actionTint) {
                                 scope.launch {
                                     runCatching {
-                                        app.call("download.enqueue", args("item_id" to route.itemId))
+                                        app.call("download.enqueue", args("item_id" to actionItemId))
                                     }.onSuccess {
                                         app.toast("已加入下载队列", xyz.linplayer.app.data.ToastKind.Ok)
                                     }.onFailure { app.report(it) }
@@ -502,9 +607,17 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                 } }
 
                 item("overview") { Anchored(PluginAnchors.DETAIL_OVERVIEW, Modifier.padding(horizontal = Sp.x16)) {
-                    val ov = d.str("overview")?.takeIf { it.isNotBlank() }
+                    val ov = activeDetail.str("overview")?.takeIf { it.isNotBlank() }
+                        ?: activeEp?.overview?.takeIf { it.isNotBlank() }
+                        ?: d.str("overview")?.takeIf { it.isNotBlank() }
                     val rating = d.dbl("rating")?.takeIf { it > 0 }
+                    val seriesName = d.str("series_name")?.takeIf { it.isNotBlank() } ?: d.str("name")?.takeIf { it.isNotBlank() }
                     val leadTitle = when {
+                        isEpisodic && activeEp != null -> listOfNotNull(
+                            seriesName,
+                            (activeDetail.long("season_no") ?: activeEp.seasonNo)?.let { "第${it}季" },
+                            (activeDetail.long("episode_no") ?: activeEp.episodeNo)?.let { "第${it}集" },
+                        ).joinToString("·").takeIf { it.isNotBlank() }
                         isEpisode -> listOfNotNull(
                             d.str("series_name")?.takeIf { it.isNotBlank() },
                             d.long("season_no")?.let { "第${it}季" },
@@ -529,17 +642,33 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                         seasons = seasons,
                         curSeason = curSeason,
                         episodes = episodes,
-                        currentId = route.itemId,
+                        currentId = activeEpId ?: route.itemId,
                         onSelectSeason = { s2 ->
                             curSeason = s2
                             episodes = emptyList()
+                            selectedEpId = null
+                            epDetail = null
+                            epVersions = emptyList()
+                            pickedVersion = null
                             scope.launch {
                                 episodes = app.fetchSeasonEpisodesCached(s2.id) { partial ->
                                     if (curSeason?.id == s2.id) episodes = partial
                                 }
                             }
                         },
-                        onOpen = { ep -> nav.navigate(Route.Detail(ep.id, "Episode")) },
+                        onOpen = { ep ->
+                            if (ep.id == activeEpId) {
+                                // 再次点击当前已选中的这一集直接开始播放
+                                toPlayer(ep.id, null)
+                            } else {
+                                // 在当前详情页原地切换分集，不再新建/压栈第二个详情页
+                                selectedEpId = ep.id
+                                pickedVersion = null
+                                epDetail = null
+                                epVersions = emptyList()
+                                played = ep.played
+                            }
+                        },
                     )
                 } }
 
@@ -583,10 +712,14 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                     }
                 }
 
-                // 音视频字幕信息：VidHub 风格横向卡片
-                if (!isSeries && ver != null) item("media") {
+                // 音视频字幕信息：VidHub 风格横向卡片（含剧集原地切换分集后实时刷新）
+                if (!isBoxSet && ver != null) item("media") {
                     SectionTitle("音视频字幕信息")
-                    MediaCards(ver, d.dbl("runtime_secs") ?: 0.0, d.str("path"))
+                    MediaCards(
+                        ver,
+                        activeDetail.dbl("runtime_secs") ?: activeEp?.runtimeSecs ?: d.dbl("runtime_secs") ?: 0.0,
+                        activeDetail.str("path") ?: d.str("path"),
+                    )
                 }
 
                 /* 季 / 集**两条横滑栏**(照 PC 端)【用户定 2026-09-06】。
@@ -610,7 +743,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     when (sheet) {
         "version" -> LpDialog({ sheet = null }, "选择版本") {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                versions.forEach { v ->
+                activeVersions.forEach { v ->
                     OptRow(
                         v.name, { pickedVersion = v.id; sheet = null },
                         sub = listOfNotNull(v.container?.uppercase(), fmtSize(v.sizeBytes),
@@ -683,6 +816,8 @@ private fun VidHubDetailHead(
     app: xyz.linplayer.app.data.AppState,
     id: String,
     d: JsonObject?,
+    ep: Item?,
+    epDetail: JsonObject?,
     ver: Version?,
     seasonCount: Int,
     isEpisode: Boolean,
@@ -707,7 +842,8 @@ private fun VidHubDetailHead(
         videoStream?.height?.let { "${it}P" },
         videoStream?.codec?.takeIf { it.isNotBlank() }?.uppercase(),
     ).joinToString(" ").takeIf { it.isNotEmpty() }
-    val runtimeMin = d.dbl("runtime_secs")?.takeIf { it > 0 }?.let { "${(it / 60).toInt()}分钟" }
+    val activeRuntime = epDetail.dbl("runtime_secs") ?: ep?.runtimeSecs ?: d.dbl("runtime_secs")
+    val runtimeMin = activeRuntime?.takeIf { it > 0 }?.let { "${(it / 60).toInt()}分钟" }
     val metaLine2 = listOfNotNull(
         seasonCount.takeIf { it > 0 }?.let { "共${it}季" },
         runtimeMin,
@@ -748,18 +884,20 @@ private fun VidHubDetailHead(
         ) {
             DetailArtTitle(logoUrl, mainTitle)
 
-            if (isEpisode) {
+            if (isEpisode || ep != null) {
                 Spacer(Modifier.height(6.dp))
                 val epLabel = listOfNotNull(
-                    d.long("season_no")?.let { "S$it" },
-                    d.long("episode_no")?.let { "E$it" },
+                    (epDetail.long("season_no") ?: ep?.seasonNo ?: d.long("season_no"))?.let { "S$it" },
+                    (epDetail.long("episode_no") ?: ep?.episodeNo ?: d.long("episode_no"))?.let { "E$it" },
                 ).joinToString("·")
-                val epName = d.str("name").orEmpty()
+                val epName = epDetail.str("name")?.takeIf { it.isNotBlank() }
+                    ?: ep?.name?.takeIf { it.isNotBlank() }
+                    ?: if (isEpisode) d.str("name").orEmpty() else ""
                 val text = listOf(epLabel, epName).filter { it.isNotBlank() }.joinToString(" · ")
                 if (text.isNotBlank()) {
                     Text(
                         text,
-                        if (seriesId != null) Modifier.clickable(onClick = onSeries) else Modifier,
+                        if (isEpisode && seriesId != null) Modifier.clickable(onClick = onSeries) else Modifier,
                         color = Color.White.copy(alpha = 0.94f),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -971,9 +1109,17 @@ private fun VidHubEpisodeSection(
         }
     }
 
-    LaunchedEffect(episodes, currentId) {
+    // 仅在首次加载或切换季时自动定位到当前集；用户原地点击眼前可见的分集卡时不突兀强制滚屏
+    var lastScrolledSeason by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(curSeason?.id, episodes.size) {
+        if (episodes.isEmpty()) return@LaunchedEffect
+        val seasonKey = curSeason?.id ?: "__default__"
+        if (lastScrolledSeason == seasonKey) return@LaunchedEffect
         val idx = episodes.indexOfFirst { it.id == currentId }
-        if (idx > 0) epListState.scrollToItem(idx)
+        if (idx >= 0) {
+            lastScrolledSeason = seasonKey
+            if (idx > 0) epListState.scrollToItem(idx)
+        }
     }
 
     Column(Modifier.fillMaxWidth().padding(top = Sp.x20)) {
