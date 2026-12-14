@@ -342,6 +342,12 @@ component SliderNumberRow inherits Rectangle {
                                     root.editing = false;
                                     root.text-submitted(self.text);
                                 }
+                                changed has-focus => {
+                                    if !self.has-focus && root.editing {
+                                        root.editing = false;
+                                        root.text-submitted(self.text);
+                                    }
+                                }
                             }
                             if root.unit != "": Text {
                                 text: root.unit;

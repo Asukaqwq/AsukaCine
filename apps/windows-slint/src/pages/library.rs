@@ -616,8 +616,12 @@ pub fn query_page(
         .and_then(|k| metacache::get(k, LIB_PAGE0_FRESH))
         .is_some();
     let ui_weak_ld = ctx.ui.clone();
+    let reset_scroll = !append && start_index == 0;
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak_ld.upgrade() {
+            if reset_scroll {
+                ui.set_library_scroll_y(0.0);
+            }
             if !has_cached_page0 {
                 ui.set_library_loading(true);
             }

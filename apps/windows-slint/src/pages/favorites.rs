@@ -306,7 +306,11 @@ pub fn toggle_calendar_only_in_library(ctx: &AppCtx, only_lib: bool) {
         .unwrap_or(0);
     let cal_gen = images::begin_scope(Scope::Favorites);
     rebuild_calendar_view(ctx, day, only_lib);
-    match_calendar_day_async(ctx, day, cal_gen);
+    if only_lib {
+        match_calendar_week_async(ctx, day, cal_gen);
+    } else {
+        match_calendar_day_async(ctx, day, cal_gen);
+    }
 }
 
 pub fn change_favorites_sort(ctx: &AppCtx, sort: String) {
@@ -725,13 +729,19 @@ fn fetch_ranking_category(ctx: &AppCtx, category_id: String, force_refresh: bool
     }
 }
 
-/// 强制刷新追剧日历（清除缓存重拉）。
-pub fn refresh_calendar(ctx: &AppCtx) {
+/// 清空追剧日历内存匹配状态（切服时调用，不立即拉取）。
+pub fn reset_calendar_cache() {
     if let Ok(mut st) = CALENDAR_LOAD_STATE.lock() {
         st.loaded_key.clear();
+        st.loaded_at = None;
         st.matched_days.clear();
         st.meta_by_key.clear();
     }
+}
+
+/// 强制刷新追剧日历（清除缓存重拉）。
+pub fn refresh_calendar(ctx: &AppCtx) {
+    reset_calendar_cache();
     load_calendar(ctx);
 }
 
@@ -746,14 +756,16 @@ struct CalendarLoadState {
 static CALENDAR_LOAD_STATE: std::sync::LazyLock<std::sync::Mutex<CalendarLoadState>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(CalendarLoadState::default()));
 
-/// 仅对当前选中的那一天（~15-25部）按需核对 Emby 入库状态，避免整周 150+ 部一次性轰炸搜索接口触发 429。
-fn match_calendar_day_async(ctx: &AppCtx, day: i32, cal_gen: u64) {
+fn match_single_day_blocking(ctx: &AppCtx, day: i32, cal_gen: u64) -> bool {
+    if images::current_generation(Scope::Favorites) != cal_gen {
+        return false;
+    }
     let day_entries: Vec<(String, String, Option<i64>, Option<i64>, Option<i64>)> = {
         let Ok(mut st) = CALENDAR_LOAD_STATE.lock() else {
-            return;
+            return false;
         };
         if st.matched_days.contains(&day) {
-            return;
+            return false;
         }
         let cache = ctx
             .calendar_cache
@@ -774,68 +786,97 @@ fn match_calendar_day_async(ctx: &AppCtx, day: i32, cal_gen: u64) {
             .collect();
         if filtered.is_empty() {
             st.matched_days.insert(day);
-            return;
+            return false;
         }
         st.matched_days.insert(day);
         filtered
     };
 
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        if images::current_generation(Scope::Favorites) != cal_gen {
-            return;
-        }
-        let req: Vec<Value> = day_entries
-            .iter()
-            .map(|(key, title, tmdb, s, e)| {
-                let mut obj = json!({
-                    "key": key,
-                    "title": title,
-                });
-                if let Some(t) = tmdb {
-                    obj["tmdb_id"] = json!(t);
-                }
-                if let Some(sn) = s {
-                    obj["season"] = json!(sn);
-                }
-                if let Some(en) = e {
-                    obj["episode"] = json!(en);
-                }
-                obj
-            })
-            .collect();
-        let Ok(hits) = ctx.core.sync_calendar_library(json!({ "entries": req })) else {
-            // 失败（例如 429）时撤销该天的已匹配标记，等下次切回再试
-            if let Ok(mut st) = CALENDAR_LOAD_STATE.lock() {
-                st.matched_days.remove(&day);
+    let req: Vec<Value> = day_entries
+        .iter()
+        .map(|(key, title, tmdb, s, e)| {
+            let mut obj = json!({
+                "key": key,
+                "title": title,
+            });
+            if let Some(t) = tmdb {
+                obj["tmdb_id"] = json!(t);
             }
-            return;
-        };
-        if images::current_generation(Scope::Favorites) != cal_gen {
-            return;
+            if let Some(sn) = s {
+                obj["season"] = json!(sn);
+            }
+            if let Some(en) = e {
+                obj["episode"] = json!(en);
+            }
+            obj
+        })
+        .collect();
+    let Ok(hits) = ctx.core.sync_calendar_library(json!({ "entries": req })) else {
+        // 失败（例如 429）时撤销该天的已匹配标记，等下次切回再试
+        if let Ok(mut st) = CALENDAR_LOAD_STATE.lock() {
+            st.matched_days.remove(&day);
         }
-        let mut matched_any = false;
-        if let Some(map) = hits.as_object() {
-            if let Ok(mut cache) = ctx.calendar_cache.write() {
-                for dto in cache.iter_mut() {
-                    if let Some(hit) = map.get(&dto.key) {
-                        let item_id = str_field(hit, "item_id");
-                        if !item_id.is_empty() && !dto.in_library {
-                            dto.in_library = true;
-                            dto.library_item_id = item_id;
-                            matched_any = true;
-                        }
+        return false;
+    };
+    if images::current_generation(Scope::Favorites) != cal_gen {
+        return false;
+    }
+    let mut matched_any = false;
+    if let Some(map) = hits.as_object() {
+        if let Ok(mut cache) = ctx.calendar_cache.write() {
+            for dto in cache.iter_mut() {
+                if let Some(hit) = map.get(&dto.key) {
+                    let item_id = str_field(hit, "item_id");
+                    if !item_id.is_empty() && !dto.in_library {
+                        dto.in_library = true;
+                        dto.library_item_id = item_id;
+                        matched_any = true;
                     }
                 }
             }
         }
-        if matched_any {
-            let (cur_sel, cur_only_lib) = ctx
-                .ui
-                .upgrade()
-                .map(|u| (u.get_calendar_selected_day(), u.get_calendar_only_in_library()))
-                .unwrap_or((day, false));
-            rebuild_calendar_view(&ctx, cur_sel, cur_only_lib);
+    }
+    if matched_any {
+        // 在主线程读取最新的选中星期与筛选开关，防止后台线程 upgrade() 失败误重置 only_in_library
+        let c_ui = ctx.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(u) = c_ui.ui.upgrade() {
+                let cur_sel = u.get_calendar_selected_day();
+                let cur_only_lib = u.get_calendar_only_in_library();
+                rebuild_calendar_view(&c_ui, cur_sel, cur_only_lib);
+            }
+        });
+    }
+    true
+}
+
+/// 仅对当前选中的那一天（~15-25部）按需核对 Emby 入库状态，避免整周 150+ 部一次性轰炸搜索接口触发 429。
+fn match_calendar_day_async(ctx: &AppCtx, day: i32, cal_gen: u64) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let _ = match_single_day_blocking(&ctx, day, cal_gen);
+    });
+}
+
+/// 开启「仅看本服已入库」时，优先核对当前选中星期，再以温和节流顺次补齐其余 6 天入库计数，避免顶部整周标签误显 0 部。
+fn match_calendar_week_async(ctx: &AppCtx, primary_day: i32, cal_gen: u64) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let mut order = Vec::with_capacity(7);
+        order.push(primary_day.clamp(0, 6));
+        for d in 0..7 {
+            if d != primary_day {
+                order.push(d);
+            }
+        }
+        for (idx, d) in order.into_iter().enumerate() {
+            if images::current_generation(Scope::Favorites) != cal_gen {
+                break;
+            }
+            let did_net = match_single_day_blocking(&ctx, d, cal_gen);
+            if did_net && idx + 1 < 7 {
+                std::thread::sleep(std::time::Duration::from_millis(320));
+            }
         }
     });
 }
@@ -900,7 +941,11 @@ fn load_calendar_with_mine(ctx: &AppCtx, only_mine: bool) {
             }
         });
         rebuild_calendar_view(ctx, target_day, only_in_lib);
-        match_calendar_day_async(ctx, target_day, cal_gen);
+        if only_in_lib {
+            match_calendar_week_async(ctx, target_day, cal_gen);
+        } else {
+            match_calendar_day_async(ctx, target_day, cal_gen);
+        }
         return;
     }
 
@@ -1060,7 +1105,11 @@ fn load_calendar_with_mine(ctx: &AppCtx, only_mine: bool) {
         rebuild_calendar_view(&ctx, target_day, only_in_lib);
 
         if !entries.is_empty() {
-            match_calendar_day_async(&ctx, target_day, cal_gen);
+            if only_in_lib {
+                match_calendar_week_async(&ctx, target_day, cal_gen);
+            } else {
+                match_calendar_day_async(&ctx, target_day, cal_gen);
+            }
         }
     });
 }

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
@@ -22,6 +23,12 @@ fn speed_tracker() -> &'static Mutex<HashMap<String, (u64, Instant, f64)>> {
 fn group_cache() -> &'static RwLock<Vec<DownloadGroupDto>> {
     static CACHE: OnceLock<RwLock<Vec<DownloadGroupDto>>> = OnceLock::new();
     CACHE.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+static HAS_ACTIVE_DOWNLOADS: AtomicBool = AtomicBool::new(false);
+
+pub fn has_active_tasks() -> bool {
+    HAS_ACTIVE_DOWNLOADS.load(Ordering::Acquire)
 }
 
 #[derive(Clone)]
@@ -432,6 +439,11 @@ pub fn refresh(ctx: &AppCtx) {
             })
             .collect();
 
+        let any_active = flat_rows
+            .iter()
+            .any(|t| !t.completed && !matches!(t.status.as_str(), "paused" | "failed" | "cancelled"));
+        HAS_ACTIVE_DOWNLOADS.store(any_active, Ordering::Release);
+
         // 正在下载的剧优先排最前，其余按最新添加时间倒序
         groups.sort_by(|a, b| {
             b.active_downloading
@@ -613,6 +625,7 @@ pub fn pause(ctx: &AppCtx, id: String) {
 }
 
 pub fn resume(ctx: &AppCtx, id: String) {
+    HAS_ACTIVE_DOWNLOADS.store(true, Ordering::Release);
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         let _ = ctx.core.download_resume(json!({ "id": id }));

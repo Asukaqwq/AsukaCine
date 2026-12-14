@@ -229,6 +229,7 @@ export component MainWindow inherits Window {
 
     // ── 搜索与人物详情状态 ─────────────────────────────────────────
     in-out property <string> search-query: "";
+    in-out property <string> search-submitted-query: "";
     in-out property <string> search-header-title: "搜索";
     in-out property <string> search-filter-type: "all";
     in-out property <bool> search-include-episodes: false;
@@ -269,6 +270,7 @@ export component MainWindow inherits Window {
     in-out property <[DownloadItemData]> downloads-tasks;
     in-out property <[DownloadGroupData]> downloads-groups;
     in-out property <bool> downloads-modal-open: false;
+    in-out property <bool> downloads-confirm-remove-open: false;
     in-out property <string> downloads-modal-group-key: "";
     in-out property <string> downloads-modal-title: "";
     in-out property <string> downloads-modal-subtitle: "";
@@ -294,6 +296,8 @@ export component MainWindow inherits Window {
     in-out property <[ServerItemData]> servers-list;
     in-out property <string> servers-status: "";
     in-out property <bool> servers-busy: false;
+    in-out property <bool> servers-edit-modal-open: false;
+    in-out property <bool> servers-confirm-remove-open: false;
     in-out property <bool> lines-modal-open: false;
     in-out property <string> lines-modal-server-id: "";
     in-out property <string> lines-modal-server-name: "";
@@ -761,6 +765,8 @@ export component MainWindow inherits Window {
     changed quick-search-open => {
         if root.quick-search-open {
             quick-search-overlay.focus-input();
+        } else {
+            root-focus.focus();
         }
     }
 
@@ -778,7 +784,14 @@ export component MainWindow inherits Window {
                 if root.key-hints-open { root.key-hints-open = false; root-focus.focus(); return accept; }
                 if root.server-menu-open { root.server-menu-open = false; root-focus.focus(); return accept; }
                 if root.detail-dl-modal-open { root.detail-dl-modal-open = false; root-focus.focus(); return accept; }
+                if root.downloads-confirm-remove-open { root.downloads-confirm-remove-open = false; root-focus.focus(); return accept; }
                 if root.downloads-modal-open { root.close-download-group(); root-focus.focus(); return accept; }
+                if root.servers-confirm-remove-open { root.servers-confirm-remove-open = false; root-focus.focus(); return accept; }
+                if root.servers-edit-modal-open { root.servers-edit-modal-open = false; root-focus.focus(); return accept; }
+                if root.lines-modal-open { root.lines-modal-open = false; root-focus.focus(); return accept; }
+                if root.batch-modal-open { root.batch-modal-open = false; root-focus.focus(); return accept; }
+                if root.plugin-settings-id != "" { root.plugin-settings-id = ""; root-focus.focus(); return accept; }
+                if root.plugin-surface-title != "" { root.plugin-surface-title = ""; root-focus.focus(); return accept; }
                 if root.dispatch-key(ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift, ev.modifiers.meta) {
                     return accept;
                 }
@@ -1014,6 +1027,7 @@ export component MainWindow inherits Window {
                 width: 100%;
                 height: 100%;
                 query <=> root.search-query;
+                submitted-query <=> root.search-submitted-query;
                 header-title: root.search-header-title;
                 filter-type: root.search-filter-type;
                 include-episodes <=> root.search-include-episodes;
@@ -1111,6 +1125,7 @@ export component MainWindow inherits Window {
                 height: 100%;
                 groups: root.downloads-groups;
                 modal-open: root.downloads-modal-open;
+                confirm-remove-open <=> root.downloads-confirm-remove-open;
                 modal-title: root.downloads-modal-title;
                 modal-subtitle: root.downloads-modal-subtitle;
                 modal-tasks: root.downloads-modal-tasks;
@@ -1171,6 +1186,8 @@ export component MainWindow inherits Window {
                 servers: root.servers-list;
                 status-text: root.servers-status;
                 busy: root.servers-busy;
+                edit-modal-open <=> root.servers-edit-modal-open;
+                confirm-remove-open <=> root.servers-confirm-remove-open;
                 lines-modal-open <=> root.lines-modal-open;
                 lines-modal-server-id: root.lines-modal-server-id;
                 lines-modal-server-name: root.lines-modal-server-name;

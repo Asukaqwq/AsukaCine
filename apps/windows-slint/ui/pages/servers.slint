@@ -35,13 +35,18 @@ export component ServersPage inherits Rectangle {
     private property <string> uhd-name: "";
 
     // 编辑服务器弹窗状态(UI_PC.md §7.5: 名称 / 账号 / 密码 / 备注 / TLS, 无地址行)
-    private property <bool> edit-modal-open: false;
+    in-out property <bool> edit-modal-open: false;
     private property <string> edit-server-id: "";
     private property <string> edit-name: "";
     private property <string> edit-user: "";
     private property <string> edit-pass: "";
     private property <string> edit-remark: "";
     private property <bool> edit-tls: false;
+
+    // 删除服务器二次确认弹窗状态
+    in-out property <bool> confirm-remove-open: false;
+    private property <string> confirm-remove-id: "";
+    private property <string> confirm-remove-name: "";
 
     // 添加线路输入
     private property <string> new-line-name: "";
@@ -578,9 +583,74 @@ export component ServersPage inherits Rectangle {
                                     label: "移除";
                                     danger: true;
                                     btn-height: 30px;
-                                    clicked => { root.remove-server(srv.id); }
+                                    clicked => {
+                                        root.confirm-remove-id = srv.id;
+                                        root.confirm-remove-name = srv.name != "" ? srv.name : srv.url;
+                                        root.confirm-remove-open = true;
+                                    }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // 弹窗 0: 移除服务器二次确认
+    // ═══════════════════════════════════════════════════════════════
+    if root.confirm-remove-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.scrim-modal;
+        TouchArea { clicked => { root.confirm-remove-open = false; } }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 420px;
+            height: rm-col.preferred-height + 44px;
+            border-radius: Theme.radius-lg;
+            background: Theme.surface-card;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            TouchArea { width: 100%; height: 100%; }
+
+            rm-col := VerticalLayout {
+                x: 24px;
+                y: 22px;
+                width: parent.width - 48px;
+                height: parent.height - 44px;
+                spacing: 14px;
+
+                Text {
+                    text: "确认移除服务器";
+                    color: Theme.text;
+                    font-size: 17px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: "确定要移除「" + root.confirm-remove-name + "」吗？本地保存的登录令牌与自定义线路配置将被清除，不会影响服务器上的任何媒体文件。";
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 10px;
+                    GlassButton {
+                        label: "取消";
+                        btn-height: 34px;
+                        clicked => { root.confirm-remove-open = false; }
+                    }
+                    GlassButton {
+                        label: "确认移除";
+                        danger: true;
+                        btn-height: 34px;
+                        clicked => {
+                            root.confirm-remove-open = false;
+                            root.remove-server(root.confirm-remove-id);
                         }
                     }
                 }

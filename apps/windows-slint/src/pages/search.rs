@@ -95,6 +95,7 @@ pub fn open_library_search(ctx: &AppCtx, parent_id: String, parent_name: String)
             ui.set_search_scope_name(parent_name.into());
             ui.set_search_aggregate(false);
             ui.set_search_header_title("库内搜索".into());
+            ui.set_search_submitted_query("".into());
             ui.set_search_results(to_slint_model(Vec::new()));
             ui.set_search_agg_groups(ModelRc::from(Rc::new(
                 VecModel::<AggregateSearchGroup>::default(),
@@ -200,10 +201,12 @@ pub fn run(ctx: &AppCtx, query: String, filter_type: String) {
     let ctx = ctx.clone();
     let ui_weak = ctx.ui.clone();
     let ft_ui = filter_type.clone();
+    let q_ui = q.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
             ui.set_search_person_mode(false);
             ui.set_search_filter_type(ft_ui.into());
+            ui.set_search_submitted_query(q_ui.into());
             ui.set_search_loading(true);
             ui.set_search_error("".into());
         }
@@ -216,6 +219,9 @@ pub fn run(ctx: &AppCtx, query: String, filter_type: String) {
                 "include_episodes": include_eps,
             })) {
                 Ok(val) => {
+                    if images::current_generation(Scope::Search) != search_gen {
+                        return;
+                    }
                     let mut groups = Vec::new();
                     let mut all_urls: Vec<(usize, Vec<(usize, String)>)> = Vec::new();
                     if let Some(arr) = val.as_array() {
@@ -228,8 +234,30 @@ pub fn run(ctx: &AppCtx, query: String, filter_type: String) {
                                 .unwrap_or("")
                                 .to_string();
                             let raw_items = grp.get("items").cloned().unwrap_or(Value::Null);
+                            let filtered_raw = if filter_type == "Movie" || filter_type == "Series" {
+                                if let Some(list) = raw_items.as_array() {
+                                    let kept: Vec<Value> = list
+                                        .iter()
+                                        .filter(|it| {
+                                            let ty = str_field(it, "type_");
+                                            let ty = if ty.is_empty() {
+                                                str_field(it, "type")
+                                            } else {
+                                                ty
+                                            };
+                                            ty.eq_ignore_ascii_case(&filter_type)
+                                        })
+                                        .cloned()
+                                        .collect();
+                                    Value::Array(kept)
+                                } else {
+                                    raw_items
+                                }
+                            } else {
+                                raw_items
+                            };
                             let (items, urls) =
-                                json_array_to_media_items(&raw_items, &server_id, false);
+                                json_array_to_media_items(&filtered_raw, &server_id, false);
                             if !items.is_empty() || !err_text.is_empty() {
                                 let (prefilled, missing) = split_prefilled_posters(items, urls, 320);
                                 let idx_out = groups.len();

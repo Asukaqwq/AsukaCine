@@ -150,6 +150,47 @@ impl AppCtx {
         if let Ok(mut g) = self.home_loaded_server.write() {
             g.clear();
         }
+        if let Ok(mut g) = self.nav_stack.write() {
+            g.clear();
+        }
+        if let Ok(mut g) = self.calendar_cache.write() {
+            g.clear();
+        }
+        if let Ok(mut g) = self.detail_all_episodes.write() {
+            g.clear();
+        }
+        if let Ok(mut g) = self.detail_media_sources.write() {
+            g.clear();
+        }
+        if let Ok(mut g) = self.detail_file_name.write() {
+            g.clear();
+        }
+        if let Ok(mut g) = self.detail_season_episodes.write() {
+            g.clear();
+        }
+        set_active_detail_season("");
+        favorites::reset_calendar_cache();
+        let ui_weak = self.ui.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_library_active_view("".into());
+                ui.set_library_active_name("".into());
+                ui.set_library_views(ModelRc::from(Rc::new(
+                    VecModel::<crate::LibraryViewData>::default(),
+                )));
+                ui.set_library_items(to_slint_model(Vec::new()));
+                ui.set_favorites_items(to_slint_model(Vec::new()));
+                ui.set_search_results(to_slint_model(Vec::new()));
+                ui.set_search_agg_groups(ModelRc::from(Rc::new(
+                    VecModel::<crate::AggregateSearchGroup>::default(),
+                )));
+                ui.set_search_submitted_query("".into());
+                ui.set_search_scope_id("".into());
+                ui.set_search_scope_name("".into());
+                ui.set_search_person_mode(false);
+                ui.set_detail_item_id("".into());
+            }
+        });
     }
 
     /// 精准失效单个条目的详情/剧集缓存（含当前选中季的分集缓存及首页继续观看），不波及整库其他缓存。
@@ -540,6 +581,19 @@ impl AppCtx {
                             c.invalidate_detail_cache(&sess.server, &target.id);
                             c.invalidate_favorites_cache();
                             c.toast(if !cur { "已加入收藏" } else { "已取消收藏" }, false);
+                            let c_sync = c.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                let route = c_sync
+                                    .ui
+                                    .upgrade()
+                                    .map(|u| u.get_current_route().to_string())
+                                    .unwrap_or_default();
+                                if route == "favorites" {
+                                    favorites::load_favorites(&c_sync);
+                                } else if route == "detail" {
+                                    detail::refresh_current_if_open(&c_sync);
+                                }
+                            });
                         }
                         Err(e) => c.toast(e.advice(), true),
                     }
@@ -556,6 +610,19 @@ impl AppCtx {
                         c.invalidate_detail_cache(&sess.server, &target.id);
                         c.toast(if played { "已标记为已看" } else { "已标记为未看" }, false);
                         home::refresh_resume_only(&c);
+                        let c_sync = c.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let route = c_sync
+                                .ui
+                                .upgrade()
+                                .map(|u| u.get_current_route().to_string())
+                                .unwrap_or_default();
+                            if route == "detail" {
+                                detail::refresh_current_if_open(&c_sync);
+                            } else if route == "favorites" {
+                                favorites::load_favorites(&c_sync);
+                            }
+                        });
                     }
                     Err(e) => c.toast(e.advice(), true),
                 });
@@ -577,15 +644,62 @@ impl AppCtx {
             "item.download" => {
                 let c = self.clone();
                 let poster_url = images::emby_image_url(&sess.server, &target.id, "Primary");
-                std::thread::spawn(move || match c.core.download_enqueue(json!({
-                    "item_id": target.id,
-                    "type_": "Movie",
-                    "title": target.title,
-                    "container": "mkv",
-                    "poster_url": poster_url,
-                })) {
-                    Ok(_) => c.toast("已加入离线下载队列", false),
-                    Err(e) => c.toast(e.advice(), true),
+                std::thread::spawn(move || {
+                    let detail_opt = c
+                        .core
+                        .emby_item_detail(sess.to_args_with(json!({
+                            "item_id": target.id,
+                            "with_children": false,
+                        })))
+                        .ok();
+                    let raw_type = detail_opt
+                        .as_ref()
+                        .map(|d| str_field(d, "type_"))
+                        .unwrap_or_default();
+                    if matches!(raw_type.as_str(), "Series" | "Season" | "BoxSet") {
+                        c.toast("剧集/合集已跳转到详情页，请在详情页批量勾选下载", false);
+                        let c_nav = c.clone();
+                        let tid = target.id.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let from = c_nav
+                                .ui
+                                .upgrade()
+                                .map(|u| u.get_current_route().to_string())
+                                .unwrap_or_else(|| "home".into());
+                            detail::open(&c_nav, tid, &from);
+                        });
+                        return;
+                    }
+                    let eff_type = if raw_type == "Episode" { "Episode" } else { "Movie" };
+                    let mut payload = json!({
+                        "item_id": target.id,
+                        "type_": eff_type,
+                        "title": target.title,
+                        "container": "mkv",
+                        "poster_url": poster_url,
+                    });
+                    if let Some(ref d) = detail_opt {
+                        let sid = str_field(d, "series_id");
+                        let sname = str_field(d, "series_name");
+                        if !sid.is_empty() {
+                            payload["series_id"] = json!(sid);
+                            payload["poster_url"] =
+                                json!(images::emby_image_url(&sess.server, &sid, "Primary"));
+                        }
+                        if !sname.is_empty() {
+                            payload["series_name"] = json!(sname);
+                        }
+                        if let Some(sn) = d.get("season_number").and_then(Value::as_i64) {
+                            payload["season_number"] = json!(sn);
+                        }
+                        if let Some(en) = d.get("episode_number").and_then(Value::as_i64) {
+                            payload["episode_number"] = json!(en);
+                        }
+                    }
+                    match c.core.download_enqueue(payload) {
+                        Ok(_) => c.toast("已加入离线下载队列", false),
+                        Err(e) => c.toast(e.advice(), true),
+                    }
                 });
             }
             "item.refresh" => {

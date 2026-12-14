@@ -2189,11 +2189,14 @@ fn main() -> Result<()> {
     settings::load(&ctx, LP_VERSION);
     search::load_history(&ctx);
 
-    // 离线下载实时进度轮询（Go 核心层按设计不主动推送 download.progress，前端在下载页停留时 800ms 轮询）
+    // 离线下载实时进度轮询（仅在下载页停留、非播放态且存在活跃下载/排队任务时按 800ms 轮询，空闲零开销）
     {
         let c = ctx.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_millis(800));
+            if !downloads::has_active_tasks() {
+                continue;
+            }
             let ui_weak = c.ui.clone();
             let c2 = c.clone();
             let _ = slint::invoke_from_event_loop(move || {

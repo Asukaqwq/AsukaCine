@@ -7,6 +7,7 @@ import {
 // 搜索页(全局 / 库内 / 包括集 / 跨服聚合 / 历史) + 独立人物详情页(UI_PC.md §7.4 & §7.16)
 export component SearchPage inherits Rectangle {
     in-out property <string> query: "";
+    in-out property <string> submitted-query: "";
     in property <string> header-title: "搜索";
     in property <string> filter-type: "all";
     in-out property <bool> include-episodes: false;
@@ -208,6 +209,11 @@ export component SearchPage inherits Rectangle {
                         icon: @image-url("../icons/search.svg");
                         clearable: true;
                         horizontal-stretch: 1;
+                        edited(t) => {
+                            if t == "" {
+                                root.submitted-query = "";
+                            }
+                        }
                         accepted => { root.search(root.query, root.filter-type); }
                     }
                     AccentButton {
@@ -431,15 +437,15 @@ export component SearchPage inherits Rectangle {
                     }
                 }
 
-                // 空态
-                if root.results.length == 0 && root.agg-groups.length == 0 && root.query != "" && !root.loading: Rectangle {
+                // 空态（仅在已提交搜索且无报错、无结果时展示，避免输入过程误闪空态）
+                if root.results.length == 0 && root.agg-groups.length == 0 && root.submitted-query != "" && root.error-text == "" && !root.loading: Rectangle {
                     height: 160px;
                     border-radius: Theme.radius-md;
                     background: Theme.surface;
                     border-width: 1px;
                     border-color: Theme.border;
                     Text {
-                        text: "没有搜到与 “" + root.query + "” 相关的影片，试试切换关键词或开启跨服聚合";
+                        text: "没有搜到与 “" + root.submitted-query + "” 相关的影片，试试切换关键词或开启跨服聚合";
                         color: Theme.text-muted;
                         font-size: 13.5px;
                         horizontal-alignment: center;

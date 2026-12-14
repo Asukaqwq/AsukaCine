@@ -1,5 +1,5 @@
 import { Theme, DownloadItemData, DownloadGroupData } from "../tokens.slint";
-import { CircleIconButton, SmoothScroll } from "../components.slint";
+import { CircleIconButton, GlassButton, SmoothScroll } from "../components.slint";
 
 // ── 统一矩形圆角按钮（8px 圆角） ──────────────────────────────────────────────
 component DlRectBtn inherits Rectangle {
@@ -367,6 +367,11 @@ export component DownloadsPage inherits Rectangle {
     in property <[DownloadItemData]> modal-tasks;
     in property <int> threads: 2;
 
+    // 删除下载任务二次确认弹窗
+    in-out property <bool> confirm-remove-open: false;
+    private property <string> confirm-remove-id: "";
+    private property <string> confirm-remove-title: "";
+
     callback refresh();
     callback set-threads(int);
     callback open-group(string);
@@ -607,7 +612,85 @@ export component DownloadsPage inherits Rectangle {
                             play-clicked(id) => { root.play-downloaded(id); }
                             pause-clicked(id) => { root.pause-task(id); }
                             resume-clicked(id) => { root.resume-task(id); }
-                            remove-clicked(id) => { root.remove-task(id); }
+                            remove-clicked(id) => {
+                                root.confirm-remove-id = id;
+                                root.confirm-remove-title = task.episode-label != ""
+                                    ? (task.episode-label + " · " + task.title)
+                                    : task.title;
+                                root.confirm-remove-open = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── 删除下载任务二次确认弹窗 ────────────────────────────────────────────
+    if root.confirm-remove-open: Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        background: Theme.scrim-modal;
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            clicked => { root.confirm-remove-open = false; }
+        }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 400px;
+            height: dl-rm-col.preferred-height + 44px;
+            border-radius: Theme.radius-lg;
+            background: Theme.surface-card;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: Theme.shadow-modal;
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+            }
+
+            dl-rm-col := VerticalLayout {
+                x: 24px;
+                y: 22px;
+                width: parent.width - 48px;
+                height: parent.height - 44px;
+                spacing: 14px;
+
+                Text {
+                    text: "确认删除下载任务";
+                    color: Theme.text;
+                    font-size: 17px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: "确定要移除「" + root.confirm-remove-title + "」吗？正在下载的进度或本地缓存文件可能会被一并删除。";
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 10px;
+                    GlassButton {
+                        label: "取消";
+                        btn-height: 34px;
+                        clicked => { root.confirm-remove-open = false; }
+                    }
+                    GlassButton {
+                        label: "确认删除";
+                        danger: true;
+                        btn-height: 34px;
+                        clicked => {
+                            root.confirm-remove-open = false;
+                            root.remove-task(root.confirm-remove-id);
                         }
                     }
                 }

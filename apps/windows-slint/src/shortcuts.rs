@@ -139,15 +139,37 @@ impl ShortcutRegistry {
     }
 
     pub fn find_conflict(&self, scope: &str, skip_id: &str, combo: &str) -> Option<String> {
+        let alt_combo = match combo {
+            "shift+?" => Some("?"),
+            "?" => Some("shift+?"),
+            _ => None,
+        };
         for d in SHORTCUT_DEFS {
             if d.scope != scope || d.id == skip_id || !d.editable {
                 continue;
             }
-            if self.effective_combo(d) == combo {
+            let eff = self.effective_combo(d);
+            if eff == combo || alt_combo.is_some_and(|a| eff == a) {
                 return Some(d.label.to_string());
             }
         }
         None
+    }
+
+    pub fn find_conflict_for_id(&self, id: &str, raw_combo: &str) -> Result<Option<(String, String)>, String> {
+        let Some(def) = SHORTCUT_DEFS.iter().find(|d| d.id == id) else {
+            return Err("未知快捷键命令".into());
+        };
+        if !def.editable {
+            return Err("鼠标手势不可修改".into());
+        }
+        let combo = normalize_combo(raw_combo);
+        if combo.is_empty() || combo.starts_with("mouse:") {
+            return Err("请输入有效的按键组合，例如 ctrl+k 或 f5".into());
+        }
+        Ok(self
+            .find_conflict(def.scope, id, &combo)
+            .map(|label| (combo, label)))
     }
 
     pub fn resolve_command(&self, scope: &str, combo: &str) -> Option<&'static str> {
@@ -371,6 +393,14 @@ mod tests {
     #[test]
     fn detects_same_scope_conflict() {
         let mut reg = ShortcutRegistry::default();
+        assert_eq!(
+            reg.find_conflict_for_id("global.refresh", "Ctrl+K").unwrap(),
+            Some(("ctrl+k".to_string(), "快捷搜索浮层".to_string()))
+        );
+        assert_eq!(
+            reg.find_conflict_for_id("global.refresh", "?").unwrap(),
+            Some(("?".to_string(), "快捷键一览".to_string()))
+        );
         let conflict = reg.set_binding("global.refresh", "ctrl+k").unwrap();
         assert_eq!(conflict.as_deref(), Some("快捷搜索浮层"));
         let row = reg.rows().into_iter().find(|r| r.id == "global.refresh").unwrap();

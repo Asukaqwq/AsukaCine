@@ -1120,6 +1120,20 @@ pub fn update_shortcut(ctx: &AppCtx, id: String, combo: String) {
         let Ok(mut reg) = ctx.shortcuts.write() else {
             return;
         };
+        match reg.find_conflict_for_id(&id, &combo) {
+            Ok(Some((norm, conflict_label))) => {
+                ctx.toast(
+                    format!("快捷键冲突：「{norm}」已被「{conflict_label}」占用，请先修改对方或换一个组合键"),
+                    true,
+                );
+                return;
+            }
+            Err(msg) => {
+                ctx.toast(msg, true);
+                return;
+            }
+            Ok(None) => {}
+        }
         let r = reg.set_binding(&id, &combo);
         let m = reg.to_json_map();
         (r, m)

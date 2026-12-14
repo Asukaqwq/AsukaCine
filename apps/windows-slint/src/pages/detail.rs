@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use linplayer_core::LinPlayerCommands;
@@ -35,6 +36,8 @@ use super::{
 };
 
 const EP_PAGE_SIZE: usize = 25;
+
+static SEASON_LOAD_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 pub(crate) struct EpisodeDto {
@@ -582,6 +585,7 @@ fn open_internal(
     if let Ok(mut fnm) = ctx.detail_file_name.write() {
         fnm.clear();
     }
+    SEASON_LOAD_SEQ.fetch_add(1, Ordering::SeqCst);
 
     let ctx = ctx.clone();
     let ui_weak = ctx.ui.clone();
@@ -1618,6 +1622,7 @@ pub fn load_season_episodes(ctx: &AppCtx, season_id: String) {
     let Some(sess) = ctx.current_session() else {
         return;
     };
+    let seq = SEASON_LOAD_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     super::set_active_detail_season(&season_id);
     let ctx = ctx.clone();
     let ui_weak = ctx.ui.clone();
@@ -1639,6 +1644,11 @@ pub fn load_season_episodes(ctx: &AppCtx, season_id: String) {
 
     std::thread::spawn(move || {
         let eps_val = fetch_season_episodes_cached(&ctx, &sess, &season_id, None);
+        if SEASON_LOAD_SEQ.load(Ordering::SeqCst) != seq
+            || super::active_detail_season() != season_id
+        {
+            return;
+        }
         let (mut ep_dtos, ep_urls) = parse_episodes(Some(&eps_val), &sess.server, "");
         store_episode_meta(&ctx, &ep_dtos);
         let play_target = pick_and_mark_episode(&mut ep_dtos, None);
@@ -1651,6 +1661,11 @@ pub fn load_season_episodes(ctx: &AppCtx, season_id: String) {
         store_detail_episodes(&ctx, ep_dtos, ep_urls);
         let (safe_page, total_eps, slice_gen, prefilled_eps, missing_ep_urls) =
             slice_episode_page(&ctx, cur_ep_page);
+        if SEASON_LOAD_SEQ.load(Ordering::SeqCst) != seq
+            || super::active_detail_season() != season_id
+        {
+            return;
+        }
         let ui_weak = ctx.ui.clone();
         let sid_check = season_id.clone();
         let ctx_picker = ctx.clone();
@@ -1675,9 +1690,19 @@ pub fn load_season_episodes(ctx: &AppCtx, season_id: String) {
         }
 
         if let Some(target_ep_id) = selected_ep_id {
+            if SEASON_LOAD_SEQ.load(Ordering::SeqCst) != seq
+                || super::active_detail_season() != season_id
+            {
+                return;
+            }
             bind_tracks_to_item(&ctx, &target_ep_id);
             let _ = ctx.core.prefs_preload_cancel(json!({}));
             if let Ok(ep_d) = fetch_detail_cached(&ctx, &sess, &target_ep_id) {
+                if SEASON_LOAD_SEQ.load(Ordering::SeqCst) != seq
+                    || super::active_detail_season() != season_id
+                {
+                    return;
+                }
                 let fname = str_field(&ep_d, "file_name");
                 if let Ok(mut fnm) = ctx.detail_file_name.write() {
                     *fnm = fname;
@@ -2317,6 +2342,34 @@ pub fn go_back(ctx: &AppCtx) {
     ctx.go_back();
 }
 
+fn clear_media_loading_state(ctx: &AppCtx, target_item_id: &str, label: &'static str) {
+    let still_current = ctx
+        .selected_tracks_for_item
+        .read()
+        .map(|id| id.is_empty() || id.as_str() == target_item_id)
+        .unwrap_or(true);
+    if !still_current {
+        return;
+    }
+    let ui_weak = ctx.ui.clone();
+    let tid = target_item_id.to_string();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            let cur_target = ui.get_detail_play_target_id().to_string();
+            let cur_item = ui.get_detail_item_id().to_string();
+            if cur_target == tid || cur_item == tid || cur_target.is_empty() {
+                ui.set_detail_active_version_label(label.into());
+                ui.set_detail_media_versions(ModelRc::from(Rc::new(
+                    VecModel::<StreamChoiceData>::default(),
+                )));
+                ui.set_detail_media_info(ModelRc::from(Rc::new(
+                    VecModel::<MediaInfoBlock>::default(),
+                )));
+            }
+        }
+    });
+}
+
 fn load_media_specs_and_streams(ctx: &AppCtx, sess: &crate::core::Session, target_item_id: &str) {
     let media_key = format!("{}|media:{target_item_id}", sess.cache_scope());
     let v = if let Some(hit) = metacache::get(&media_key, DETAIL_MEDIA_FRESH) {
@@ -2340,6 +2393,7 @@ fn load_media_specs_and_streams(ctx: &AppCtx, sess: &crate::core::Session, targe
             .core
             .emby_item_media(sess.to_args_with(json!({ "item_id": target_item_id })))
         else {
+            clear_media_loading_state(ctx, target_item_id, "媒体信息加载失败");
             return;
         };
         metacache::put(&media_key, fresh.clone());
@@ -2349,9 +2403,11 @@ fn load_media_specs_and_streams(ctx: &AppCtx, sess: &crate::core::Session, targe
         .as_array()
         .or_else(|| v.get("sources").and_then(Value::as_array));
     let Some(list) = arr else {
+        clear_media_loading_state(ctx, target_item_id, "暂无媒体源");
         return;
     };
     if list.is_empty() {
+        clear_media_loading_state(ctx, target_item_id, "暂无媒体源");
         return;
     }
 
