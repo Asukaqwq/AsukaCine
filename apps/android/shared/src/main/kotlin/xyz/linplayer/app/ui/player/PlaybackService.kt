@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -43,60 +45,114 @@ import xyz.linplayer.app.data.str
  */
 class PlaybackService : Service() {
 
+    /** 外部内核（如 ExoPlayer）接入媒体通知与线控的轻量桥接接口。 */
+    interface ControlBridge {
+        fun onPlay()
+        fun onPause()
+        fun onSeekTo(posSecs: Double)
+        fun onStop()
+    }
+
     private lateinit var session: MediaSessionCompat
     private var focusRequest: AudioFocusRequest? = null
+    private var legacyFocusListener: AudioManager.OnAudioFocusChangeListener? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var lastPaused: Boolean = false
+    private var resumeOnGain: Boolean = false
+    private var noisyRegistered: Boolean = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val core get() = CoreClient.get()
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
+            val b = activeBridge
+            if (b != null) b.onPause() else send("player.setPause", "paused" to true)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         createChannel()
+
+        runCatching {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(noisyReceiver, filter)
+            }
+            noisyRegistered = true
+        }
 
         session = MediaSessionCompat(this, "LinPlayer").apply {
             setCallback(object : MediaSessionCompat.Callback() {
-                override fun onPlay() = send("player.setPause", "paused" to false)
-                override fun onPause() = send("player.setPause", "paused" to true)
-                override fun onSeekTo(pos: Long) = send("player.seek", "pos" to pos / 1000.0)
-                override fun onStop() = send("player.stopPlayback")
+                override fun onPlay() {
+                    activeBridge?.onPlay() ?: send("player.setPause", "paused" to false)
+                }
+                override fun onPause() {
+                    activeBridge?.onPause() ?: send("player.setPause", "paused" to true)
+                }
+                override fun onSeekTo(pos: Long) {
+                    activeBridge?.onSeekTo(pos / 1000.0) ?: send("player.seek", "pos" to pos / 1000.0)
+                }
+                override fun onStop() {
+                    activeBridge?.onStop() ?: send("player.stopPlayback")
+                }
             })
             isActive = true
         }
 
-        // 播放状态跟着核心层的 player.status 走,不自己数
+        // mpv 播放状态跟着核心层的 player.status 走；ExoPlayer 由 PlayerPage 经 updateExternalState 同步
         scope.launch {
             core.events.collect { ev ->
-                if (ev.name != "player.status") return@collect
+                if (ev.name != "player.status" || activeBridge != null) return@collect
                 val o = ev.data as? JsonObject
                 val paused = o.bool("paused")
                 val pos = ((o.dbl("position") ?: 0.0) * 1000).toLong()
-                session.setPlaybackState(
-                    PlaybackStateCompat.Builder()
-                        .setActions(
-                            PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or
-                                PlaybackStateCompat.ACTION_SEEK_TO or PlaybackStateCompat.ACTION_STOP
-                        )
-                        .setState(
-                            if (paused) PlaybackStateCompat.STATE_PAUSED else PlaybackStateCompat.STATE_PLAYING,
-                            pos, if (paused) 0f else 1f,
-                        ).build()
-                )
-                notify(o.str("title") ?: "LinPlayer", paused)
+                updateSessionAndNoti(o.str("title") ?: "LinPlayer", paused, pos)
             }
         }
+    }
+
+    private fun updateSessionAndNoti(title: String, paused: Boolean, posMs: Long) {
+        lastPaused = paused
+        session.setPlaybackState(
+            PlaybackStateCompat.Builder()
+                .setActions(
+                    PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or
+                        PlaybackStateCompat.ACTION_SEEK_TO or PlaybackStateCompat.ACTION_STOP
+                )
+                .setState(
+                    if (paused) PlaybackStateCompat.STATE_PAUSED else PlaybackStateCompat.STATE_PLAYING,
+                    posMs, if (paused) 0f else 1f,
+                ).build()
+        )
+        notify(title, paused)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // ★ 5 秒内必须调,否则 ANR。放在第一行,别排在任何 IO 后面
         startForeground(NOTI_ID, buildNotification("LinPlayer", false))
-        requestFocus()
-        acquireWake()
-        return START_STICKY
+        // ExoPlayer 自身已启用 handleAudioFocus，仅 mpv 路径由本服务申请音频焦点，避免两套焦点打架或切集重复泄漏
+        if (activeBridge == null && focusRequest == null && legacyFocusListener == null) {
+            requestFocus()
+        }
+        if (wakeLock?.isHeld != true) {
+            acquireWake()
+        }
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
+        if (noisyRegistered) {
+            runCatching { unregisterReceiver(noisyReceiver) }
+            noisyRegistered = false
+        }
         releaseWake()
         abandonFocus()
         session.isActive = false
@@ -106,21 +162,33 @@ class PlaybackService : Service() {
     }
 
     /**
-     * 音频焦点(U1.23)。
-     *
-     * ★ **duck 走降 mpv 音量而不是暂停** —— 导航提示音只有两三秒,
-     *   为它暂停再恢复会打断观看节奏;而永久丢失(别的 App 开始播)才暂停。
+     * mpv 音频焦点(U1.23)：来电/微信语音短暂打断后自动暂停并在焦点恢复时续播；
+     * 永久丢失焦点直接暂停，不改写用户保存的播放音量。
      */
     private fun requestFocus() {
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val listener = AudioManager.OnAudioFocusChangeListener { change ->
             when (change) {
-                AudioManager.AUDIOFOCUS_LOSS -> send("player.setPause", "paused" to true)
-                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> send("player.setPause", "paused" to true)
-                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> send("player.setVolume", "volume" to 30)
-                AudioManager.AUDIOFOCUS_GAIN -> send("player.setVolume", "volume" to 100)
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    resumeOnGain = false
+                    send("player.setPause", "paused" to true)
+                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    if (!lastPaused) {
+                        resumeOnGain = true
+                        send("player.setPause", "paused" to true)
+                    }
+                }
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    if (resumeOnGain) {
+                        resumeOnGain = false
+                        send("player.setPause", "paused" to false)
+                    }
+                }
             }
         }
+        legacyFocusListener = listener
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(
@@ -143,7 +211,12 @@ class PlaybackService : Service() {
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             focusRequest?.let { am.abandonAudioFocusRequest(it) }
+            focusRequest = null
+        } else {
+            @Suppress("DEPRECATION")
+            legacyFocusListener?.let { am.abandonAudioFocus(it) }
         }
+        legacyFocusListener = null
     }
 
     /** 后台播放期间保住 CPU。**屏幕常亮是 Activity 的事**(FLAG_KEEP_SCREEN_ON),不在这。 */
@@ -204,8 +277,26 @@ class PlaybackService : Service() {
     companion object {
         private const val CHANNEL = "playback"
         private const val NOTI_ID = 1001
+        @Volatile private var instance: PlaybackService? = null
+        @Volatile var activeBridge: ControlBridge? = null
 
-        fun start(ctx: Context) = ctx.startForegroundService(Intent(ctx, PlaybackService::class.java))
-        fun stop(ctx: Context) = ctx.stopService(Intent(ctx, PlaybackService::class.java))
+        fun updateExternalState(title: String, paused: Boolean, posMs: Long) {
+            instance?.let { svc ->
+                svc.scope.launch { svc.updateSessionAndNoti(title, paused, posMs) }
+            }
+        }
+
+        fun start(ctx: Context) {
+            val intent = Intent(ctx, PlaybackService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(intent)
+            } else {
+                ctx.startService(intent)
+            }
+        }
+        fun stop(ctx: Context) {
+            activeBridge = null
+            ctx.stopService(Intent(ctx, PlaybackService::class.java))
+        }
     }
 }

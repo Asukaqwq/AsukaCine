@@ -35,6 +35,14 @@ object PageCache {
         slots[key] = value
     }
 
+    fun remove(key: String) {
+        slots.remove(key)
+    }
+
+    fun removePrefix(prefix: String) {
+        slots.keys.removeAll { it.startsWith(prefix) }
+    }
+
     /** 退登 / 换账号时整片清掉 —— 留着就是把上一个账号的内容画给下一个人看。 */
     fun clear() = slots.clear()
 }

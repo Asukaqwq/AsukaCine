@@ -108,8 +108,14 @@ fun rememberExoPlayer(enabled: Boolean, preferredSubLang: String?): ExoPlayer? {
            「libass 初始化成功,但一条事件都没进去」—— 而那看着就像 libass 没接上。 */
         val sources = DefaultMediaSourceFactory(http)
             .setSubtitleParserFactory(LibassParserFactory(FONTS_DIR))
+        val audioAttrs = androidx.media3.common.AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
         ExoPlayer.Builder(ctx)
             .setMediaSourceFactory(sources)
+            .setAudioAttributes(audioAttrs, true)
+            .setHandleAudioBecomingNoisy(true)
             .build()
     }
     /* ☠☠ **不设这两项 = 一条字幕都不会被选中。**
@@ -430,6 +436,8 @@ private fun LibassLayer(player: ExoPlayer, m: Modifier, videoW: Int, videoH: Int
             }
     }
     var front by remember(buffers) { mutableIntStateOf(0) }
+    // 关字幕 / 切到非 ASS 字幕 / 切集时立即置 false，避免上一句 ASS 位图残影冻在画面上
+    var hasBitmap by remember(buffers) { mutableStateOf(false) }
 
     LaunchedEffect(buffers, player) {
         val bufs = buffers ?: return@LaunchedEffect
@@ -437,6 +445,15 @@ private fun LibassLayer(player: ExoPlayer, m: Modifier, videoW: Int, videoH: Int
         var force = true      // 位图刚建出来,第一帧必须画
         var last = -1L
         while (true) {
+            if (!Libass.isActive) {
+                if (hasBitmap) {
+                    hasBitmap = false
+                    frame++
+                }
+                force = true
+                delay(66)
+                continue
+            }
             val pos = player.currentPosition
             // seek / 换片之后要强制重画:libass 的 detect_change 只比「上一次渲染」
             if (kotlin.math.abs(pos - last) > 1000) force = true
@@ -453,6 +470,7 @@ private fun LibassLayer(player: ExoPlayer, m: Modifier, videoW: Int, videoH: Int
                     val show = back
                     back = front
                     front = show
+                    hasBitmap = true
                     frame++
                 }
             }
@@ -463,6 +481,7 @@ private fun LibassLayer(player: ExoPlayer, m: Modifier, videoW: Int, videoH: Int
     Canvas(m.onSizeChanged { size = it }) {
         val bufs = buffers ?: return@Canvas
         @Suppress("UNUSED_EXPRESSION") frame    // 制造重绘依赖
+        if (!hasBitmap) return@Canvas
         drawIntoCanvas { it.nativeCanvas.drawBitmap(bufs[front], 0f, 0f, null) }
     }
 }

@@ -59,8 +59,28 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
     private val _invalidate = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val invalidate: SharedFlow<String> = _invalidate
 
-    /** 主动触发局部缓存失效（例如退出播放页后通知首页与详情页自动刷新续播进度）。 */
+    /** 单调递增的库/账号失效版本号：离屏页面返回时也能稳定感知期间发生的状态变更，不再漏掉 replay=0 广播。 */
+    private val _libraryVersion = MutableStateFlow(0L)
+    val libraryVersion: StateFlow<Long> = _libraryVersion.asStateFlow()
+
+    private val _accountsVersion = MutableStateFlow(0L)
+    val accountsVersion: StateFlow<Long> = _accountsVersion.asStateFlow()
+
+    /** 主动触发局部缓存失效（例如退出播放页、收藏/标已看、改服务器后通知离屏页返回即刷新）。 */
     fun notifyInvalidate(scope: String = "library") {
+        when (scope) {
+            "library" -> _libraryVersion.value += 1L
+            "accounts" -> {
+                PageCache.remove("home.accounts")
+                _accountsVersion.value += 1L
+            }
+            "all" -> {
+                PageCache.clear()
+                _libraryVersion.value += 1L
+                _accountsVersion.value += 1L
+            }
+            else -> _libraryVersion.value += 1L
+        }
         _invalidate.tryEmit(scope)
     }
 
@@ -71,8 +91,8 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         scope.launch {
             core.events.collect { ev ->
                 when (ev.name) {
-                    "data.invalidate" -> _invalidate.tryEmit((ev.data as? JsonObject).str("scope") ?: "all")
-                    "account.status" -> _invalidate.tryEmit("accounts")
+                    "data.invalidate" -> notifyInvalidate((ev.data as? JsonObject).str("scope") ?: "all")
+                    "account.status" -> notifyInvalidate("accounts")
                 }
             }
         }
@@ -91,7 +111,10 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         // ☠ 换账号 / 退登必须清页面留存,否则上一个账号的内容会画给下一个人看
         if (_session.value?.server != s?.server || _session.value?.userId != s?.userId) {
             PageCache.clear()
+            _libraryVersion.value += 1L
         }
+        PageCache.remove("home.accounts")
+        _accountsVersion.value += 1L
         _session.value = s
         _activeSource.value = accounts.firstOrNull { it.isActive && it.plugin != null }
         _hasAnyAccount.value = accounts.isNotEmpty()
@@ -174,6 +197,25 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         return "$base/img?src=${Uri.encode(upstream)}&h=${ladder(height)}"
     }
 
+    /** 指定服务器地址构造条目图片 URL（用于跨服聚合与跨服搜索，避免非当前服条目 404）。 */
+    fun imageUrlForServer(
+        serverBaseUrl: String?,
+        itemId: String?,
+        kind: String = "Primary",
+        height: Int = 330,
+    ): String? {
+        if (itemId.isNullOrEmpty()) return null
+        if (itemId.startsWith("http://") || itemId.startsWith("https://")) return proxiedImage(itemId, height)
+        val srv = serverBaseUrl?.trim()?.trimEnd('/')
+        if (srv.isNullOrEmpty() || (!srv.startsWith("http://") && !srv.startsWith("https://"))) {
+            return imageUrl(itemId, kind, height)
+        }
+        val base = core.localBaseUrl
+        if (base.isEmpty()) return null
+        val upstream = "$srv/Items/$itemId/Images/$kind?quality=90"
+        return "$base/img?src=${Uri.encode(upstream)}&h=${ladder(height)}"
+    }
+
     /** 条目图片地址：UHD 优先走核心层回填的 poster_url / backdrop_url，Emby 自动回落 /Items/{id}/Images/...。 */
     fun itemImageUrl(item: Item, kind: String = "Primary", height: Int = 330): String? {
         val direct = when (kind) {
@@ -211,6 +253,10 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
 
     /** 在播放页且没暂停时才进 PiP(U1.25)。不在播放页按 Home 进 PiP 是纯噪音。 */
     @Volatile var wantsPip: Boolean = false
+    /** 当前视频宽高比（供画中画窗口按真实比例贴合）。 */
+    @Volatile var pipAspectRatio: Float = 0f
+    /** 当前是否处于画中画小窗模式（用于在 PiP 内隐藏全部控制栏/浮层）。 */
+    val inPip = MutableStateFlow(false)
 
     /** 当前账号的缓存命名空间（`server|userId`），切服/换号自动隔离。 */
     fun cacheScope(): String {

@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.input.pointer.pointerInput
@@ -60,6 +61,7 @@ import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
 import xyz.linplayer.app.ui.Route
+import xyz.linplayer.app.ui.switchTab
 import xyz.linplayer.app.ui.components.LongShotTarget
 import xyz.linplayer.app.ui.components.BtnKind
 import xyz.linplayer.app.ui.components.Body
@@ -157,9 +159,9 @@ fun ServersPage(nav: NavController) {
         }
     }
 
-    LpScaffold("服务器", scrolled = rememberScrolled(list), actions = {
+    LpScaffold("服务器", onBack = { nav.popBackStack() }, scrolled = rememberScrolled(list), actions = {
         LpIconButton(LpIcons.plus, "添加服务器") { nav.navigate(Route.AddServer) }
-        LpIconButton(LpIcons.settings, "设置") { nav.navigate(Route.Settings) }
+        LpIconButton(LpIcons.settings, "设置") { nav.switchTab(Route.Settings) }
     }) { pad ->
         if (accounts.isEmpty()) {
             EmptyState("还没有添加服务器", "添加一台 Emby 服务器就能开始看了。", LpIcons.server,
@@ -228,7 +230,7 @@ fun ServersPage(nav: NavController) {
         }
     }
 
-    editFor?.let { a -> EditDialog(a, { editFor = null }) { reload++ } }
+    editFor?.let { a -> EditDialog(a, { editFor = null }) { reload++; app.notifyInvalidate("accounts") } }
     hostFor?.let { a ->
         var host by remember(a.id) { mutableStateOf(a.plugin.str("host_override").orEmpty()) }
         LpDialog({ hostFor = null }, "修改地址") {
@@ -239,13 +241,13 @@ fun ServersPage(nav: NavController) {
             LpButton("保存", {
                 scope.launch {
                     runCatching { app.call("source.setHost", args("server_id" to a.id, "host" to host.trim())) }
-                        .onSuccess { app.toast("已保存") }.onFailure { app.report(it) }
+                        .onSuccess { app.toast("已保存"); app.notifyInvalidate("accounts") }.onFailure { app.report(it) }
                     hostFor = null
                 }
             })
         }
     }
-    iconFor?.let { a -> IconDialog(a, { iconFor = null }) { iconCache.remove(a.id); reload++ } }
+    iconFor?.let { a -> IconDialog(a, { iconFor = null }) { iconCache.remove(a.id); reload++; app.notifyInvalidate("accounts") } }
 
     // 不可逆的删除是**需要二次确认的三类之一**(UI_MOBILE.md §6.2)
     confirmDelete?.let { a ->
@@ -257,7 +259,7 @@ fun ServersPage(nav: NavController) {
                 LpButton("删除", {
                     scope.launch {
                         runCatching { app.call("account.removeAccount", args("server_id" to a.id)) }
-                            .onSuccess { reload++; app.refreshSession() }
+                            .onSuccess { reload++; app.refreshSession(); app.notifyInvalidate("accounts") }
                             .onFailure { app.report(it) }
                         confirmDelete = null
                     }
@@ -289,6 +291,8 @@ private fun ServerCard(
 ) {
     val c = Lp.colors
     val icon = rememberServerIcon(a.id)
+    val latestTap by rememberUpdatedState(onTap)
+    val latestLong by rememberUpdatedState(onLong)
     // ★ 服务器卡**不要太透**【用户定 2026-09-06】—— 玻璃调实一点,别让底下的东西透上来
     Panel(Modifier.padding(horizontal = Sp.x16, vertical = Sp.x6), solid = 1.4f) {
         Row(
@@ -297,8 +301,8 @@ private fun ServerCard(
                就从哪里出现的」)。这一层比外层 Box 少了 Panel 的那圈外边距,
                所以调用方要把它补回去 —— 补偿量在 [CardInset]。 */
             Modifier.fillMaxWidth()
-                .pointerInput(Unit) {
-                    detectTapGestures(onTap = { onTap() }, onLongPress = { onLong(it) })
+                .pointerInput(a.id) {
+                    detectTapGestures(onTap = { latestTap() }, onLongPress = { latestLong(it) })
                 }
                 .padding(Sp.x16),
             verticalAlignment = Alignment.CenterVertically,
@@ -328,7 +332,7 @@ private fun ServerCard(
                 a.remark?.takeIf { it.isNotBlank() }?.let { Dim3(it, Modifier.padding(top = Sp.x2)) }
             }
             Box(Modifier.size(8.dp).clip(RoundedCornerShape(R.pill)).background(
-                when (state) { "up" -> c.ok; "down" -> c.bad; else -> c.line2 }
+                when (state) { "ok", "up" -> c.ok; "down" -> c.bad; else -> c.line2 }
             ))
         }
     }
@@ -706,8 +710,9 @@ private fun SourceGroupHeader(name: String, count: Int, open: Boolean, pluginId:
         if (menu && pluginMenus.isEmpty()) pluginMenus = runCatching { app.call("source.serverMenus", args("plugin_id" to pluginId)) }
             .getOrNull().arr().mapNotNull { it.obj() }
     }
+    val latestToggle by rememberUpdatedState(onToggle)
     Box {
-        Row(Modifier.fillMaxWidth().pointerInput(Unit) { detectTapGestures(onTap = { onToggle() }, onLongPress = { menu = true }) }
+        Row(Modifier.fillMaxWidth().pointerInput(group) { detectTapGestures(onTap = { latestToggle() }, onLongPress = { menu = true }) }
             .padding(horizontal = Sp.x26, vertical = Sp.x12), verticalAlignment = Alignment.CenterVertically) {
             Body("${if (open) "▾" else "▸"}  $name($count)", Modifier.weight(1f), maxLines = 1)
         }

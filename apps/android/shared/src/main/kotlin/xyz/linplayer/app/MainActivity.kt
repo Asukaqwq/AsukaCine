@@ -173,6 +173,26 @@ open class MainActivity : ComponentActivity() {
         askStorage.launch(perm)
     }
 
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        app.inPip.value = isInPictureInPictureMode
+    }
+
+    /** 按片源真实比例进入画中画（Android 限制比例在 1/2.39 ~ 2.39 之间）。 */
+    fun enterPipWithAspect(ar: Float) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val clamped = if (ar > 0.1f) ar.coerceIn(0.45f, 2.35f) else (16f / 9f)
+        val num = (clamped * 1000f).toInt().coerceIn(450, 2350)
+        runCatching {
+            enterPictureInPictureMode(
+                PictureInPictureParams.Builder().setAspectRatio(Rational(num, 1000)).build()
+            )
+        }
+    }
+
     /**
      * 画中画(U1.25)。Home 键进 PiP。
      * ★ 分屏 / 自由窗口下**不进 PiP**(那是两个窗口管理器在抢同一件事)。
@@ -182,11 +202,7 @@ open class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         if (isInMultiWindowMode) return
         if (!app.wantsPip) return
-        runCatching {
-            enterPictureInPictureMode(
-                PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()
-            )
-        }
+        enterPipWithAspect(app.pipAspectRatio)
     }
 
     /** 走 TV 形态吗。主题要在 setContent 之前按端加载,所以这一判要能单独拿出来。 */

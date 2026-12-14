@@ -86,12 +86,15 @@ fun PlayerPanel(
     duration: Double = 0.0,
     speed: Double = 1.0,
     episodes: List<Item> = emptyList(),
+    activeVersionId: String? = null,
     pluginPanel: xyz.linplayer.app.ui.plugin.PlayerSurfaceInfo? = null,
     pluginPanels: List<xyz.linplayer.app.ui.plugin.PlayerSurfaceInfo> = emptyList(),
     onOpen: (String) -> Unit = {},
     onFit: (VideoFit) -> Unit = {},
     onSpeed: (Double) -> Unit = {},
     onPickEpisode: (Item) -> Unit = {},
+    onPickVersion: (String) -> Unit = {},
+    onSubOffChange: (Boolean) -> Unit = {},
     onSearch: () -> Unit = {},
     onSkipChanged: () -> Unit = {},
     showStats: Boolean = false,
@@ -203,15 +206,17 @@ fun PlayerPanel(
                                     position = position,
                                     duration = duration,
                                     displayHz = displayHz,
+                                    activeVersionId = activeVersionId,
                                     showStats = showStats,
                                     pluginPanels = pluginPanels,
                                     onFit = onFit,
+                                    onPickVersion = onPickVersion,
                                     onSkipChanged = onSkipChanged,
                                     onToggleStats = onToggleStats,
                                     onOpenPlugin = { pKind -> onOpen(pKind) },
                                 )
                                 "audio" -> AudioTabContent(app, scope, itemId, exo)
-                                "subtitle" -> SubtitleTabContent(app, scope, itemId, exo)
+                                "subtitle" -> SubtitleTabContent(app, scope, itemId, exo, onSubOffChange)
                                 "danmaku" -> DanmakuTabContent(
                                     app = app,
                                     scope = scope,
@@ -239,9 +244,11 @@ private fun VideoTabContent(
     position: Double,
     duration: Double,
     displayHz: Float,
+    activeVersionId: String?,
     showStats: Boolean,
     pluginPanels: List<xyz.linplayer.app.ui.plugin.PlayerSurfaceInfo>,
     onFit: (VideoFit) -> Unit,
+    onPickVersion: (String) -> Unit,
     onSkipChanged: () -> Unit,
     onToggleStats: () -> Unit,
     onOpenPlugin: (String) -> Unit,
@@ -429,18 +436,19 @@ private fun VideoTabContent(
             VidHubSwitchRow("视频实时统计", showStats) { onToggleStats() }
         }
 
-        // 6) 版本切换（多版本时显示）
+        // 6) 版本切换（多版本时显示，兼容 ExoPlayer 与 mpv 并保留当前进度）
         if (versions.size > 1) {
             item("div_ver") { DrawerLine() }
             item("versions") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("版本与片源", color = Color.White.copy(alpha = 0.56f), fontSize = 13.sp)
                     versions.forEach { (id, badge, label) ->
-                        DrawerOptionRow(label = label, badge = badge, selected = false) {
-                            scope.launch {
-                                runCatching { app.call("player.play", args("item_id" to itemId, "media_source_id" to id)) }
-                                    .onFailure { app.report(it) }
-                            }
+                        DrawerOptionRow(
+                            label = label,
+                            badge = badge,
+                            selected = id == activeVersionId,
+                        ) {
+                            onPickVersion(id)
                         }
                     }
                 }
@@ -575,6 +583,7 @@ private fun SubtitleTabContent(
     scope: kotlinx.coroutines.CoroutineScope,
     itemId: String,
     exo: androidx.media3.exoplayer.ExoPlayer?,
+    onSubOffChange: (Boolean) -> Unit,
 ) {
     var options by remember(itemId) { mutableStateOf<List<Triple<String, String?, String>>>(emptyList()) }
     var current by remember(itemId) { mutableStateOf<String?>(null) }
@@ -614,6 +623,9 @@ private fun SubtitleTabContent(
             items(options, key = { "sub_${it.first}" }) { (id, badge, label) ->
                 DrawerOptionRow(label = label, badge = badge, selected = id == current) {
                     current = id
+                    val turningOff = id == EXO_TRACK_OFF || id.isEmpty()
+                    onSubOffChange(turningOff)
+                    if (turningOff) Libass.deactivate()
                     scope.launch {
                         if (exo != null) runCatching { exoPick(exo, "subtitle", id) }.onFailure { app.report(it) }
                         else runCatching { app.call("player.setTrack", args("kind" to "sub", "id" to id)) }.onFailure { app.report(it) }

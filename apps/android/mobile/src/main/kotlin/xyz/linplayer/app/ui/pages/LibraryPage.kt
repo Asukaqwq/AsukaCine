@@ -169,7 +169,7 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
         when (val r = app.block("emby.listItemsPage", args(*a.toList().toTypedArray()))) {
             is Block.Ok -> {
                 val p = Page.from(r.value)
-                items = if (offset == 0) p.items else items + p.items
+                items = if (offset == 0) p.items.distinctBy { it.id } else (items + p.items).distinctBy { it.id }
                 total = p.total
                 first = Block.Ok(Unit)
             }

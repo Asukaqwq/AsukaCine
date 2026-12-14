@@ -39,8 +39,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -218,7 +222,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var heat by remember { mutableStateOf<List<Float>>(emptyList()) }
     /* 语料换了要重取一次。**跟着弹幕开关和热力图开关走**,不做轮询 ——
        密度是一集一份的静态数据,每秒问一次纯属白烧。 */
-    LaunchedEffect(DanmakuStyle.enabled.value, DanmakuStyle.heatmap.value, duration, activeItemId) {
+    LaunchedEffect(DanmakuStyle.enabled.value, DanmakuStyle.heatmap.value, DanmakuStyle.layout.value, duration, activeItemId) {
         heat = if (!DanmakuStyle.enabled.value || !DanmakuStyle.heatmap.value) emptyList()
         else runCatching {
             app.call("player.danmakuHeatmap", args("buckets" to 120, "duration" to duration))
@@ -240,6 +244,15 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var brightness by remember { mutableFloatStateOf(-1f) }
     /** 正在调的是什么、调到几成。空 = 不显示【用户定 2026-09-08:调节时屏幕中间要有标志】。 */
     var hud by remember { mutableStateOf<Pair<Boolean, Float>?>(null) }
+    /** 长按 2× 倍速状态与双击快退/快进短提示。 */
+    var longPressBoost by remember { mutableStateOf(false) }
+    var boostSavedSpeed by remember { mutableDoubleStateOf(1.0) }
+    var tapFeedback by remember { mutableStateOf<String?>(null) }
+    var osdInteractionTick by remember { mutableIntStateOf(0) }
+    var sliderDragging by remember { mutableStateOf(false) }
+    var lockIconVisible by remember { mutableStateOf(true) }
+    var lastBackPressMs by remember { mutableLongStateOf(0L) }
+    val inPip by app.inPip.collectAsState()
     /** 起播失败(一次都没出画就 eof)。**不许静默退回去**。 */
     var openFailed by remember { mutableStateOf(false) }
     /** 失败时给用户看的**具体原因**,不是「原因在日志里」。见 [failureDiag]。 */
@@ -345,9 +358,22 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
 
     fun switchToEpisode(ep: xyz.linplayer.app.data.Item, markCurrentWatched: Boolean = false, toastMsg: String? = null) {
         if (switchingEpisode || ep.id == activeItemId) return
+        val outgoingPos = position
+        val outgoingId = activeItemId
         if (markCurrentWatched) {
-            pendingWatchedId = activeItemId
+            pendingWatchedId = outgoingId
             pendingWatchedDur = duration
+        } else if (outgoingPos > 2.0) {
+            // 手动切集时也上报上一集当前进度，不丢断点
+            app.bg.launch {
+                runCatching { app.call("emby.reportProgress", args("pos" to outgoingPos, "paused" to true)) }
+                app.invalidateItemMeta(outgoingId, activeSeasonId)
+            }
+        }
+        // ExoPlayer 切集前先停掉旧流，避免新集加载期间继续播旧集声音并污染 everMoved/duration
+        exo?.let { e ->
+            e.stop()
+            e.clearMediaItems()
         }
         switchingEpisode = true
         everMoved = false
@@ -355,6 +381,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         position = 0.0
         duration = 0.0
         bufferedPos = 0.0
+        seekPreview = null
         introRange = null
         outroRange = null
         skipWhat = null
@@ -372,20 +399,72 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         if (!toastMsg.isNullOrBlank()) app.toast(toastMsg, ToastKind.Ok)
     }
 
-    /* 沉浸式:**两个内核都要**【用户报 2026-09-07】。
-       ☠ 隐藏的是 `systemBars()`,不能只隐藏 statusBars —— 手势条(navigationBars)
-         压在底排按钮上,而且它那条白杠在深色画面上比状态栏还显眼。
-       ★ `BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`:用户从边缘划一下还能把它们叫回来,
-         叫回来之后过几秒自己走。锁死的话用户连返回手势都不知道还在不在。
-       ★ 退出播放页必须 `show` 回去 —— 整个 App 只有这一页要沉浸,不还原的话
-         回到首页也是没有状态栏,而那看起来就像界面画崩了。 */
-    DisposableEffect(activity) {
+    /* 沉浸式:**两个内核都要**【用户报 2026-09-07】，并在 ON_RESUME 重新隐藏系统栏、ON_STOP 非画中画时自动暂停。 */
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(activity, lifecycleOwner) {
         val w = activity?.window
         val ctl = w?.let { androidx.core.view.WindowInsetsControllerCompat(it, it.decorView) }
-        ctl?.systemBarsBehavior =
-            androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        ctl?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-        onDispose { ctl?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars()) }
+        fun hideBars() {
+            ctl?.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            ctl?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+        hideBars()
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, ev ->
+            when (ev) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    app.inPip.value = activity?.isInPictureInPictureMode == true
+                    if (!app.inPip.value) hideBars()
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    val nowPip = activity?.isInPictureInPictureMode == true
+                    app.inPip.value = nowPip
+                    // 关掉画中画或切入后台非 PiP 时自动暂停，避免后台继续发声停不下来
+                    if (!nowPip) {
+                        if (exo != null) exo.playWhenReady = false
+                        else app.bg.launch { runCatching { app.call("player.setPause", args("paused" to true)) } }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(obs)
+            app.inPip.value = false
+            ctl?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    // 仅起播时启动一次前台服务与权限请求，避免切集重复分配 WakeLock / AudioFocus
+    LaunchedEffect(Unit) {
+        (activity as? xyz.linplayer.app.MainActivity)?.askNotificationPermission()
+        activity?.let { runCatching { PlaybackService.start(it) } }
+    }
+
+    // ExoPlayer 接入系统媒体通知与蓝牙/耳机线控
+    DisposableEffect(exo) {
+        if (exo != null) {
+            PlaybackService.activeBridge = object : PlaybackService.ControlBridge {
+                override fun onPlay() { exo.playWhenReady = true }
+                override fun onPause() { exo.playWhenReady = false }
+                override fun onSeekTo(posSecs: Double) { exo.seekTo((posSecs * 1000).toLong()) }
+                override fun onStop() { leave() }
+            }
+        } else {
+            PlaybackService.activeBridge = null
+        }
+        onDispose {
+            if (exo != null) PlaybackService.activeBridge = null
+        }
+    }
+    LaunchedEffect(exo, activeTitle, paused) {
+        if (exo != null) {
+            PlaybackService.updateExternalState(activeTitle, paused, (position * 1000).toLong())
+        }
+    }
+    LaunchedEffect(srcAr) {
+        app.pipAspectRatio = srcAr
     }
 
     // 屏幕常亮(U1.24):播放中不息屏,暂停 / 退出后恢复
@@ -410,9 +489,6 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         everMoved = false; buffering = true; position = 0.0; duration = 0.0; bufferedPos = 0.0; openFailed = false
         // ☠ 换片必须连 libass 的事件缓存一起清:留着就是把上一集的字幕画给这一集
         Libass.reset()
-        // 通知权限在**这里**要,不在冷启动时要(U1.27):它只在后台播放挂通知栏时有意义
-        (activity as? xyz.linplayer.app.MainActivity)?.askNotificationPermission()
-        activity?.let { runCatching { PlaybackService.start(it) } }
         app.wantsPip = true
         try {
             // 若是从上一集片尾/播完连播切过来的，先把上一集标记为已看再起播下一集（杜绝 stopPlayback 竞态）
@@ -446,7 +522,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 val r = app.call("player.play", args(*a.toList().toTypedArray())).obj()
                 val url = r.str("play_url")
                 if (exo != null && url != null) {
-                    exo.load(url, r.dbl("resume_secs") ?: 0.0)
+                    exo.load(url, r.dbl("resume_secs") ?: 0.0, r?.get("external_subs"))
                     if (speed != 1.0) exo.setPlaybackSpeed(speed.toFloat())
                 } else if (exo == null && speed != 1.0) {
                     runCatching { app.call("player.setSpeed", args("speed" to speed)) }
@@ -469,6 +545,10 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     LaunchedEffect(exo, activeItemId) {
         val e = exo ?: return@LaunchedEffect
         while (true) {
+            if (switchingEpisode) {
+                delay(100)
+                continue
+            }
             val p = e.currentPosition / 1000.0
             if (advancedNaturally(position, p)) everMoved = true
             position = p
@@ -552,11 +632,26 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         everMoved = true
     }
 
-    // OSD 自动收起 5000ms。两条例外:**面板开着不收**、**暂停时不收**
-    LaunchedEffect(osd, panel, paused) {
-        if (!osd || panel != null || paused) return@LaunchedEffect
+    // OSD 自动收起 5000ms：面板开着、暂停、正在拖进度条或刚发生点击交互时不收起
+    LaunchedEffect(osd, panel, paused, sliderDragging, osdInteractionTick) {
+        if (!osd || panel != null || paused || sliderDragging) return@LaunchedEffect
         delay(OSD_HIDE_MS)
         osd = false
+    }
+
+    // 锁屏解锁按钮 3 秒后自动隐藏，轻点画面重新唤出
+    LaunchedEffect(locked, lockIconVisible) {
+        if (!locked || !lockIconVisible) return@LaunchedEffect
+        delay(3000)
+        lockIconVisible = false
+    }
+
+    // 双击快退/快进短提示自动消隐
+    LaunchedEffect(tapFeedback) {
+        if (tapFeedback != null) {
+            delay(800)
+            tapFeedback = null
+        }
     }
 
     // 进度上报:播放中每 10s 一次 + 暂停 / 退出各一次
@@ -605,40 +700,54 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         if (exo != null) exo.setPlaybackSpeed(v.toFloat())
         else scope.launch { runCatching { app.call("player.setSpeed", args("speed" to v)) } }
     }
-    fun doVolume(v: Float) {
+    fun doVolume(v: Float, persist: Boolean = true) {
         if (exo != null) {
             exo.volume = v
-            scope.launch {
-                runCatching { app.call("prefs.setPrefs", args("player_volume" to (v * 100.0))) }
+            if (persist) {
+                scope.launch {
+                    runCatching { app.call("prefs.setPrefs", args("player_volume" to (v * 100.0))) }
+                }
             }
-        } else {
+        } else if (persist) {
             scope.launch {
                 runCatching { app.call("player.setVolume", args("volume" to (v * 100).toInt())) }
             }
         }
     }
 
-    /* 插件的 `player.openPanel` / `setOsdVisible`(D67 D162):面板名和 OSD 都是这一页的
-       局部状态,所以由页面登记自己,离页摘掉 —— 和 PluginNav 同一个做法。
-       ☠ 挂在 exo 上重登记:内核换了之后旧的那个 host 手里还是上一个 exo,
-       「画面增强」该不该挡就判反了。 */
     DisposableEffect(exo) {
         PluginPlayer.host = object : PluginPlayer.Host {
             override fun openPanel(which: String) {
+                if (locked) return
                 panel = PluginPlayer.phoneKind(which, exo != null)
                 osd = true
             }
-            override fun setOsdVisible(visible: Boolean) { osd = visible }
+            override fun setOsdVisible(visible: Boolean) {
+                if (!locked) osd = visible
+            }
         }
         onDispose { PluginPlayer.host = null }
     }
 
-    // 返回键四级:小浮层 → 面板 → OSD → 才退出播放
+    // 返回键保护：弹幕搜索 → 锁屏拦截 → 抽屉面板 → OSD → 双击返回防误触退出
     BackHandler {
         when {
+            dmSearch -> dmSearch = false
+            locked -> {
+                lockIconVisible = true
+                app.toast("已锁屏，请先点击左侧解锁")
+            }
             panel != null -> panel = null
             osd -> osd = false
-            else -> leave()
+            else -> {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastBackPressMs <= 2000L) {
+                    leave()
+                } else {
+                    lastBackPressMs = now
+                    app.toast("再按一次返回退出播放")
+                }
+            }
         }
     }
 
@@ -733,11 +842,18 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         skipAuto = c.bool("skip_auto")
     }
 
+    // 跳过片头 / 片尾触发与越界自动清理（12 秒自动消隐独立计时，避免每秒被 position 重建取消）
     LaunchedEffect(position.toLong(), introRange, outroRange, skipAuto, nextEp) {
         if (switchingEpisode) return@LaunchedEffect
         val p = position
         val intro = introRange
         val outro = outroRange
+        if (skipWhat == "intro" && (intro == null || p >= intro.endInclusive)) {
+            skipWhat = null
+        }
+        if (skipWhat == "outro" && (outro == null || p < outro.start - 2.0)) {
+            skipWhat = null
+        }
         when {
             intro != null && !skippedIntro && p >= intro.start && p < intro.endInclusive - 1.0 -> {
                 skippedIntro = true
@@ -746,8 +862,6 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                     app.toast("已跳过片头", ToastKind.Ok)
                 } else {
                     skipWhat = "intro"
-                    delay(12_000)
-                    if (skipWhat == "intro") skipWhat = null
                 }
             }
             outro != null && !skippedOutro && p >= outro.start && p < outro.endInclusive - 1.0 -> {
@@ -763,11 +877,14 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                     }
                 } else {
                     skipWhat = "outro"
-                    delay(12_000)
-                    if (skipWhat == "outro") skipWhat = null
                 }
             }
         }
+    }
+    LaunchedEffect(skipWhat) {
+        val current = skipWhat ?: return@LaunchedEffect
+        delay(12_000)
+        if (skipWhat == current) skipWhat = null
     }
 
     // 插件的两个挂载点(SPEC 9.5)。拉不到是空表,播放页照放
@@ -828,67 +945,145 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             } else Dim3(if (buffering) "正在缓冲…" else "正在打开…")
         }
 
-        /* 三区手势(UI_MOBILE.md §8.4)。锁屏后只有解锁按钮响应。
-           ☠☠ **方向要锁死,不能每帧重判**【用户定 2026-09-08:「上下滑动和左右滑动
-              区分不开…做的不敏感」】。上一版的判据是「这一帧 |dx| 和 |dy| 谁大」——
-              手指稍微斜一点,两个分量就在每一帧上互相超过,于是一次左右滑里夹着几十帧
-              被判成上下:表现正是「左右滑顺带把音量也调了」。
-              现在:攒够 [DRAG_SLOP] 再定方向,定了这一次手势就不再改;而且主方向要比
-              副方向多出一截([lockAxis] 的 ratio),斜着划的那一下什么都不触发。 */
-        if (!locked) Box(
+        // 手势读取最新状态，避免 duration 变化重建 pointerInput 导致拖拽中断或 seekPreview 卡死
+        val gesturePos by rememberUpdatedState(position)
+        val gestureDur by rememberUpdatedState(duration)
+        val gesturePaused by rememberUpdatedState(paused)
+        val gestureSpeed by rememberUpdatedState(speed)
+        val gestureVol by rememberUpdatedState(volume)
+        val gestureBri by rememberUpdatedState(brightness)
+
+        /* 三区手势 + 长按 2× 倍速 + 左右双击 ±10s + 屏幕边缘避让系统手势 */
+        if (!locked && !inPip) Box(
             Modifier.fillMaxSize().pointerInput(Unit) {
                 detectTapGestures(
-                    onTap = { osd = !osd },
-                    onDoubleTap = { doPause(!paused) },
+                    onPress = {
+                        try {
+                            awaitRelease()
+                        } finally {
+                            if (longPressBoost) {
+                                longPressBoost = false
+                                doSpeed(boostSavedSpeed)
+                            }
+                        }
+                    },
+                    onLongPress = {
+                        if (!gesturePaused) {
+                            boostSavedSpeed = gestureSpeed
+                            longPressBoost = true
+                            doSpeed(2.0)
+                        }
+                    },
+                    onTap = {
+                        osd = !osd
+                        osdInteractionTick++
+                    },
+                    onDoubleTap = { offset ->
+                        val w = size.width.coerceAtLeast(1)
+                        when {
+                            offset.x < w * 0.30f && gestureDur > 0 -> {
+                                val target = (gesturePos - 10.0).coerceAtLeast(0.0)
+                                doSeek(target)
+                                tapFeedback = "« 快退 10 秒"
+                            }
+                            offset.x > w * 0.70f && gestureDur > 0 -> {
+                                val target = (gesturePos + 10.0).coerceAtMost(gestureDur)
+                                doSeek(target)
+                                tapFeedback = "快进 10 秒 »"
+                            }
+                            else -> doPause(!gesturePaused)
+                        }
+                        osdInteractionTick++
+                    },
                 )
-            }.pointerInput(duration) {
+            }.pointerInput(Unit) {
                 val slop = DRAG_SLOP.toPx()
-                var ax = 0f            // 这一次手势的累计位移
+                val edgeGuard = 24.dp.toPx()
+                var ax = 0f
                 var ay = 0f
                 var axis: DragAxis? = null
                 var startX = 0f
+                var pos0 = 0.0
                 var vol0 = 0f
                 var bri0 = 0f
-                fun reset() { ax = 0f; ay = 0f; axis = null }
+                var edgeIgnored = false
+                var volTouched = false
+                var lastMpvVolMs = 0L
+                fun reset() {
+                    ax = 0f; ay = 0f; axis = null
+                    edgeIgnored = false; volTouched = false
+                }
                 detectDragGestures(
                     onDragStart = { p ->
                         reset()
+                        // 避让顶部/底部/左右 24dp 边缘，防止拉通知栏或系统侧滑返回误触发亮度/音量/快进
+                        if (p.x < edgeGuard || p.x > size.width - edgeGuard ||
+                            p.y < edgeGuard || p.y > size.height - edgeGuard
+                        ) {
+                            edgeIgnored = true
+                            return@detectDragGestures
+                        }
                         startX = p.x
-                        vol0 = volume
-                        bri0 = if (brightness >= 0f) brightness else 0.5f
+                        pos0 = gesturePos
+                        vol0 = gestureVol
+                        bri0 = if (gestureBri >= 0f) {
+                            gestureBri
+                        } else {
+                            runCatching {
+                                android.provider.Settings.System.getInt(
+                                    ctx.contentResolver,
+                                    android.provider.Settings.System.SCREEN_BRIGHTNESS,
+                                ) / 255f
+                            }.getOrDefault(0.5f).coerceIn(0.05f, 1f)
+                        }
                     },
                     onDragEnd = {
-                        // ★ 松手才真 seek
                         seekPreview?.let { t -> doSeek(t) }
                         seekPreview = null
+                        if (volTouched) doVolume(volume, persist = true)
                         reset()
                     },
-                    onDragCancel = { seekPreview = null; reset() },
+                    onDragCancel = {
+                        seekPreview = null
+                        if (volTouched) doVolume(volume, persist = true)
+                        reset()
+                    },
                 ) { change, drag ->
+                    if (edgeIgnored || longPressBoost) return@detectDragGestures
                     change.consume()
                     ax += drag.x
                     ay += drag.y
                     if (axis == null) {
                         axis = lockAxis(ax, ay, slop) ?: return@detectDragGestures
                     }
-                    /* 攒够那一段 slop **不算进调节量**:算进去的话方向刚定下来的
-                       那一瞬间进度/音量会跳一格,手感上就是「一碰就窜」。 */
                     if (axis == DragAxis.H) {
-                        if (duration > 0) {
+                        val dur = gestureDur
+                        if (dur > 0) {
                             val d = ax - slop * kotlin.math.sign(ax)
-                            seekPreview = (position + d / size.width * duration * 0.6)
-                                .coerceIn(0.0, duration)
+                            // 整屏横滑上限 180 秒（3 分钟），长电影微调 ±15~30 秒更跟手
+                            val span = minOf(dur * 0.5, 180.0).coerceAtLeast(30.0)
+                            seekPreview = (pos0 + d / size.width.coerceAtLeast(1) * span)
+                                .coerceIn(0.0, dur)
                             osd = true
+                            osdInteractionTick++
                         }
                     } else {
-                        val d = (ay - slop * kotlin.math.sign(ay)) / (size.height * VERTICAL_TRAVEL)
+                        val d = (ay - slop * kotlin.math.sign(ay)) / (size.height.coerceAtLeast(1) * VERTICAL_TRAVEL)
                         if (startX > size.width / 2) {
-                            // 右半屏 = 音量。**不用系统音量条**
                             volume = (vol0 - d).coerceIn(0f, 1f)
-                            doVolume(volume)
+                            volTouched = true
+                            // 滑动期间仅即时改播放音量、不每帧落盘写配置；松手时统一持久化
+                            if (exo != null) {
+                                doVolume(volume, persist = false)
+                            } else {
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastMpvVolMs >= 80L) {
+                                    lastMpvVolMs = now
+                                    doVolume(volume, persist = true)
+                                }
+                            }
                             hud = false to volume
                         } else {
-                            // 左半屏 = 亮度。**不改系统亮度**,只改本窗口
                             brightness = (bri0 - d).coerceIn(0.01f, 1f)
                             activity?.window?.let { w ->
                                 w.attributes = w.attributes.apply {
@@ -902,15 +1097,18 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             }
         )
 
-        /* 锁屏时上面那层手势没了,拿一层空的命中区顶上 ——
-           否则「不拦交互」的插件覆盖层会变成锁屏状态下唯一点得动的东西。 */
-        if (locked) Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } })
+        /* 锁屏时拦截全部触摸：轻点任意处重新唤出解锁按钮 3 秒。 */
+        if (locked && !inPip) Box(
+            Modifier.fillMaxSize().pointerInput(Unit) {
+                detectTapGestures { lockIconVisible = !lockIconVisible }
+            }
+        )
 
-        // 声明了 interactive 的才挂在手势层之上;仍在 OSD 之下,盖不住暂停和进度条
-        xyz.linplayer.app.ui.plugin.PlayerOverlays(pluginOverlays, interactive = true)
+        // 声明了 interactive 的才挂在手势层之上；锁屏或画中画时隐藏，防止穿透误点
+        if (!locked && !inPip) xyz.linplayer.app.ui.plugin.PlayerOverlays(pluginOverlays, interactive = true)
 
         /* 出画之后的缓冲提示：VidHub 风格暗色毛玻璃胶囊 */
-        if (everMoved && buffering) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        if (everMoved && buffering && !inPip) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Row(
                 Modifier.clip(RoundedCornerShape(R.pill))
                     .background(Color(0xD814161C))
@@ -922,8 +1120,41 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             }
         }
 
+        // 长按 2× 倍速提示胶囊
+        if (longPressBoost && !inPip) Box(
+            Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 24.dp),
+        ) {
+            Row(
+                Modifier.clip(RoundedCornerShape(R.pill))
+                    .background(Color(0xE014161C))
+                    .border(1.dp, Color(0x8830D158), RoundedCornerShape(R.pill))
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(LpIcons.forward, null, Modifier.size(15.dp), tint = Color(0xFF30D158))
+                Text("2.0× 倍速播放中", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        // 左右双击快退 / 快进短提示
+        tapFeedback?.takeIf { !inPip }?.let { msg ->
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    msg,
+                    Modifier.clip(RoundedCornerShape(R.pill))
+                        .background(Color(0xE014161C))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(R.pill))
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    color = Color.White,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
         // seek 预览: 滑动中显示目标时间与增量（VidHub 暗色胶囊）
-        seekPreview?.let { t ->
+        seekPreview?.takeIf { !inPip }?.let { t ->
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Row(
                     Modifier.clip(RoundedCornerShape(14.dp))
@@ -949,16 +1180,15 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             }
         }
 
-        /* 音量 / 亮度指示【用户定 2026-09-08:「屏幕中间要有一个标志显示当前进度」】。
-           ★ 它**不跟 OSD 走**:调音量时 OSD 多半是收着的,挂在 OSD 上等于没有。 */
-        hud?.let { (isBrightness, v) -> AdjustHud(isBrightness, v) }
+        /* 音量 / 亮度指示【用户定 2026-09-08:「屏幕中间要有一个标志显示当前进度」】。 */
+        if (!inPip) hud?.let { (isBrightness, v) -> AdjustHud(isBrightness, v) }
         LaunchedEffect(hud) {
             if (hud != null) { delay(900); hud = null }
         }
 
-        // ★ OSD 抬在 scrim 之上:面板开关期间上下栏**一动不动**
+        // ★ OSD 抬在 scrim 之上:面板开关期间上下栏**一动不动**；画中画时全隐
         AnimatedVisibility(
-            (osd && !locked || panel != null) && !(leaving || turning && !turnGaveUp),
+            !inPip && (osd && !locked || panel != null) && !(leaving || turning && !turnGaveUp),
             enter = fadeIn(), exit = fadeOut(),
         ) {
             Osd(
@@ -977,16 +1207,31 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 introRange = introRange,
                 outroRange = outroRange,
                 heat = heat,
+                onInteract = { osdInteractionTick++ },
+                onDraggingChange = { sliderDragging = it },
                 onBack = leave,
-                onToggle = { doPause(!paused) },
-                onSeek = { t -> doSeek(t) },
-                onPrevEp = { prevEp?.let { switchToEpisode(it, toastMsg = "上一集 · S${it.seasonNo ?: 1}E${it.episodeNo ?: 1}") } },
-                onNextEp = { nextEp?.let { switchToEpisode(it, toastMsg = "下一集 · S${it.seasonNo ?: 1}E${it.episodeNo ?: 1}") } },
-                onLock = { locked = true },
+                onToggle = { osdInteractionTick++; doPause(!paused) },
+                onSeek = { t -> osdInteractionTick++; doSeek(t) },
+                onPrevEp = {
+                    osdInteractionTick++
+                    prevEp?.let { switchToEpisode(it, toastMsg = "上一集 · S${it.seasonNo ?: 1}E${it.episodeNo ?: 1}") }
+                },
+                onNextEp = {
+                    osdInteractionTick++
+                    nextEp?.let { switchToEpisode(it, toastMsg = "下一集 · S${it.seasonNo ?: 1}E${it.episodeNo ?: 1}") }
+                },
+                onLock = {
+                    locked = true
+                    osd = false
+                    panel = null
+                    lockIconVisible = true
+                },
                 onRotate = {
+                    osdInteractionTick++
                     wantLandscape = portrait
                 },
                 onShot = {
+                    osdInteractionTick++
                     scope.launch {
                         val where = Shot.take(ctx, app, activeItemId)
                         if (where != null) app.toast("已截屏 · $where", ToastKind.Ok)
@@ -994,33 +1239,37 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                     }
                 },
                 onPip = {
-                    val a = activity
+                    val a = activity as? xyz.linplayer.app.MainActivity
                     if (a != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                         osd = false
                         panel = null
-                        runCatching {
-                            a.enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().build())
-                        }.onFailure {
-                            app.toast("当前设备暂不支持画中画", ToastKind.Error)
-                        }
+                        skipWhat = null
+                        a.enterPipWithAspect(srcAr)
                     } else {
                         app.toast("当前系统版本不支持画中画", ToastKind.Error)
                     }
                 },
-                onPanel = { panel = it },
+                onPanel = { osdInteractionTick++; panel = it },
             )
         }
 
-        // 锁屏后只有解锁按钮 —— 保持在左侧居中同一位置
-        if (locked) Box(
-            Modifier.align(Alignment.CenterStart).safeDrawingPadding().padding(start = 16.dp),
+        // 锁屏后只有解锁按钮 —— 3 秒自动隐身，点屏幕重新唤出
+        AnimatedVisibility(
+            visible = locked && lockIconVisible && !inPip,
+            modifier = Modifier.align(Alignment.CenterStart).safeDrawingPadding().padding(start = 16.dp),
+            enter = fadeIn(),
+            exit = fadeOut(),
         ) {
-            VidHubIconBtn(LpIcons.lock, "解锁", size = 42.dp, iconSize = 22.dp) { locked = false }
+            VidHubIconBtn(LpIcons.lock, "解锁", size = 42.dp, iconSize = 22.dp) {
+                locked = false
+                osd = true
+                osdInteractionTick++
+            }
         }
 
         // 跳过片头 / 片尾悬浮胶囊（VidHub 暗色玻璃 + 苹果蓝描边）
         val activeSkip = skipWhat
-        if (activeSkip != null && !locked && panel == null) {
+        if (activeSkip != null && !locked && !inPip && panel == null) {
             Row(
                 Modifier.align(Alignment.BottomEnd)
                     .safeDrawingPadding()
@@ -1061,22 +1310,22 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             }
         }
 
-        // 左上角实时播放统计浮层（「更多 → 视频实时统计」开关，不拦截画面点击）
+        // 左上角实时播放统计浮层（「更多 → 视频实时统计」开关，锁屏/画中画时不拦触控）
         AnimatedVisibility(
-            visible = showStats,
+            visible = showStats && !inPip,
             modifier = Modifier.align(Alignment.TopStart)
                 .safeDrawingPadding()
-                .padding(start = 14.dp, top = if (osd) 86.dp else 14.dp),
+                .padding(start = 14.dp, top = if (osd && !locked) 86.dp else 14.dp),
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
             PlayerStatsOverlay(
                 rows = statsRows,
-                onClose = { showStats = false },
+                onClose = { if (!locked) showStats = false },
             )
         }
 
-        panel?.let {
+        if (!inPip) panel?.let {
             PlayerPanel(
                 it, activeItemId, exo,
                 fit = videoFit,
@@ -1084,6 +1333,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 duration = duration,
                 speed = speed,
                 episodes = seasonEpisodes,
+                activeVersionId = activeVersionId,
                 pluginPanel = pluginPanels.firstOrNull { p ->
                     xyz.linplayer.app.ui.plugin.pluginPanelKind(p) == it
                 },
@@ -1093,6 +1343,31 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 onPickEpisode = { ep ->
                     switchToEpisode(ep, toastMsg = "正在切换 · S${ep.seasonNo ?: 1}E${ep.episodeNo ?: 1}")
                 },
+                onPickVersion = { verId ->
+                    activeVersionId = verId
+                    val keepPos = position
+                    panel = null
+                    scope.launch {
+                        runCatching {
+                            val r = app.call(
+                                "player.play",
+                                args("item_id" to activeItemId, "media_source_id" to verId, "engine" to engine),
+                            ).obj()
+                            val url = r.str("play_url")
+                            if (exo != null && url != null) {
+                                Libass.reset()
+                                exo.load(url, keepPos, r?.get("external_subs"))
+                                if (speed != 1.0) exo.setPlaybackSpeed(speed.toFloat())
+                                if (!subOff) loadExternalAss(app, r?.get("external_subs"))
+                                loadEmbeddedFonts(url)
+                            } else if (exo == null) {
+                                if (keepPos > 2.0) app.call("player.seek", args("pos" to keepPos))
+                                if (speed != 1.0) app.call("player.setSpeed", args("speed" to speed))
+                            }
+                        }.onFailure { app.report(it) }
+                    }
+                },
+                onSubOffChange = { off -> subOff = off },
                 onSearch = { dmSearch = true },
                 onSkipChanged = {
                     skippedIntro = false
@@ -1112,7 +1387,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         }
 
         // 弹幕搜索是**居中模态**,所以挂在整页最上面,不在那个小面板里
-        if (dmSearch) DanmakuSearchDialog(activeItemId, activeTitle) { dmSearch = false }
+        if (dmSearch && !inPip) DanmakuSearchDialog(activeItemId, activeTitle) { dmSearch = false }
     }
 }
 
@@ -1280,6 +1555,8 @@ private fun Osd(
     introRange: ClosedFloatingPointRange<Double>?,
     outroRange: ClosedFloatingPointRange<Double>?,
     heat: List<Float>,
+    onInteract: () -> Unit,
+    onDraggingChange: (Boolean) -> Unit,
     onBack: () -> Unit,
     onToggle: () -> Unit,
     onSeek: (Double) -> Unit,
@@ -1291,12 +1568,18 @@ private fun Osd(
     onPip: () -> Unit,
     onPanel: (String) -> Unit,
 ) {
+    val speedText = if (speed == speed.toInt().toDouble()) {
+        "%.1fx".format(speed)
+    } else {
+        "%.2f".format(speed).trimEnd('0').trimEnd('.') + "x"
+    }
     Box(Modifier.fillMaxSize()) {
-        // 顶部状态带 + 顶栏
+        // 顶部状态带 + 顶栏（消费空白区触摸，防止点空处误穿透到底层手势）
         Column(
             Modifier.align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .background(TopVeil)
+                .pointerInput(Unit) { detectTapGestures { onInteract() } }
                 .safeDrawingPadding()
                 .padding(top = 6.dp, bottom = 14.dp),
         ) {
@@ -1351,104 +1634,146 @@ private fun Osd(
             VidHubIconBtn(LpIcons.pip, "画中画", size = 42.dp, iconSize = 22.dp, onClick = onPip)
         }
 
-        // 底栏：VidHub 两行结构（进度条 + 左选集 / 中央五键播控 / 右倍速字幕比例）
+        // 底栏：横屏采用 VidHub 单行三区，竖屏自动分两行避免 360dp 手机上按钮重叠
         Column(
             Modifier.align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .background(BottomVeil)
+                .pointerInput(Unit) { detectTapGestures { onInteract() } }
                 .safeDrawingPadding()
                 .padding(top = 14.dp, bottom = 8.dp),
         ) {
-            ProgressRow(position, duration, bufferedPos, introRange, outroRange, heat, onSeek)
+            ProgressRow(position, duration, bufferedPos, introRange, outroRange, heat, onSeek, onDraggingChange)
             Spacer(Modifier.height(4.dp))
-            Box(
-                Modifier.fillMaxWidth()
-                    .height(44.dp)
-                    .padding(horizontal = 16.dp),
-            ) {
-                // 左侧：选集入口（电影无分集时留空，保持中央严格居中）
+            val seekForwardTarget = if (duration > 0) (position + 10).coerceAtMost(duration) else position + 10
+            if (portrait) {
+                // 竖屏第 1 行：居中播控
                 Row(
-                    Modifier.align(Alignment.CenterStart),
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (hasEpisodes) {
-                        VidHubIconBtn(LpIcons.playlistPlay, "选集", size = 40.dp, iconSize = 22.dp) {
-                            onPanel("episodes")
-                        }
+                        VidHubIconBtn(LpIcons.skipPrev, "上一集", size = 38.dp, iconSize = 20.dp, enabled = hasPrevEp, onClick = onPrevEp)
+                    }
+                    VidHubIconBtn(LpIcons.rewind, "快退 10 秒", size = 40.dp, iconSize = 21.dp) {
+                        onSeek((position - 10).coerceAtLeast(0.0))
+                    }
+                    VidHubIconBtn(if (paused) LpIcons.play else LpIcons.pause, if (paused) "播放" else "暂停", size = 44.dp, iconSize = 28.dp, onClick = onToggle)
+                    VidHubIconBtn(LpIcons.forward, "快进 10 秒", size = 40.dp, iconSize = 21.dp) {
+                        onSeek(seekForwardTarget)
+                    }
+                    if (hasEpisodes) {
+                        VidHubIconBtn(LpIcons.skipNext, "下一集", size = 38.dp, iconSize = 20.dp, enabled = hasNextEp, onClick = onNextEp)
                     }
                 }
-
-                // 中央：上一集 / 快退10秒 / 播放暂停 / 快进10秒 / 下一集
+                Spacer(Modifier.height(4.dp))
+                // 竖屏第 2 行：选集 / 倍速 / 字幕 / 画面比例，零重叠
                 Row(
-                    Modifier.align(Alignment.Center),
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (portrait) 8.dp else 18.dp),
                 ) {
                     if (hasEpisodes) {
-                        VidHubIconBtn(
-                            LpIcons.skipPrev, "上一集",
-                            size = 38.dp, iconSize = 20.dp,
-                            enabled = hasPrevEp,
-                            onClick = onPrevEp,
-                        )
-                    }
-                    VidHubIconBtn(
-                        LpIcons.rewind, "快退 10 秒",
-                        size = 40.dp, iconSize = 21.dp,
-                        onClick = { onSeek((position - 10).coerceAtLeast(0.0)) },
-                    )
-                    VidHubIconBtn(
-                        if (paused) LpIcons.play else LpIcons.pause,
-                        if (paused) "播放" else "暂停",
-                        size = 44.dp, iconSize = 28.dp,
-                        onClick = onToggle,
-                    )
-                    VidHubIconBtn(
-                        LpIcons.forward, "快进 10 秒",
-                        size = 40.dp, iconSize = 21.dp,
-                        onClick = { onSeek(position + 10) },
-                    )
-                    if (hasEpisodes) {
-                        VidHubIconBtn(
-                            LpIcons.skipNext, "下一集",
-                            size = 38.dp, iconSize = 20.dp,
-                            enabled = hasNextEp,
-                            onClick = onNextEp,
-                        )
-                    }
-                }
-
-                // 右侧：倍速文字 + 字幕 + 画面比例
-                Row(
-                    Modifier.align(Alignment.CenterEnd),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (portrait) 2.dp else 8.dp),
-                ) {
-                    val speedText = if (speed == speed.toInt().toDouble()) {
-                        "%.1fx".format(speed)
-                    } else {
-                        "%.2fx".format(speed).trimEnd('0').let { if (it.endsWith(".")) "${it}0x" else it }
+                        VidHubIconBtn(LpIcons.playlistPlay, "选集", size = 38.dp, iconSize = 21.dp) { onPanel("episodes") }
                     }
                     Box(
                         Modifier.height(36.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .pressable(onClick = { onPanel("speed") })
-                            .padding(horizontal = 8.dp),
+                            .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            speedText,
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
+                        Text(speedText, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                    VidHubIconBtn(LpIcons.sub, "字幕与音轨", size = 38.dp, iconSize = 21.dp) { onPanel("subtitle") }
+                    VidHubIconBtn(LpIcons.fullscreenFit, "画面比例", size = 38.dp, iconSize = 21.dp) { onPanel("ratio") }
+                }
+            } else {
+                Box(
+                    Modifier.fillMaxWidth()
+                        .height(44.dp)
+                        .padding(horizontal = 16.dp),
+                ) {
+                    // 左侧：选集入口（电影无分集时留空，保持中央严格居中）
+                    Row(
+                        Modifier.align(Alignment.CenterStart),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (hasEpisodes) {
+                            VidHubIconBtn(LpIcons.playlistPlay, "选集", size = 40.dp, iconSize = 22.dp) {
+                                onPanel("episodes")
+                            }
+                        }
+                    }
+
+                    // 中央：上一集 / 快退10秒 / 播放暂停 / 快进10秒 / 下一集
+                    Row(
+                        Modifier.align(Alignment.Center),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        if (hasEpisodes) {
+                            VidHubIconBtn(
+                                LpIcons.skipPrev, "上一集",
+                                size = 38.dp, iconSize = 20.dp,
+                                enabled = hasPrevEp,
+                                onClick = onPrevEp,
+                            )
+                        }
+                        VidHubIconBtn(
+                            LpIcons.rewind, "快退 10 秒",
+                            size = 40.dp, iconSize = 21.dp,
+                            onClick = { onSeek((position - 10).coerceAtLeast(0.0)) },
                         )
+                        VidHubIconBtn(
+                            if (paused) LpIcons.play else LpIcons.pause,
+                            if (paused) "播放" else "暂停",
+                            size = 44.dp, iconSize = 28.dp,
+                            onClick = onToggle,
+                        )
+                        VidHubIconBtn(
+                            LpIcons.forward, "快进 10 秒",
+                            size = 40.dp, iconSize = 21.dp,
+                            onClick = { onSeek(seekForwardTarget) },
+                        )
+                        if (hasEpisodes) {
+                            VidHubIconBtn(
+                                LpIcons.skipNext, "下一集",
+                                size = 38.dp, iconSize = 20.dp,
+                                enabled = hasNextEp,
+                                onClick = onNextEp,
+                            )
+                        }
                     }
-                    VidHubIconBtn(LpIcons.sub, "字幕与音轨", size = 38.dp, iconSize = 21.dp) {
-                        onPanel("subtitle")
-                    }
-                    VidHubIconBtn(LpIcons.fullscreenFit, "画面比例", size = 38.dp, iconSize = 21.dp) {
-                        onPanel("ratio")
+
+                    // 右侧：倍速文字 + 字幕 + 画面比例
+                    Row(
+                        Modifier.align(Alignment.CenterEnd),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            Modifier.height(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .pressable(onClick = { onPanel("speed") })
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                speedText,
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                        VidHubIconBtn(LpIcons.sub, "字幕与音轨", size = 38.dp, iconSize = 21.dp) {
+                            onPanel("subtitle")
+                        }
+                        VidHubIconBtn(LpIcons.fullscreenFit, "画面比例", size = 38.dp, iconSize = 21.dp) {
+                            onPanel("ratio")
+                        }
                     }
                 }
             }
@@ -1509,10 +1834,12 @@ private fun ProgressRow(
     outroRange: ClosedFloatingPointRange<Double>?,
     heat: List<Float>,
     onSeek: (Double) -> Unit,
+    onDraggingChange: (Boolean) -> Unit = {},
 ) {
     val enabled = duration > 0
     var dragging by remember { mutableStateOf(false) }
     var dragRatio by remember { mutableFloatStateOf(0f) }
+    DisposableEffect(Unit) { onDispose { onDraggingChange(false) } }
     val shownPos = if (enabled && dragging) dragRatio * duration else position
     val frac = if (enabled) (shownPos / duration).toFloat().coerceIn(0f, 1f) else 0f
     val bufFrac = if (enabled) (bufferedPos / duration).toFloat().coerceIn(frac, 1f) else 0f
@@ -1542,13 +1869,18 @@ private fun ProgressRow(
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
                             dragging = true
+                            onDraggingChange(true)
                             dragRatio = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                         },
                         onDragEnd = {
                             if (dragging) onSeek(dragRatio * duration)
                             dragging = false
+                            onDraggingChange(false)
                         },
-                        onDragCancel = { dragging = false },
+                        onDragCancel = {
+                            dragging = false
+                            onDraggingChange(false)
+                        },
                     ) { change, _ ->
                         change.consume()
                         dragRatio = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)

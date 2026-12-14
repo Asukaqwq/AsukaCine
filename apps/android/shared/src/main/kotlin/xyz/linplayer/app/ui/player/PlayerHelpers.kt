@@ -28,7 +28,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 private const val LIBASS_FONTS_DIR = "/system/fonts"
-private const val EXO_TRACK_OFF = "lp:off"
+const val EXO_TRACK_OFF = "lp:off"
 
 suspend fun sampleNetSpeed(onText: (String) -> Unit) {
     var last = TrafficStats.getTotalRxBytes()

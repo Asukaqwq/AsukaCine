@@ -66,6 +66,7 @@ import xyz.linplayer.app.ui.theme.Sp
  */
 @Composable
 fun DanmakuSearchDialog(itemId: String, title: String, onClose: () -> Unit) {
+    androidx.activity.compose.BackHandler { onClose() }
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     var keyword by remember { mutableStateOf(title) }

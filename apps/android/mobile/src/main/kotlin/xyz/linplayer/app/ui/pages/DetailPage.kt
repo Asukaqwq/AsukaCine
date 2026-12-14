@@ -224,10 +224,10 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             people = o?.get("people").arr().mapNotNull {
                 val p = it.obj() ?: return@mapNotNull null
                 Person(p.str("id") ?: return@mapNotNull null, p.str("name") ?: "")
-            }
+            }.distinctBy { it.id }
 
             val seriesId = o.str("series_id") ?: route.itemId.takeIf { route.type == "Series" }
-            val wantSeason = o.str("season_id") ?: route.itemId
+            val wantSeason = curSeason?.id ?: o.str("season_id") ?: route.itemId
             if (seriesId != null &&
                 (route.type == "Series" || route.type == "Season" || route.type == "Episode")) {
                 launch {
@@ -237,7 +237,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                             "emby.seriesSeasons", args("series_id" to seriesId), forceRefresh = force,
                         ) { fresh -> seasons = Item.list(fresh) }.valueOrNull
                     )
-                    // 集详情页要定位到**这一集所属的季**,不是第一季；共用持久化整季缓存，长番秒显
+                    // 刷新时优先保留用户当前已选的季，避免播完第 2 季返回后被弹回第 1 季
                     val s = seasons.firstOrNull { it.id == wantSeason } ?: seasons.firstOrNull()
                     curSeason = s
                     if (s != null) {
@@ -398,11 +398,17 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     val ver = activeVersions.firstOrNull { it.id == pickedVersion }
         ?: defaultVersion(activeVersions) ?: activeVersions.firstOrNull()
     val actionItemId = if (isEpisodic) (activeEpId ?: route.itemId) else route.itemId
-    val displayPlayed = if (switchingToOtherEp) {
-        epDetail?.bool("played") ?: activeEp?.played ?: played
-    } else {
-        played
+    // 切换选中分集时同步已看状态；点「标已看/未看」后直接以 played 为唯一界面真值，避免被旧 epDetail 遮蔽
+    var epPlayedSyncedId by remember(route.itemId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(activeEpId, activeEp?.played) {
+        if (switchingToOtherEp && activeEpId != null && epPlayedSyncedId != activeEpId) {
+            epPlayedSyncedId = activeEpId
+            activeEp?.let { played = it.played }
+        } else if (!switchingToOtherEp) {
+            epPlayedSyncedId = null
+        }
     }
+    val displayPlayed = played
 
     // 取色直接来自详情页展示的 Backdrop 横图，让整页底色与主视觉自然统一（VidHub 封面主色沉浸质感）
     val visualId = if (isEpisode) d.str("series_id")?.takeIf { it.isNotBlank() } ?: route.itemId else route.itemId
@@ -456,7 +462,11 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     }) { pad ->
         val f = detail
         if (f is Block.Fail && !f.isSilent) {
-            xyz.linplayer.app.ui.components.ErrorState(f.message, null, Modifier.fillMaxSize())
+            xyz.linplayer.app.ui.components.ErrorState(
+                f.message,
+                onRetry = { reloadTick++ },
+                m = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()),
+            )
             return@LpImmersive
         }
 
@@ -547,6 +557,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                                         app.call("emby.setFavorite", args("item_id" to route.itemId, "fav" to want))
                                     }.onSuccess {
                                         app.invalidateItemMeta(route.itemId, curSeason?.id)
+                                        app.notifyInvalidate("library")
                                     }.onFailure { favorite = !want; app.report(it) }
                                 }
                             }
@@ -558,6 +569,9 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                                 scope.launch {
                                     val want = !displayPlayed
                                     played = want
+                                    if (switchingToOtherEp && epDetail != null) {
+                                        epDetail = JsonObject(epDetail!! + ("played" to kotlinx.serialization.json.JsonPrimitive(want)))
+                                    }
                                     if (isEpisodic && activeEpId != null) {
                                         episodes = episodes.map { e ->
                                             if (e.id == activeEpId) e.copy(played = want) else e
@@ -567,8 +581,12 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                                         app.call("emby.setPlayed", args("item_id" to actionItemId, "played" to want))
                                     }.onSuccess {
                                         app.invalidateItemMeta(actionItemId, curSeason?.id)
+                                        app.notifyInvalidate("library")
                                     }.onFailure {
                                         played = !want
+                                        if (switchingToOtherEp && epDetail != null) {
+                                            epDetail = JsonObject(epDetail!! + ("played" to kotlinx.serialization.json.JsonPrimitive(!want)))
+                                        }
                                         if (isEpisodic && activeEpId != null) {
                                             episodes = episodes.map { e ->
                                                 if (e.id == activeEpId) e.copy(played = !want) else e
@@ -787,7 +805,11 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                         runCatching {
                             app.call("emby.setBlocked",
                                 args("id" to route.itemId, "name" to title, "blocked" to true))
-                        }.onSuccess { nav.popBackStack() }.onFailure { app.report(it) }
+                        }.onSuccess {
+                            app.invalidateItemMeta(route.itemId, curSeason?.id)
+                            app.notifyInvalidate("library")
+                            nav.popBackStack()
+                        }.onFailure { app.report(it) }
                     }
                 })
                 Spacer(Modifier.height(Sp.x8))

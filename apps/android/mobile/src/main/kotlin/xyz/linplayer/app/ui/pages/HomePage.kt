@@ -132,6 +132,21 @@ fun HomePage(nav: NavController) {
     var reload by remember { mutableStateOf(0) }
     var forceTick by remember { mutableStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
+    var seenLibVer by keepState("home.seenLibVer") { app.libraryVersion.value }
+    var seenAccVer by keepState("home.seenAccVer") { app.accountsVersion.value }
+    val curLibVer by app.libraryVersion.collectAsState()
+    val curAccVer by app.accountsVersion.collectAsState()
+    LaunchedEffect(curLibVer, curAccVer) {
+        if (curAccVer != seenAccVer) {
+            seenAccVer = curAccVer
+            seenLibVer = curLibVer
+            refreshing = true
+            forceTick++
+        } else if (curLibVer != seenLibVer) {
+            seenLibVer = curLibVer
+            reload++
+        }
+    }
     /* 插件声明的首页栏目(SPEC 6.1,D156 D303)。
        ☠ 这张表以前**声明了没人画** —— 插件写了 homeSections,核心层没有取它的命令,
        壳自然也画不出来,而 manifest 合法、lp check 通过、贡献点清单里还列着它。 */
@@ -196,13 +211,16 @@ fun HomePage(nav: NavController) {
         }
     }
 
-    // 播放结束或状态变更后刷新续播进度；换服/手动刷新时才强制全量重拉
+    // 播放结束或状态变更后刷新续播进度；换服/手动刷新时才强制全量重拉（版本流已覆盖离屏期间的变更）
     LaunchedEffect(Unit) {
         app.invalidate.collect {
             if (it == "accounts" || it == "all") {
+                seenAccVer = app.accountsVersion.value
+                seenLibVer = app.libraryVersion.value
                 refreshing = true
                 forceTick++
             } else if (it == "library") {
+                seenLibVer = app.libraryVersion.value
                 reload++
             }
         }
@@ -844,8 +862,13 @@ internal fun cardActions(
 ): List<CardAction> = listOf(
     CardAction(if (item.played) "标为未看" else "标为已看") {
         scope.launch {
+            val next = !item.played
             runCatching {
-                app.call("emby.setPlayed", args("item_id" to item.id, "played" to !item.played))
+                app.call("emby.setPlayed", args("item_id" to item.id, "played" to next))
+            }.onSuccess {
+                app.invalidateItemMeta(item.id)
+                app.notifyInvalidate("library")
+                app.toast(if (next) "已标为已看" else "已标为未看", xyz.linplayer.app.data.ToastKind.Ok)
             }.onFailure { app.report(it) }
         }
     },
@@ -853,8 +876,11 @@ internal fun cardActions(
         scope.launch {
             runCatching {
                 app.call("emby.setFavorite", args("item_id" to item.id, "fav" to true))
-            }.onSuccess { app.toast("已加入收藏", xyz.linplayer.app.data.ToastKind.Ok) }
-                .onFailure { app.report(it) }
+            }.onSuccess {
+                app.invalidateItemMeta(item.id)
+                app.notifyInvalidate("library")
+                app.toast("已加入收藏", xyz.linplayer.app.data.ToastKind.Ok)
+            }.onFailure { app.report(it) }
         }
     },
     CardAction("下载") {
@@ -869,6 +895,10 @@ internal fun cardActions(
             runCatching {
                 app.call("emby.setBlocked",
                     args("id" to item.id, "name" to item.name, "blocked" to true))
+            }.onSuccess {
+                app.invalidateItemMeta(item.id)
+                app.notifyInvalidate("library")
+                app.toast("已屏蔽「${item.name}」", xyz.linplayer.app.data.ToastKind.Ok)
             }.onFailure { app.report(it) }
         }
     },

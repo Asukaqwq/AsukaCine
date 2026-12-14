@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import kotlinx.coroutines.launch
 import xyz.linplayer.app.data.Item
 import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.arr
@@ -86,7 +87,7 @@ fun AggregatePage(nav: NavController) {
         done = true
     }
 
-    LpScaffold("聚合视界", scrolled = rememberScrolled(list), actions = {
+    LpScaffold("聚合视界", onBack = { nav.popBackStack() }, scrolled = rememberScrolled(list), actions = {
         LpIconButton(LpIcons.search, "搜索") { nav.navigate(Route.Search()) }
         LpIconButton(LpIcons.refresh, "刷新") { reload++ }
     }) { pad ->
@@ -104,9 +105,27 @@ fun AggregatePage(nav: NavController) {
                         modifier = Modifier.padding(horizontal = Sp.x16))
                 } }
                 if (g.resume.isNotEmpty()) item("resume-${g.serverId}") {
-                    LpRow("继续观看", g.resume, { app.imageUrl(it.id, "Primary", 220) },
-                        { nav.navigate(Route.Detail(it.id, it.type)) }, thumb = true,
-                        menu = { cardActions(app, scope, it) })
+                    LpRow(
+                        "继续观看",
+                        g.resume,
+                        { app.imageUrlForServer(g.serverId, it.id, "Primary", 220) },
+                        { picked ->
+                            if (g.active) {
+                                nav.navigate(Route.Detail(picked.id, picked.type))
+                            } else {
+                                scope.launch {
+                                    runCatching {
+                                        app.call("account.setActiveServer", args("server_id" to g.serverId))
+                                    }.onSuccess {
+                                        app.refreshSession()
+                                        nav.navigate(Route.Detail(picked.id, picked.type))
+                                    }.onFailure { app.report(it) }
+                                }
+                            }
+                        },
+                        thumb = true,
+                        menu = if (g.active) ({ cardActions(app, scope, it) }) else null,
+                    )
                 }
             }
 

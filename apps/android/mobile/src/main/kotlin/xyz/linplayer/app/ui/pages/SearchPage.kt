@@ -25,6 +25,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,8 +44,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavBackStackEntry
@@ -94,63 +99,81 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
     val route = entry.toRoute<Route.Search>()
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val ck = "search.${route.viewId ?: "all"}"
 
-    // 带 q 进来的直接预填,不用用户再打一遍
-    var q by remember { mutableStateOf(route.q.orEmpty()) }
-    var includeEpisodes by remember { mutableStateOf(false) }
+    // 通过 PageCache 保留关键词、结果与历史：点进详情页再返回不再清空重搜，也不乱弹键盘
+    var q by xyz.linplayer.app.data.keepState("$ck.q") { route.q.orEmpty() }
+    LaunchedEffect(route.q) {
+        if (!route.q.isNullOrBlank()) q = route.q
+    }
+    var includeEpisodes by xyz.linplayer.app.data.keepState("$ck.eps") { false }
     // 当前是插件数据源:没有 Emby 会话,只能聚合搜(数据源一起,D258)
     val onSource = app.activeSource.collectAsState().value != null
-    var aggregate by remember { mutableStateOf(onSource) }
+    var aggregate by xyz.linplayer.app.data.keepState("$ck.agg") { onSource }
     /** 聚合结果,一个来源一行,谁先回来谁先显示(source.aggregateSearch 的 partial)。 */
-    val aggRows = remember { androidx.compose.runtime.mutableStateListOf<kotlinx.serialization.json.JsonObject>() }
-    var aggRun by remember { mutableStateOf(0) }
+    var aggRows by xyz.linplayer.app.data.keepState<List<kotlinx.serialization.json.JsonObject>>("$ck.aggRows") { emptyList() }
+    var aggRun by xyz.linplayer.app.data.keepState("$ck.aggRun") { 0 }
     var aggBusy by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf<Block<List<Item>>?>(null) }
-    var history by remember { mutableStateOf<List<String>>(emptyList()) }
+    var result by xyz.linplayer.app.data.keepState<Block<List<Item>>?>("$ck.result") { null }
+    var fetchedKey by xyz.linplayer.app.data.keepState<String?>("$ck.fetchedKey") { null }
+    var retryTick by remember { mutableStateOf(0) }
+    var history by xyz.linplayer.app.data.keepState<List<String>>("search.history") { emptyList() }
     val focus = remember { FocusRequester() }
+    val dismissKeyboard: () -> Unit = {
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
 
-    // 预填了词就别抢焦点弹键盘 —— 用户是来看结果的,不是来打字的
-    LaunchedEffect(Unit) { if (route.q.isNullOrBlank()) focus.requestFocus() }
+    // 已有搜索词（预填或从详情页返回）不抢焦点弹键盘
+    LaunchedEffect(Unit) { if (q.isBlank()) focus.requestFocus() }
 
     // 防抖 250ms 后打**服务端**搜索。**不许**「拉全部库 → 全量拉条目 → 本地过滤」
-    LaunchedEffect(Unit) {
+    LaunchedEffect(retryTick) {
         snapshotFlow { Triple(q.trim(), includeEpisodes, aggregate) }
             .debounce(250)
             .collect { (text, eps, agg) ->
-                if (text.length < 1) { result = null; return@collect }
-                result = Block.Loading
+                if (text.length < 1) { result = null; fetchedKey = null; return@collect }
                 if (agg && route.viewId == null) {
-                    // 聚合**按按钮才发**(D258):每停一下就把请求撒给所有来源太重
+                    // 聚合**按按钮/键盘搜索才发**(D258):每停一下就把请求撒给所有来源太重
                     result = null
                 } else {
-                    /* ☠ 库内搜索的库 id 参数叫 **parent_id**;`types` 要的是**数组**。
-                       传 view_id = 核心层读不到,搜的是全站(而「在这个库里搜」的入口
-                       还在);types 传逗号串 = strList 认不出来,当成「全都要」——
-                       「包括集」那个开关于是点了没反应。两边都不报错。 */
+                    val key = "$text|$eps|${route.viewId.orEmpty()}"
+                    if (retryTick == 0 && fetchedKey == key && result is Block.Ok) return@collect
+                    result = Block.Loading
                     val a = buildMap<String, Any> {
                         put("query", text)
                         put("types", jsonArrayOf(
                             if (eps) listOf("Series", "Movie", "Episode") else listOf("Series", "Movie")))
                         route.viewId?.let { put("parent_id", it) }
                     }
-                    result = when (val r = app.block("emby.search", args(*a.toList().toTypedArray()))) {
-                        is Block.Ok -> Block.Ok(Page.from(r.value).items)
+                    val next = when (val r = app.block("emby.search", args(*a.toList().toTypedArray()))) {
+                        is Block.Ok -> Block.Ok(Page.from(r.value).items.distinctBy { it.id })
                         is Block.Fail -> r
                         else -> Block.Loading
                     }
+                    result = next
+                    if (next is Block.Ok) fetchedKey = key
                 }
             }
     }
 
     LaunchedEffect(aggRun) {
-        if (aggRun == 0) return@LaunchedEffect
-        aggRows.clear(); aggBusy = true
+        val runId = aggRun
+        if (runId == 0 || q.trim().isEmpty()) return@LaunchedEffect
+        aggRows = emptyList()
+        aggBusy = true
         runCatching {
             app.call("source.aggregateSearch", args("query" to q.trim())) { part ->
-                part.obj()?.let { app.bg.launch { aggRows.add(it) } }
+                part.obj()?.let { row ->
+                    scope.launch {
+                        if (aggRun == runId) aggRows = aggRows + row
+                    }
+                }
             }
         }.onFailure { app.report(it) }
-        aggBusy = false
+        if (aggRun == runId) aggBusy = false
     }
 
     val c = Lp.colors
@@ -195,6 +218,17 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
                         singleLine = true,
                         textStyle = TextStyle(color = c.fg, fontSize = 14.sp),
                         cursorBrush = SolidColor(c.acc),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                dismissKeyboard()
+                                val t = q.trim()
+                                if (t.isNotEmpty()) {
+                                    history = (listOf(t) + history).distinct().take(8)
+                                    if (aggregate && route.viewId == null) aggRun++ else retryTick++
+                                }
+                            },
+                        ),
                         modifier = Modifier.fillMaxWidth().focusRequester(focus),
                     )
                 }
@@ -216,13 +250,22 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
             horizontalArrangement = Arrangement.spacedBy(Sp.x8),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ToneChip("包括分集", includeEpisodes) { includeEpisodes = !includeEpisodes }
+            if (!(aggregate && route.viewId == null)) {
+                ToneChip("包括分集", includeEpisodes) { includeEpisodes = !includeEpisodes }
+            }
             // 库内搜索与聚合互斥:有搜索范围时这个开关**整个不出现**
             if (route.viewId == null && !onSource) {
                 ToneChip("跨服聚合", aggregate) { aggregate = !aggregate }
             }
             if (aggregate && route.viewId == null) {
-                ToneChip("立即搜索", on = true) { if (q.isNotBlank()) aggRun++ }
+                ToneChip("立即搜索", on = true) {
+                    dismissKeyboard()
+                    val t = q.trim()
+                    if (t.isNotEmpty()) {
+                        history = (listOf(t) + history).distinct().take(8)
+                        aggRun++
+                    }
+                }
             }
         }
 
@@ -260,9 +303,29 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
                                 }
                             }
                         }
-                        // 跨服结果**不给长按菜单**:收藏 / 标已看是对当前活跃服务器写的
-                        else -> LpRow(name, Item.list(g["emby_items"]), { app.imageUrl(it.id, "Primary", 480) },
-                            { nav.navigate(Route.Detail(it.id, it.type)) }, menu = null)
+                        // 跨服结果**不给长按菜单**:收藏 / 标已看是对当前活跃服务器写的；点击非当前服结果先切服再进详情
+                        else -> LpRow(
+                            name,
+                            Item.list(g["emby_items"]),
+                            { app.imageUrlForServer(sid, it.id, "Primary", 480) },
+                            { picked ->
+                                dismissKeyboard()
+                                val curServer = app.session.value?.server
+                                if (sid.isNotEmpty() && curServer != null && sid.trimEnd('/') != curServer.trimEnd('/')) {
+                                    scope.launch {
+                                        runCatching {
+                                            app.call("account.setActiveServer", args("server_id" to sid))
+                                        }.onSuccess {
+                                            app.refreshSession()
+                                            nav.navigate(Route.Detail(picked.id, picked.type))
+                                        }.onFailure { app.report(it) }
+                                    }
+                                } else {
+                                    nav.navigate(Route.Detail(picked.id, picked.type))
+                                }
+                            },
+                            menu = null,
+                        )
                     }
                 }
                 if (aggBusy) item("busy") { Dim3("还有来源在搜…", Modifier.padding(hPad)) }
@@ -281,7 +344,7 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
                 }
             }
 
-            r is Block.Fail -> ErrorState(r.message)
+            r is Block.Fail -> ErrorState(r.message, onRetry = { retryTick++ })
 
             else -> {
                 val items = (r as Block.Ok).value
@@ -296,8 +359,7 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
                         if (rest.isNotEmpty()) item("grid") {
                             Spacer(Modifier.height(Sp.x6))
                             LazyVerticalGridInline(rest) { picked ->
-                                // 历史只在**用户真的点开了某个结果**时才记 ——
-                                // 跟着防抖记会把「阿」「阿凡」「阿凡达」全记进去
+                                dismissKeyboard()
                                 val t = q.trim()
                                 if (t.isNotEmpty()) history = (listOf(t) + history).distinct().take(8)
                                 nav.navigate(Route.Detail(picked.id, picked.type))
@@ -305,7 +367,12 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
                         }
                         if (eps.isNotEmpty()) item("eps") {
                             LpRow("分集", eps, { app.imageUrl(it.id, "Primary", 330) },
-                                { nav.navigate(Route.Detail(it.id, "Episode")) }, thumb = true,
+                                {
+                                    dismissKeyboard()
+                                    val t = q.trim()
+                                    if (t.isNotEmpty()) history = (listOf(t) + history).distinct().take(8)
+                                    nav.navigate(Route.Detail(it.id, "Episode"))
+                                }, thumb = true,
                                 menu = { cardActions(app, scope, it) })
                         }
                     }

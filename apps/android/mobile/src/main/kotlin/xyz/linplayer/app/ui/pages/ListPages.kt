@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,19 +103,35 @@ fun FavoritesPage(nav: NavController) {
     /* 手里这份是按哪一档拉的。少了它,下面那道「已经有结果就别重拉」的闸
        会把换档位一起吞掉 —— 和媒体库那个坑同一个形状。 */
     var fetchedSort by xyz.linplayer.app.data.keepState<String?>("fav.as") { null }
+    var seenLibVer by xyz.linplayer.app.data.keepState("fav.seenLibVer") { app.libraryVersion.value }
+    val curLibVer by app.libraryVersion.collectAsState()
     var reload by remember { mutableStateOf(0) }
+
+    LaunchedEffect(curLibVer) {
+        if (curLibVer != seenLibVer) {
+            seenLibVer = curLibVer
+            reload++
+        }
+    }
 
     LaunchedEffect(reload, sort) {
         // ☠ 判据必须带上档位,否则就是媒体库那个坑(2026-09-12「筛选了不刷新」)
         if (reload == 0 && block is Block.Ok && fetchedSort == sort) return@LaunchedEffect
         fetchedSort = sort
         block = when (val r = app.block("emby.listFavorites", args("sort" to sort))) {
-            is Block.Ok -> Block.Ok(Page.from(r.value).items)
+            is Block.Ok -> Block.Ok(Page.from(r.value).items.distinctBy { it.id })
             is Block.Fail -> r
             else -> Block.Loading
         }
     }
-    LaunchedEffect(Unit) { app.invalidate.collect { if (it == "library" || it == "all") reload++ } }
+    LaunchedEffect(Unit) {
+        app.invalidate.collect {
+            if (it == "library" || it == "all") {
+                seenLibVer = app.libraryVersion.value
+                reload++
+            }
+        }
+    }
 
     val c = Lp.colors
     val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
@@ -196,43 +213,79 @@ fun DownloadsPage(nav: NavController) {
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
 
-    data class Task(val id: String, val title: String, val state: String,
-                    val progress: Float, val speed: String)
+    data class Task(
+        val id: String,
+        val itemId: String,
+        val title: String,
+        val status: String,
+        val progress: Float,
+        val receivedBytes: Long,
+        val totalBytes: Long,
+        val speed: String,
+        val filePath: String,
+        val error: String?,
+    )
 
     var tasks by remember { mutableStateOf<List<Task>>(emptyList()) }
     var threads by remember { mutableStateOf(2.0) }
     var loaded by remember { mutableStateOf(false) }
+    var confirmRemove by remember { mutableStateOf<Task?>(null) }
+    val prevSample = remember { HashMap<String, Pair<Long, Long>>() }
 
-    fun parse(e: kotlinx.serialization.json.JsonElement?): List<Task> = e.arr().mapNotNull {
-        val o = it.obj() ?: return@mapNotNull null
-        val total = o.long("total_bytes") ?: 0
-        val done = o.long("bytes") ?: 0
-        Task(
-            o.str("id") ?: return@mapNotNull null,
-            o.str("title") ?: o.str("name") ?: "下载任务",
-            o.str("state") ?: "running",
-            if (total > 0) (done.toDouble() / total).toFloat().coerceIn(0f, 1f) else 0f,
-            o.long("speed")?.let { s -> "%.1f MB/s".format(s / 1024.0 / 1024.0) } ?: "",
-        )
+    fun parse(e: kotlinx.serialization.json.JsonElement?): List<Task> {
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        return e.arr().mapNotNull {
+            val o = it.obj() ?: return@mapNotNull null
+            val id = o.str("id") ?: return@mapNotNull null
+            val total = o.long("total_bytes") ?: 0L
+            val done = o.long("received_bytes") ?: o.long("bytes") ?: 0L
+            val status = (o.str("status") ?: o.str("state") ?: "queued").lowercase()
+            val rawProg = o.dbl("progress")?.toFloat()
+            val prog = when {
+                status == "completed" -> 1f
+                rawProg != null && rawProg > 0f -> rawProg.coerceIn(0f, 1f)
+                total > 0L -> (done.toDouble() / total).toFloat().coerceIn(0f, 1f)
+                else -> 0f
+            }
+            val prev = prevSample[id]
+            val speedText = if (status == "downloading" && prev != null && nowMs > prev.first && done >= prev.second) {
+                val bps = (done - prev.second) * 1000.0 / (nowMs - prev.first)
+                when {
+                    bps >= 1024 * 1024 -> "%.1f MB/s".format(bps / (1024.0 * 1024.0))
+                    bps >= 1024 -> "%.0f KB/s".format(bps / 1024.0)
+                    else -> ""
+                }
+            } else ""
+            prevSample[id] = nowMs to done
+            Task(
+                id = id,
+                itemId = o.str("item_id").orEmpty(),
+                title = o.str("title") ?: o.str("name") ?: "下载任务",
+                status = status,
+                progress = prog,
+                receivedBytes = done,
+                totalBytes = total,
+                speed = speedText,
+                filePath = o.str("file_path").orEmpty(),
+                error = o.str("error"),
+            )
+        }
+    }
+
+    suspend fun refreshTasks() {
+        tasks = parse(runCatching { app.call("download.list") }.getOrNull())
     }
 
     LaunchedEffect(Unit) {
-        tasks = parse(runCatching { app.call("download.list") }.getOrNull())
-        /* ☠ 线程数**不在 download.list 里** —— 它返回的是一个任务数组,
-           原来那句 `r.obj().long("threads")` 拿数组当对象读,恒 null,
-           于是这一格**永远显示 2**,用户设成 4 也看不出来。
-           真出处是 `download.setThreads` 不传参数时的回读(桌面端一直是这么读的)。 */
-        // 把响应**绑到一个变量**上再读:链式写法认不出接收者,字段名门禁只能
-        // 回落到「本函数所有命令的并集」,而这个函数里正好也调 setThreads ——
-        // 那样改回去读错命令它也不会红。绑了变量它就能精确归属。
+        refreshTasks()
         val cur = runCatching { app.call("download.setThreads") }.getOrNull().obj()
         threads = (cur.long("threads") ?: 2L).toDouble()
         loaded = true
-        // 订阅进度事件而不是轮询:轮询是「每秒一次全表」,事件是「变了才来」
-        app.core.events.collect { ev ->
-            if (ev.name == "download.progress") {
-                tasks = parse(runCatching { app.call("download.list") }.getOrNull())
-            }
+        // 核心层下载器采用主动轮询 List()（core/download/download.go）：有活跃任务时每秒刷新，空闲时低频检查
+        while (true) {
+            val active = tasks.any { it.status == "downloading" || it.status == "queued" }
+            kotlinx.coroutines.delay(if (active) 1000L else 4000L)
+            refreshTasks()
         }
     }
 
@@ -241,7 +294,10 @@ fun DownloadsPage(nav: NavController) {
             LpIconButton(LpIcons.trash, "清除已完成") {
                 scope.launch {
                     runCatching { app.call("download.clearCompleted") }
-                        .onSuccess { app.toast("已清除完成的记录(文件保留)", ToastKind.Ok) }
+                        .onSuccess {
+                            refreshTasks()
+                            app.toast("已清除完成的记录(文件保留)", ToastKind.Ok)
+                        }
                         .onFailure { app.report(it) }
                 }
             }
@@ -263,42 +319,91 @@ fun DownloadsPage(nav: NavController) {
                 LpIcons.download,
             ) else LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
                 items(tasks, key = { it.id }) { t ->
+                    val statusLabel = when (t.status) {
+                        "downloading" -> listOf("${(t.progress * 100).toInt()}%", t.speed).filter { it.isNotEmpty() }.joinToString(" · ")
+                        "queued" -> "等待中 · ${(t.progress * 100).toInt()}%"
+                        "paused" -> "已暂停 · ${(t.progress * 100).toInt()}%"
+                        "completed" -> "已完成 · 点击离线播放"
+                        "failed" -> "失败${t.error?.let { " · $it" } ?: ""}"
+                        else -> "${(t.progress * 100).toInt()}%"
+                    }
                     Panel(Modifier.padding(horizontal = Sp.x16, vertical = Sp.x6)) {
-                        Column(Modifier.padding(Sp.x16)) {
+                        Column(
+                            Modifier
+                                .let { m ->
+                                    if (t.status == "completed" && (t.filePath.isNotEmpty() || t.itemId.isNotEmpty())) {
+                                        m.pressable(onClick = {
+                                            nav.navigate(Route.Player(t.filePath.ifEmpty { t.itemId }, t.title))
+                                        })
+                                    } else m
+                                }
+                                .padding(Sp.x16),
+                        ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Body(t.title, maxLines = 2)
-                                    Dim3("${(t.progress * 100).toInt()}%  ${t.speed}",
-                                        Modifier.padding(top = Sp.x2))
+                                    Dim3(statusLabel, Modifier.padding(top = Sp.x2), maxLines = 1)
                                 }
-                                LpIconButton(
-                                    if (t.state == "paused") LpIcons.play else LpIcons.pause,
-                                    if (t.state == "paused") "继续" else "暂停",
-                                ) {
-                                    scope.launch {
-                                        runCatching {
-                                            app.call(
-                                                if (t.state == "paused") "download.resume" else "download.pause",
-                                                args("id" to t.id))
-                                        }.onFailure { app.report(it) }
+                                if (t.status == "completed") {
+                                    LpIconButton(LpIcons.play, "离线播放") {
+                                        val target = t.filePath.ifEmpty { t.itemId }
+                                        if (target.isNotEmpty()) nav.navigate(Route.Player(target, t.title))
+                                    }
+                                } else {
+                                    val canResume = t.status == "paused" || t.status == "failed" || t.status == "canceled"
+                                    LpIconButton(
+                                        if (canResume) LpIcons.play else LpIcons.pause,
+                                        if (canResume) "继续" else "暂停",
+                                    ) {
+                                        scope.launch {
+                                            runCatching {
+                                                app.call(
+                                                    if (canResume) "download.resume" else "download.pause",
+                                                    args("id" to t.id),
+                                                )
+                                            }.onSuccess { refreshTasks() }.onFailure { app.report(it) }
+                                        }
                                     }
                                 }
                                 LpIconButton(LpIcons.close, "删除任务与文件") {
-                                    scope.launch {
-                                        runCatching { app.call("download.remove", args("id" to t.id)) }
-                                            .onFailure { app.report(it) }
-                                    }
+                                    confirmRemove = t
                                 }
                             }
                             Spacer(Modifier.height(Sp.x8))
                             Box(Modifier.fillMaxWidth().height(3.dp)
                                 .clip(RoundedCornerShape(R.pill)).background(Lp.colors.s3)) {
                                 Box(Modifier.fillMaxWidth(t.progress).fillMaxSize()
-                                    .background(Lp.colors.acc))
+                                    .background(if (t.status == "completed") Lp.colors.ok else Lp.colors.acc))
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    confirmRemove?.let { t ->
+        xyz.linplayer.app.ui.components.LpDialog({ confirmRemove = null }, "删除下载任务？") {
+            Body("将同时删除「${t.title}」的本地缓存文件，且无法撤销。")
+            Spacer(Modifier.height(Sp.x16))
+            Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                xyz.linplayer.app.ui.components.LpButton(
+                    "取消", { confirmRemove = null }, Modifier.weight(1f),
+                    xyz.linplayer.app.ui.components.BtnKind.Secondary,
+                )
+                xyz.linplayer.app.ui.components.LpButton(
+                    "删除",
+                    {
+                        confirmRemove = null
+                        scope.launch {
+                            runCatching { app.call("download.remove", args("id" to t.id)) }
+                                .onSuccess { refreshTasks() }
+                                .onFailure { app.report(it) }
+                        }
+                    },
+                    Modifier.weight(1f),
+                    xyz.linplayer.app.ui.components.BtnKind.Danger,
+                )
             }
         }
     }
@@ -352,7 +457,7 @@ fun FacetPage(nav: NavController, entry: androidx.navigation.NavBackStackEntry) 
         when (val r = app.block("emby.listItemsPage", args(*a.toList().toTypedArray()))) {
             is Block.Ok -> {
                 val p = Page.from(r.value)
-                items = if (offset == 0) p.items else items + p.items
+                items = if (offset == 0) p.items.distinctBy { it.id } else (items + p.items).distinctBy { it.id }
                 total = p.total
                 first = Block.Ok(Unit)
             }
