@@ -603,6 +603,7 @@ fn main() -> Result<()> {
                 let c = quit_c.clone();
                 let pc = Arc::clone(&quit_pc);
                 let _ = slint::invoke_from_event_loop(move || {
+                    pages::player::terminate_standalone_players();
                     pc.shutdown_app(&c);
                 });
             },
@@ -639,17 +640,46 @@ fn main() -> Result<()> {
         let c = ctx.clone();
         let ui_weak = main_ui.as_weak();
         let refresh_current_route = move |c: &AppCtx, ui_weak: &slint::Weak<MainWindow>| {
-            let route = ui_weak
+            let (route, lib_view, search_q, search_filter) = ui_weak
                 .upgrade()
-                .map(|u| u.get_current_route().to_string())
-                .unwrap_or_else(|| "home".into());
+                .map(|u| {
+                    (
+                        u.get_current_route().to_string(),
+                        u.get_library_active_view().to_string(),
+                        u.get_search_query().to_string(),
+                        u.get_search_filter_type().to_string(),
+                    )
+                })
+                .unwrap_or_else(|| ("home".into(), String::new(), String::new(), String::new()));
             match route.as_str() {
-                "home" => home::load_force(c),
-                "library" => library::open_overview(c),
+                "home" => {
+                    c.invalidate_home_views_cache();
+                    home::load_force(c);
+                }
+                "library" => {
+                    c.invalidate_home_views_cache();
+                    library::load_views_only_force(c);
+                    if lib_view.is_empty() {
+                        library::open_overview(c);
+                    } else {
+                        library::query_current(c, 0, false);
+                    }
+                }
+                "detail" => detail::refresh_current_if_open(c),
                 "discover" => favorites::load_rankings(c, true),
-                "favorites" => favorites::load_favorites(c),
-                "calendar" => favorites::load_calendar(c),
+                "favorites" => {
+                    c.invalidate_favorites_cache();
+                    favorites::load_favorites(c);
+                }
+                "calendar" => favorites::refresh_calendar(c),
                 "aggregate" => favorites::load_aggregate(c),
+                "search" => {
+                    if search_q.trim().is_empty() {
+                        search::load_history(c);
+                    } else {
+                        search::run(c, search_q, search_filter);
+                    }
+                }
                 "downloads" => downloads::refresh(c),
                 "plugins" => plugins::refresh(c),
                 "servers" => servers::refresh_accounts(c),
@@ -660,14 +690,25 @@ fn main() -> Result<()> {
             c.toast("已刷新当前页面", false);
         };
         let go_back_route = move |c: &AppCtx, ui_weak: &slint::Weak<MainWindow>| {
-            let (route, in_person) = ui_weak
+            let (route, in_person, lib_view, lib_local_dir) = ui_weak
                 .upgrade()
-                .map(|u| (u.get_current_route().to_string(), u.get_search_person_mode()))
+                .map(|u| {
+                    (
+                        u.get_current_route().to_string(),
+                        u.get_search_person_mode(),
+                        u.get_library_active_view().to_string(),
+                        u.get_library_local_dir().to_string(),
+                    )
+                })
                 .unwrap_or_default();
             if route == "detail" {
                 detail::go_back(c);
             } else if route == "search" && in_person {
                 search::clear_person_mode(c);
+            } else if route == "library" && !lib_local_dir.is_empty() {
+                library::local_dir_up(c);
+            } else if route == "library" && !lib_view.is_empty() {
+                library::open_overview(c);
             } else {
                 c.go_back();
             }
@@ -808,7 +849,17 @@ fn main() -> Result<()> {
                         "favorites" => favorites::load_favorites(&c_run),
                         "calendar" => favorites::load_calendar(&c_run),
                         "aggregate" => favorites::load_aggregate(&c_run),
-                        "search" => search::load_history(&c_run),
+                        "search" => {
+                            if let Some(ui) = ui_chk.upgrade() {
+                                if ui.get_search_person_mode() {
+                                    ui.set_search_person_mode(false);
+                                    ui.set_search_header_title("搜索".into());
+                                    ui.set_search_scope_id("".into());
+                                    ui.set_search_scope_name("".into());
+                                }
+                            }
+                            search::load_history(&c_run);
+                        }
                         "downloads" => downloads::refresh(&c_run),
                         "plugins" => plugins::refresh(&c_run),
                         "uhd" => {
@@ -1559,22 +1610,52 @@ fn main() -> Result<()> {
         let c = ctx.clone();
         let ui_weak = main_ui.as_weak();
         main_ui.on_refresh_current_page(move || {
-            let route = ui_weak
+            let (route, lib_view, search_q, search_filter) = ui_weak
                 .upgrade()
-                .map(|ui| ui.get_current_route().to_string())
-                .unwrap_or_else(|| "home".to_string());
+                .map(|ui| {
+                    (
+                        ui.get_current_route().to_string(),
+                        ui.get_library_active_view().to_string(),
+                        ui.get_search_query().to_string(),
+                        ui.get_search_filter_type().to_string(),
+                    )
+                })
+                .unwrap_or_else(|| ("home".to_string(), String::new(), String::new(), String::new()));
             c.toast("正在刷新…", false);
             match route.as_str() {
+                "home" => {
+                    c.invalidate_home_views_cache();
+                    home::load_force(&c);
+                }
                 "library" => {
                     c.invalidate_home_views_cache();
                     library::load_views_only_force(&c);
-                    library::query_current(&c, 0, false);
+                    if lib_view.is_empty() {
+                        library::open_overview(&c);
+                    } else {
+                        library::query_current(&c, 0, false);
+                    }
                 }
-                "favorites" => favorites::load_favorites(&c),
-                "explore" => favorites::load_rankings(&c, true),
+                "detail" => detail::refresh_current_if_open(&c),
+                "favorites" => {
+                    c.invalidate_favorites_cache();
+                    favorites::load_favorites(&c);
+                }
+                "discover" => favorites::load_rankings(&c, true),
                 "calendar" => favorites::refresh_calendar(&c),
                 "aggregate" => favorites::load_aggregate(&c),
+                "search" => {
+                    if search_q.trim().is_empty() {
+                        search::load_history(&c);
+                    } else {
+                        search::run(&c, search_q, search_filter);
+                    }
+                }
                 "downloads" => downloads::refresh(&c),
+                "plugins" => plugins::refresh(&c),
+                "servers" => servers::refresh_accounts(&c),
+                "uhd" => uhd::load_account_panel(&c),
+                "settings" => settings::load(&c, LP_VERSION),
                 _ => {
                     c.invalidate_home_views_cache();
                     home::load_force(&c);
@@ -1976,6 +2057,7 @@ fn main() -> Result<()> {
                             want_pos: Option<(i32, i32)>|
          -> bool {
             let ui_weak_max = ui.as_weak();
+            let c_back = c_drop.clone();
             let ok = win_chrome::install_frameless_chrome(
                 ui.window(),
                 move |zoomed| {
@@ -1995,6 +2077,35 @@ fn main() -> Result<()> {
                 },
             );
             if ok {
+                let ui_back = ui.as_weak();
+                win_chrome::set_back_nav_callback(ui.window(), move || {
+                    let c_nav = c_back.clone();
+                    let ui_nav = ui_back.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let (route, in_person, lib_view, lib_local_dir) = ui_nav
+                            .upgrade()
+                            .map(|u| {
+                                (
+                                    u.get_current_route().to_string(),
+                                    u.get_search_person_mode(),
+                                    u.get_library_active_view().to_string(),
+                                    u.get_library_local_dir().to_string(),
+                                )
+                            })
+                            .unwrap_or_default();
+                        if route == "detail" {
+                            detail::go_back(&c_nav);
+                        } else if route == "search" && in_person {
+                            search::clear_person_mode(&c_nav);
+                        } else if route == "library" && !lib_local_dir.is_empty() {
+                            library::local_dir_up(&c_nav);
+                        } else if route == "library" && !lib_view.is_empty() {
+                            library::open_overview(&c_nav);
+                        } else {
+                            c_nav.go_back();
+                        }
+                    });
+                });
                 if let Some((wx, wy)) = want_pos {
                     win_chrome::restore_window_pos(ui.window(), wx, wy);
                 }

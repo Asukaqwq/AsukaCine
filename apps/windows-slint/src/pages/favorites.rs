@@ -310,25 +310,33 @@ pub fn toggle_calendar_only_in_library(ctx: &AppCtx, only_lib: bool) {
 }
 
 pub fn change_favorites_sort(ctx: &AppCtx, sort: String) {
-    let ui_weak = ctx.ui.clone();
-    let s_ui = sort.clone();
-    let _ = slint::invoke_from_event_loop(move || {
-        if let Some(ui) = ui_weak.upgrade() {
-            ui.set_favorites_sort(s_ui.into());
-        }
-    });
-    load_favorites(ctx);
+    if let Some(ui) = ctx.ui.upgrade() {
+        ui.set_favorites_sort(sort.clone().into());
+    } else {
+        let ui_weak = ctx.ui.clone();
+        let s_ui = sort.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_favorites_sort(s_ui.into());
+            }
+        });
+    }
+    load_favorites_with_sort(ctx, sort);
 }
 
 pub fn load_favorites(ctx: &AppCtx) {
-    let Some(sess) = ctx.current_session() else {
-        return;
-    };
     let sort = ctx
         .ui
         .upgrade()
         .map(|u| u.get_favorites_sort().to_string())
         .unwrap_or_else(|| "默认".into());
+    load_favorites_with_sort(ctx, sort);
+}
+
+fn load_favorites_with_sort(ctx: &AppCtx, sort: String) {
+    let Some(sess) = ctx.current_session() else {
+        return;
+    };
 
     let fav_gen = images::begin_scope(Scope::Favorites);
     let fav_key = format!("{}|fav:{sort}", sess.cache_scope());
@@ -834,17 +842,20 @@ fn match_calendar_day_async(ctx: &AppCtx, day: i32, cal_gen: u64) {
 
 /// 追剧日历（新番时间表）: Bangumi + Trakt 并发拉取 + 按当前选中星期懒核对本服入库状态，带缓存避免切回重复轰炸。
 pub fn load_calendar(ctx: &AppCtx) {
-    let (only_mine, only_in_lib, cur_day) = ctx
+    let only_mine = ctx
         .ui
         .upgrade()
-        .map(|u| {
-            (
-                u.get_calendar_only_mine(),
-                u.get_calendar_only_in_library(),
-                u.get_calendar_selected_day(),
-            )
-        })
-        .unwrap_or((false, false, 0));
+        .map(|u| u.get_calendar_only_mine())
+        .unwrap_or(false);
+    load_calendar_with_mine(ctx, only_mine);
+}
+
+fn load_calendar_with_mine(ctx: &AppCtx, only_mine: bool) {
+    let (only_in_lib, cur_day) = ctx
+        .ui
+        .upgrade()
+        .map(|u| (u.get_calendar_only_in_library(), u.get_calendar_selected_day()))
+        .unwrap_or((false, 0));
     let (_, _, _, today_wd, tz_offset_mins) = win_chrome::local_calendar_clock();
     let target_day = {
         let mut init = ctx.calendar_day_initialized.write().unwrap();
@@ -1194,13 +1205,17 @@ fn parse_iso_date_prefix(s: &str) -> Option<(i64, i64, i64)> {
 }
 
 pub fn toggle_calendar_only_mine(ctx: &AppCtx, only_mine: bool) {
-    let ui_weak = ctx.ui.clone();
-    let _ = slint::invoke_from_event_loop(move || {
-        if let Some(ui) = ui_weak.upgrade() {
-            ui.set_calendar_only_mine(only_mine);
-        }
-    });
-    load_calendar(ctx);
+    if let Some(ui) = ctx.ui.upgrade() {
+        ui.set_calendar_only_mine(only_mine);
+    } else {
+        let ui_weak = ctx.ui.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_calendar_only_mine(only_mine);
+            }
+        });
+    }
+    load_calendar_with_mine(ctx, only_mine);
 }
 
 /// 跨服聚合视界(UI_PC.md §7.18): emby.aggregateOverview 逐台服务器统计 + 继续观看。
@@ -1312,13 +1327,9 @@ pub fn open_aggregate_resume_item(ctx: &AppCtx, server_id: String, item_id: Stri
     }
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        if ctx
-            .core
-            .account_set_active_server(json!({ "server_id": server_id }))
-            .is_ok()
-        {
-            servers::refresh_accounts_silent(&ctx);
-            super::detail::open(&ctx, item_id, "aggregate");
+        match servers::switch_active_server_sync(&ctx, &server_id) {
+            Ok(()) => super::detail::open(&ctx, item_id, "aggregate"),
+            Err(err) => ctx.toast(&format!("切换服务器失败：{err}"), true),
         }
     });
 }

@@ -70,6 +70,26 @@ pub struct AppCtx {
     pub app_version: String,
 }
 
+static ACTIVE_DETAIL_SEASON: std::sync::OnceLock<std::sync::Mutex<String>> =
+    std::sync::OnceLock::new();
+
+pub fn set_active_detail_season(season_id: &str) {
+    if let Ok(mut g) = ACTIVE_DETAIL_SEASON
+        .get_or_init(|| std::sync::Mutex::new(String::new()))
+        .lock()
+    {
+        *g = season_id.to_string();
+    }
+}
+
+pub fn active_detail_season() -> String {
+    ACTIVE_DETAIL_SEASON
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
 impl AppCtx {
     pub fn current_session(&self) -> Option<Session> {
         self.session.read().ok().and_then(|g| g.clone())
@@ -132,14 +152,19 @@ impl AppCtx {
         }
     }
 
-    /// 精准失效单个条目的详情/剧集缓存（以及关联的继续观看缓存），不波及整库其他缓存。
+    /// 精准失效单个条目的详情/剧集缓存（含当前选中季的分集缓存及首页继续观看），不波及整库其他缓存。
     pub fn invalidate_detail_cache(&self, _server: &str, item_id: &str) {
         if let Some(sess) = self.current_session() {
             let scope = sess.cache_scope();
             metacache::invalidate(&format!("{scope}|detail_v4:{item_id}"));
             metacache::invalidate(&format!("{scope}|seasons:{item_id}"));
             metacache::invalidate(&format!("{scope}|eps_v3:{item_id}"));
+            let active_season = active_detail_season();
+            if !active_season.is_empty() && active_season != item_id {
+                metacache::invalidate(&format!("{scope}|eps_v3:{active_season}"));
+            }
             metacache::invalidate(&format!("{scope}|home:resume"));
+            metacache::invalidate(&format!("{scope}|home:nextup"));
         }
     }
 
@@ -347,6 +372,12 @@ impl AppCtx {
             .ok()
             .and_then(|mut s| s.pop())
             .unwrap_or_else(|| "home".to_string());
+        if let Some(prev_item_id) = prev.strip_prefix("detail:") {
+            if !prev_item_id.is_empty() {
+                detail::open_from_history(self, prev_item_id.to_string());
+                return;
+            }
+        }
         self.navigate(&prev);
     }
 

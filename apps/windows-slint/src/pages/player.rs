@@ -49,6 +49,7 @@ struct PlaybackClock {
     last_bottom_hover: Option<Instant>,
     bottom_peek_until: Option<Instant>,
     seek_dragging: bool,
+    last_seek_sent: Option<Instant>,
     drawer_open: bool,
     intro_range: Option<(f64, f64)>,
     outro_range: Option<(f64, f64)>,
@@ -236,8 +237,30 @@ impl PlayerLaunchSpec {
 
 static ACTIVE_PLAYER_WINDOWS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
+static STANDALONE_PLAYER_PIDS: std::sync::OnceLock<Mutex<Vec<u32>>> = std::sync::OnceLock::new();
+
+/// 终止全部仍在运行的独立播放子进程（供托盘退出或起播新视频替旧窗调用，杜绝孤儿进程与双窗同时出声）。
+pub fn terminate_standalone_players() {
+    let pids: Vec<u32> = STANDALONE_PLAYER_PIDS
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|mut g| std::mem::take(&mut *g))
+        .unwrap_or_default();
+    for pid in pids {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/F"])
+                .creation_flags(0x0800_0000)
+                .status();
+        }
+    }
+}
 
 fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<()> {
+    // 若已有独立播放窗在运行，先清理旧窗避免双 mpv 争抢与主窗卡在隐藏态
+    terminate_standalone_players();
     let exe = std::env::current_exe()?;
     let cache_dir = ctx.data_dir.join("cache");
     std::fs::create_dir_all(&cache_dir)?;
@@ -259,6 +282,13 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
             .env_remove("PYTHONPATH");
     }
     let mut child = cmd.spawn()?;
+    let child_pid = child.id();
+    if let Ok(mut g) = STANDALONE_PLAYER_PIDS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+    {
+        g.push(child_pid);
+    }
     ACTIVE_PLAYER_WINDOWS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     // 打开播放界面后主窗口自动隐藏到后台（仍可通过系统托盘随时手动唤出）
     if let Some(ui) = ctx.ui.upgrade() {
@@ -271,37 +301,95 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
             }
         });
     }
-    // 独立播放窗口退出后：自动恢复主窗口到前台，并刷新首页（继续观看/最新）及当前详情页进度
+    // 独立播放窗口退出后：自动恢复主窗口、同步子进程修改的音量/弹幕/字幕/本地进度并原地刷新详情页与首页
     let c = ctx.clone();
     let ui_weak = ctx.ui.clone();
     std::thread::spawn(move || {
-        let _ = child.wait();
+        let exit_ok = child.wait().map(|s| s.success()).unwrap_or(false);
+        if let Some(m) = STANDALONE_PLAYER_PIDS.get() {
+            if let Ok(mut g) = m.lock() {
+                g.retain(|&p| p != child_pid);
+            }
+        }
         let remaining = ACTIVE_PLAYER_WINDOWS
             .fetch_sub(1, std::sync::atomic::Ordering::SeqCst)
             .saturating_sub(1);
+        c.load_local_progress_from_disk();
+        // 从 core 同步独立播放窗期间改动的音量/弹幕/字幕/跳过偏好回主进程，避免下次起播被旧快照覆盖
+        let synced_prefs = c.core.prefs_get_prefs(json!({})).ok();
+        let synced_pb = c.core.player_get_playback_prefs(json!({})).ok();
+        let synced_dm = c.core.player_get_danmaku_style(json!({})).ok();
+        let synced_sub = c.core.player_get_sub_style(json!({})).ok();
+
         c.invalidate_home_views_cache();
         crate::pages::home::load_force(&c);
         let c2 = c.clone();
+        let ov_weak = c.overlay_ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ref p) = synced_prefs {
+                if let Some(v) = p.get("player_volume").and_then(Value::as_f64) {
+                    if let Some(ov) = ov_weak.upgrade() {
+                        ov.set_volume((v as f32).clamp(0.0, 130.0));
+                    }
+                }
+            }
             if let Some(ui) = ui_weak.upgrade() {
+                if let Some(ref p) = synced_prefs {
+                    if let Some(dm_on) = p.get("danmaku_enabled").and_then(Value::as_bool) {
+                        ui.set_pref_danmaku_enabled(dm_on);
+                    }
+                }
+                if let Some(ref pb) = synced_pb {
+                    if let Some(sa) = pb.get("skip_auto").and_then(Value::as_bool) {
+                        ui.set_pref_skip_auto(sa);
+                    }
+                }
+                if let Some(ref dm) = synced_dm {
+                    if let Some(v) = dm.get("opacity").and_then(Value::as_f64) {
+                        ui.set_pref_danmaku_opacity((v * 100.0).round().clamp(10.0, 100.0) as f32);
+                    }
+                    if let Some(v) = dm.get("area").and_then(Value::as_f64) {
+                        ui.set_pref_danmaku_area(v.clamp(0.1, 1.0) as f32);
+                    }
+                    if let Some(v) = dm.get("scale").and_then(Value::as_f64) {
+                        ui.set_pref_danmaku_scale(v.clamp(0.2, 4.0) as f32);
+                    }
+                    if let Some(v) = dm.get("speed").and_then(Value::as_f64) {
+                        ui.set_pref_danmaku_speed(v.clamp(0.2, 4.0) as f32);
+                    }
+                    if let Some(v) = dm.get("top_lines").and_then(Value::as_i64) {
+                        ui.set_pref_danmaku_top_lines(v.clamp(0, 999) as i32);
+                    }
+                    if let Some(v) = dm.get("bottom_lines").and_then(Value::as_i64) {
+                        ui.set_pref_danmaku_bottom_lines(v.clamp(0, 999) as i32);
+                    }
+                    if let Some(v) = dm.get("merge").and_then(Value::as_bool) {
+                        ui.set_pref_danmaku_merge(v);
+                    }
+                    if let Some(v) = dm.get("bold").and_then(Value::as_bool) {
+                        ui.set_pref_danmaku_bold(v);
+                    }
+                    if let Some(v) = dm.get("heatmap").and_then(Value::as_bool) {
+                        ui.set_pref_danmaku_heatmap(v);
+                    }
+                }
+                if let Some(ref sub) = synced_sub {
+                    if let Some(v) = sub.get("scale").and_then(Value::as_f64) {
+                        ui.set_pref_sub_scale(v.clamp(0.5, 2.0) as f32);
+                    }
+                    if let Some(v) = sub.get("position").and_then(Value::as_f64) {
+                        ui.set_pref_sub_position(v.clamp(0.0, 150.0) as f32);
+                    }
+                }
                 if remaining == 0 {
                     let _ = ui.show();
                     win_chrome::restore_and_focus(ui.window());
+                    if !exit_ok {
+                        c2.toast("播放窗口异常退出，已自动恢复主界面", true);
+                    }
                 }
                 if ui.get_current_route().as_str() == "detail" {
-                    let id = ui.get_detail_item_id().to_string();
-                    if !id.is_empty() {
-                        let srv = c2
-                            .session
-                            .read()
-                            .ok()
-                            .and_then(|g| g.as_ref().map(|s| s.server.clone()))
-                            .unwrap_or_default();
-                        if !srv.is_empty() {
-                            c2.invalidate_detail_cache(&srv, &id);
-                        }
-                        crate::pages::detail::open(&c2, id, "detail");
-                    }
+                    crate::pages::detail::refresh_current_if_open(&c2);
                 }
             }
         });
@@ -321,8 +409,8 @@ pub struct PlayerController {
     last_tracks: Arc<RwLock<Vec<TrackRecord>>>,
     season_tracks: Arc<RwLock<HashMap<String, SeasonTrackPref>>>,
     overlay_drop_installed: Mutex<bool>,
-    /// 独立播放窗启动时从主进程透传的偏好快照（免去子进程起窗阶段的 6 次同步 FFI 往返）
-    launch_prefs: Option<PlayerLaunchPrefs>,
+    /// 独立播放窗启动时从主进程透传的偏好快照（运行时同步更新，切集/切源不再回弹旧值）
+    launch_prefs: Mutex<Option<PlayerLaunchPrefs>>,
     /// 退出软件前先在 UI 线程瞬时隐藏所有窗口并暂存待上报位置，由事件循环结束后的 stop_for_exit 同步落盘
     pending_exit_stop_pos: Mutex<Option<f64>>,
     /// 左上角实时统计浮层显隐与后台 1Hz 轮询保护标志
@@ -394,6 +482,7 @@ impl PlayerController {
                 last_bottom_hover: None,
                 bottom_peek_until: None,
                 seek_dragging: false,
+                last_seek_sent: None,
                 drawer_open: false,
                 intro_range: None,
                 outro_range: None,
@@ -411,7 +500,7 @@ impl PlayerController {
             last_tracks: Arc::new(RwLock::new(Vec::new())),
             season_tracks: Arc::new(RwLock::new(HashMap::new())),
             overlay_drop_installed: Mutex::new(false),
-            launch_prefs,
+            launch_prefs: Mutex::new(launch_prefs),
             pending_exit_stop_pos: Mutex::new(None),
             stats_visible: Arc::new(AtomicBool::new(false)),
             stats_loop_running: Arc::new(AtomicBool::new(false)),
@@ -450,25 +539,43 @@ impl PlayerController {
             });
         }
 
-        // 进度跳转(含 duration==0 防护, UI_PC.md §8.4)
+        // 进度跳转（即时更新进度条与时间戳；拖拽期间 90ms 节流防并发风暴，松手补发最终精确定位）
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_seek(move |sec| {
-                let (clamped_pos, cur_paused, cur_speed) = {
+                let (clamped_pos, dur, cur_paused, cur_speed, should_send) = {
                     let mut ck = ctrl_c.clock.lock().unwrap();
                     if ck.duration <= 0.0 {
                         return;
                     }
-                    ck.base_pos = (sec as f64).clamp(0.0, ck.duration);
+                    let clamped = (sec as f64).clamp(0.0, ck.duration);
+                    ck.base_pos = clamped;
                     ck.updated_at = Instant::now();
-                    (ck.base_pos, ck.paused, ck.speed)
+                    let now = Instant::now();
+                    let send_now = if ck.seek_dragging {
+                        ck.last_seek_sent
+                            .map(|t| now.saturating_duration_since(t) >= Duration::from_millis(90))
+                            .unwrap_or(true)
+                    } else {
+                        true
+                    };
+                    if send_now {
+                        ck.last_seek_sent = Some(now);
+                    }
+                    (clamped, ck.duration, ck.paused, ck.speed, send_now)
                 };
-                super::uhd::on_host_control(&ctx, clamped_pos, cur_paused, cur_speed);
-                let c = ctx.clone();
-                std::thread::spawn(move || {
-                    let _ = c.core.player_seek(json!({ "pos": sec }));
-                });
+                if let Some(ov) = ctrl_c.overlay.upgrade() {
+                    ov.set_position_secs(clamped_pos as f32);
+                    ov.set_time_text(format!("{} / {}", fmt_time(clamped_pos), fmt_time(dur)).into());
+                }
+                if should_send {
+                    super::uhd::on_host_control(&ctx, clamped_pos, cur_paused, cur_speed);
+                    let c = ctx.clone();
+                    std::thread::spawn(move || {
+                        let _ = c.core.player_seek(json!({ "pos": clamped_pos }));
+                    });
+                }
             });
         }
 
@@ -942,9 +1049,15 @@ impl PlayerController {
         // #56: 观看中实时调整 ASS/SRT 字幕缩放(sub-scale)与竖直位置(sub-pos 0~150)
         {
             let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
             let ov_weak = ctrl.overlay.clone();
             overlay.on_adjust_sub_scale(move |raw| {
                 let scale = ((raw as f64 * 20.0).round() / 20.0).clamp(0.5, 2.0);
+                if let Ok(mut g) = ctrl_c.launch_prefs.lock() {
+                    if let Some(ref mut lp) = *g {
+                        lp.sub_scale = scale as f32;
+                    }
+                }
                 if let Some(ov) = ov_weak.upgrade() {
                     ov.set_sub_scale(scale as f32);
                 }
@@ -959,9 +1072,15 @@ impl PlayerController {
         }
         {
             let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
             let ov_weak = ctrl.overlay.clone();
             overlay.on_adjust_sub_pos(move |raw| {
                 let pos = raw.clamp(0, 150);
+                if let Ok(mut g) = ctrl_c.launch_prefs.lock() {
+                    if let Some(ref mut lp) = *g {
+                        lp.sub_position = pos;
+                    }
+                }
                 if let Some(ov) = ov_weak.upgrade() {
                     ov.set_sub_position(pos);
                 }
@@ -1218,6 +1337,11 @@ impl PlayerController {
                     let mut ck = ctrl_c.clock.lock().unwrap();
                     ck.skip_auto = auto_on;
                 }
+                if let Ok(mut g) = ctrl_c.launch_prefs.lock() {
+                    if let Some(ref mut lp) = *g {
+                        lp.skip_auto = auto_on;
+                    }
+                }
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_skip_auto_mode(auto_on);
                 }
@@ -1371,6 +1495,11 @@ impl PlayerController {
                     *g = !*g;
                     *g
                 };
+                if let Ok(mut g) = ctrl_c.launch_prefs.lock() {
+                    if let Some(ref mut lp) = *g {
+                        lp.danmaku_enabled = next;
+                    }
+                }
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_danmaku_enabled(next);
                 }
@@ -1393,6 +1522,17 @@ impl PlayerController {
                     "scale" | "speed" => val.clamp(0.2, 4.0),
                     _ => val,
                 };
+                if let Ok(mut g) = ctrl_c.launch_prefs.lock() {
+                    if let Some(ref mut lp) = *g {
+                        match k.as_str() {
+                            "opacity" => lp.danmaku_opacity = clamped,
+                            "area" => lp.danmaku_area = clamped,
+                            "scale" => lp.danmaku_scale = clamped,
+                            "speed" => lp.danmaku_speed = clamped,
+                            _ => {}
+                        }
+                    }
+                }
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     match k.as_str() {
                         "opacity" => ov.set_danmaku_opacity(clamped),
@@ -1427,6 +1567,15 @@ impl PlayerController {
             overlay.on_set_danmaku_int(move |key, val| {
                 let k = key.to_string();
                 let clamped = val.clamp(0, 999);
+                if let Ok(mut g) = ctrl_c.launch_prefs.lock() {
+                    if let Some(ref mut lp) = *g {
+                        match k.as_str() {
+                            "top_lines" => lp.danmaku_top_lines = clamped,
+                            "bottom_lines" => lp.danmaku_bottom_lines = clamped,
+                            _ => {}
+                        }
+                    }
+                }
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     match k.as_str() {
                         "top_lines" => ov.set_danmaku_top_lines(clamped),
@@ -1456,6 +1605,16 @@ impl PlayerController {
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_set_danmaku_bool(move |key, val| {
                 let k = key.to_string();
+                if let Ok(mut g) = ctrl_c.launch_prefs.lock() {
+                    if let Some(ref mut lp) = *g {
+                        match k.as_str() {
+                            "merge" => lp.danmaku_merge = val,
+                            "bold" => lp.danmaku_bold = val,
+                            "heatmap" => lp.danmaku_heatmap = val,
+                            _ => {}
+                        }
+                    }
+                }
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     match k.as_str() {
                         "merge" => ov.set_danmaku_merge(val),
@@ -1734,7 +1893,8 @@ impl PlayerController {
             overlay.on_close_player(move || {
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     if !ov.get_drawer_tab().is_empty() {
-                        ov.set_drawer_tab("".into());
+                        // 走统一关抽屉通路，确保同步清掉 drawer_open / skip_editing_open 并归还焦点
+                        ov.invoke_open_drawer("".into());
                         return;
                     }
                 }
@@ -1742,8 +1902,12 @@ impl PlayerController {
                     .with_host_window(&ctx, |win| {
                         if win.is_fullscreen() {
                             let fs = win_chrome::set_fullscreen_safe(win, false);
+                            let is_max = win_chrome::is_maximized(win);
                             if let Some(ov) = ctrl_c.overlay.upgrade() {
                                 ov.set_is_fullscreen(fs);
+                                ov.set_is_maximized(is_max);
+                                win_chrome::focus_window(ov.window());
+                                ov.invoke_focus_player();
                             }
                             true
                         } else {
@@ -1773,19 +1937,35 @@ impl PlayerController {
             });
         }
         {
+            let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_set_seek_dragging(move |dragging| {
-                let (want_top, want_bottom) = {
+                let (want_top, want_bottom, final_seek) = {
                     let mut ck = ctrl_c.clock.lock().unwrap();
+                    let was_dragging = ck.seek_dragging;
                     ck.seek_dragging = dragging;
                     if dragging {
                         ck.last_bottom_hover = Some(Instant::now());
                     }
-                    compute_osd_visibility(&ck, Instant::now())
+                    let send_pos = if was_dragging && !dragging && ck.duration > 0.0 {
+                        ck.last_seek_sent = Some(Instant::now());
+                        Some((ck.base_pos, ck.paused, ck.speed))
+                    } else {
+                        None
+                    };
+                    let (wt, wb) = compute_osd_visibility(&ck, Instant::now());
+                    (wt, wb, send_pos)
                 };
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_top_bar_visible(want_top);
                     ov.set_bottom_bar_visible(want_bottom);
+                }
+                if let Some((pos, paused, speed)) = final_seek {
+                    super::uhd::on_host_control(&ctx, pos, paused, speed);
+                    let c = ctx.clone();
+                    std::thread::spawn(move || {
+                        let _ = c.core.player_seek(json!({ "pos": pos }));
+                    });
                 }
             });
         }
@@ -1862,7 +2042,7 @@ impl PlayerController {
                 };
                 let cur_item_id = ctrl_c.active_item.read().unwrap().item_id.clone();
 
-                let (dur, skip_label, auto_action, need_reload_chapters, dur_unlocked, should_finish, cur_speed) = {
+                let (dur, skip_label, auto_action, need_reload_chapters, dur_unlocked, should_finish, cur_speed, is_seek_dragging) = {
                     let mut ck = ctrl_c.clock.lock().unwrap();
                     let prev_dur = ck.duration;
                     // UI_PC.md §8.4: 不许用 0 盖掉已知时长
@@ -1871,9 +2051,12 @@ impl PlayerController {
                     }
                     let eff_dur = ck.duration;
                     let unlocked = prev_dur <= 1.0 && eff_dur > 1.0;
-                    ck.base_pos = pos;
+                    let dragging = ck.seek_dragging;
+                    if !dragging {
+                        ck.base_pos = pos;
+                        ck.updated_at = Instant::now();
+                    }
                     ck.paused = paused;
-                    ck.updated_at = Instant::now();
 
                     // 若起播时 Emby/UHD 未返回片长，mpv 探出真实片长后补拉一次章节以准确换算相对片尾
                     let reload_ch = eff_dur > 10.0 && ck.chapters_loaded_dur <= 1.0 && !cur_item_id.is_empty();
@@ -1909,7 +2092,7 @@ impl PlayerController {
                     if fire_eof {
                         ck.eof_handled = true;
                     }
-                    (eff_dur, skip, fire_auto, reload_ch, unlocked, fire_eof, ck.speed)
+                    (eff_dur, skip, fire_auto, reload_ch, unlocked, fire_eof, ck.speed, dragging)
                 };
 
                 if need_reload_chapters {
@@ -1945,14 +2128,16 @@ impl PlayerController {
                 let ctrl_sync = Arc::clone(&ctrl_c);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ov) = ov_weak.upgrade() {
-                        ov.set_position_secs(pos as f32);
+                        if !is_seek_dragging {
+                            ov.set_position_secs(pos as f32);
+                            ov.set_time_text(time_text.into());
+                        }
                         ov.set_buffered_secs(buffered as f32);
                         ov.set_duration_secs(dur as f32);
                         ov.set_paused(paused);
                         if let Some(v) = sync_vol {
                             ov.set_volume(v as f32);
                         }
-                        ov.set_time_text(time_text.into());
                         ov.set_net_speed_text(net_text.into());
                         ov.set_skip_prompt_text(skip_label.into());
                         if dur_unlocked {
@@ -2117,9 +2302,8 @@ impl PlayerController {
             .unwrap_or_default();
 
         // UI_PC.md §8.4: 外部播放器必须在调 player.play 之前判断(杜绝双播放器同时出声!)
-        // 默认以设置里的 external_player_default 为准（默认 false = 内置播放器）；
-        // 详情页播放键右侧下拉可显式覆盖为 Internal / External。
-        if target != PlayTarget::Internal {
+        // 已在内置独立播放窗内切集/切源时，强制留在当前内置播放窗，不再误唤外部播放器。
+        if target != PlayTarget::Internal && !self.is_standalone() {
             if let Ok(pb) = ctx.core.player_get_playback_prefs(json!({})) {
                 let ext = str_field(&pb, "external_player");
                 let ext_default = pb
@@ -2639,7 +2823,7 @@ impl PlayerController {
                     .unwrap_or(1.0)
                     .clamp(0.25, 4.0),
             )
-        } else if let Some(ref lp) = self.launch_prefs {
+        } else if let Some(lp) = self.launch_prefs.lock().ok().and_then(|g| g.clone()) {
             (
                 lp.danmaku_enabled,
                 lp.danmaku_opacity.clamp(0.1, 1.0),
@@ -2755,17 +2939,26 @@ impl PlayerController {
             prev
         };
 
+        // 切集/换片时立刻清空上一集的弹幕布局，防止旧弹幕残留漂浮到新片上
+        if let Ok(mut dm) = self.danmaku.write() {
+            dm.items.clear();
+        }
         let host_is_max = self
             .with_host_window(ctx, |win| win_chrome::is_maximized(win))
             .unwrap_or(false);
-        let init_title = self
-            .launch_prefs
-            .as_ref()
-            .map(|p| p.initial_title.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("正在缓冲...");
+        let init_title = if already_looping {
+            "正在缓冲...".to_string()
+        } else {
+            self.launch_prefs
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|p| p.initial_title.clone()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "正在缓冲...".to_string())
+        };
         if let Some(ov) = self.overlay.upgrade() {
             ov.set_media_title(init_title.into());
+            ov.set_danmaku_lines(ModelRc::from(Rc::new(VecModel::<DanmakuLineData>::default())));
             ov.set_media_subtitle("".into());
             ov.set_top_bar_visible(false);
             ov.set_bottom_bar_visible(false);
@@ -2820,6 +3013,15 @@ impl PlayerController {
                         if ov_ref.get_drawer_tab().is_empty() {
                             ov_ref.invoke_focus_player();
                         }
+                    }
+                });
+                let ov_deact_weak = ov.as_weak();
+                win_chrome::set_overlay_deactivate_callback(ov.window(), move || {
+                    if let Some(ov_ref) = ov_deact_weak.upgrade() {
+                        if ov_ref.get_boost_active() {
+                            ov_ref.invoke_set_temp_boost(false);
+                        }
+                        ov_ref.set_cursor_hidden(false);
                     }
                 });
             }
@@ -2921,7 +3123,7 @@ impl PlayerController {
                                 .map(|(x, y, it)| DanmakuLineData {
                                     text: SharedString::from(it.text.as_str()),
                                     x_frac: (x / vw) as f32,
-                                    row: ((y / 32.0).max(0.0) as i32).min(14),
+                                    y_frac: (y / vh).clamp(0.02, 0.92) as f32,
                                     color: Color::from_rgb_u8(
                                         ((it.color >> 16) & 0xFF) as u8,
                                         ((it.color >> 8) & 0xFF) as u8,

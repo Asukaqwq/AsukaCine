@@ -3176,6 +3176,12 @@ export component SettingsPage inherits Rectangle {
                                             border-color: root.cf-selected-line == ln.line-url ? Theme.primary-bg : Theme.border-subtle;
                                             animate border-color { duration: Theme.dur-fast; }
 
+                                            // 置于底层，让右侧「停用」按钮位于上层可正常点击
+                                            cfl-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.cf-selected-line = ln.line-url; }
+                                            }
+
                                             HorizontalLayout {
                                                 padding-left: 12px;
                                                 padding-right: 10px;
@@ -3214,11 +3220,6 @@ export component SettingsPage inherits Rectangle {
                                                         clicked => { root.disable-cf-proxy(ln.line-url); }
                                                     }
                                                 }
-                                            }
-
-                                            cfl-ta := TouchArea {
-                                                mouse-cursor: pointer;
-                                                clicked => { root.cf-selected-line = ln.line-url; }
                                             }
                                         }
                                     }

@@ -88,6 +88,45 @@ pub fn refresh_accounts_silent(ctx: &AppCtx) {
     refresh_accounts_inner(ctx, false);
 }
 
+/// 同步切换当前服务器并立刻刷新 `ctx.session`，供跨服搜索/聚合继续观看在 `detail::open` 前调用，杜绝新 item_id 配旧 token 竞态。
+pub fn switch_active_server_sync(ctx: &AppCtx, server_id: &str) -> Result<(), String> {
+    ctx.core
+        .account_set_active_server(json!({ "server_id": server_id }))
+        .map_err(|e| e.advice().to_string())?;
+    let accounts = ctx
+        .core
+        .account_list_accounts(json!({}))
+        .map(|v| parse_accounts(&v))
+        .unwrap_or_default();
+    let mut active_name = String::new();
+    let mut active_kind = "emby".to_string();
+    for a in &accounts {
+        if a.active {
+            active_name = a.name.clone();
+            active_kind = a.source_kind.clone();
+        }
+    }
+    let mut active_session: Option<Session> = ctx
+        .core
+        .emby_current_session(json!({}))
+        .ok()
+        .and_then(|cur| Session::from_account_json(&cur));
+    if let Some(ref mut s) = active_session {
+        if !active_name.is_empty() {
+            s.server_name = active_name;
+        }
+        if !active_kind.is_empty() {
+            s.source_kind = active_kind;
+        }
+    }
+    if active_session.is_none() {
+        return Err("切换服务器后未能获取有效会话".into());
+    }
+    ctx.set_session(active_session);
+    refresh_accounts_silent(ctx);
+    Ok(())
+}
+
 fn refresh_accounts_inner(ctx: &AppCtx, allow_auto_nav: bool) {
     let ctx = ctx.clone();
     std::thread::spawn(move || {

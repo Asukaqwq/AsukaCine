@@ -375,7 +375,7 @@ pub fn run(ctx: &AppCtx, query: String, filter_type: String) {
     });
 }
 
-/// 打开跨服聚合搜索里的条目: 若属于非当前服务器, 先自动切服再进详情。
+/// 打开跨服聚合搜索里的条目: 若属于非当前服务器, 先同步切服刷新会话再进详情，杜绝新 ID 配旧 token 竞态。
 pub fn open_aggregate_item(ctx: &AppCtx, server_id: String, item_id: String) {
     let cur_srv = ctx
         .current_session()
@@ -387,14 +387,9 @@ pub fn open_aggregate_item(ctx: &AppCtx, server_id: String, item_id: String) {
     }
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        if let Ok(_) = ctx
-            .core
-            .account_set_active_server(json!({ "server_id": server_id }))
-        {
-            servers::refresh_accounts_silent(&ctx);
-            super::detail::open(&ctx, item_id, "search");
-        } else {
-            ctx.toast("无法切换到目标服务器", true);
+        match servers::switch_active_server_sync(&ctx, &server_id) {
+            Ok(()) => super::detail::open(&ctx, item_id, "search"),
+            Err(err) => ctx.toast(&format!("无法切换到目标服务器：{err}"), true),
         }
     });
 }
@@ -404,7 +399,16 @@ pub fn open_person_works(ctx: &AppCtx, person_id: String, person_name: String) {
     let Some(sess) = ctx.current_session() else {
         return;
     };
-    ctx.push_nav("detail");
+    let prev_detail = ctx
+        .ui
+        .upgrade()
+        .map(|u| u.get_detail_item_id().to_string())
+        .filter(|id| !id.is_empty());
+    if let Some(pid) = prev_detail {
+        ctx.push_nav(&format!("detail:{pid}"));
+    } else {
+        ctx.push_nav("detail");
+    }
     let ctx = ctx.clone();
     let pname_ui = person_name.clone();
     let ui_weak = ctx.ui.clone();

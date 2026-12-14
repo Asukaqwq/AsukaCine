@@ -432,6 +432,8 @@ export component PlayerOverlayWindow inherits Window {
     in-out property <bool> volume-osd-visible: false;
     in-out property <float> speed: 1.0;
     in-out property <bool> boost-active: false;
+    in-out property <bool> cursor-hidden: false;
+    private property <bool> text-input-focused: false;
     in-out property <string> boost-speed-text: "2.0x";
     in-out property <bool> is-fullscreen: false;
     in-out property <bool> is-maximized: false;
@@ -619,6 +621,28 @@ export component PlayerOverlayWindow inherits Window {
         player-focus.focus();
     }
 
+    // 单击暂停与双击全屏消歧定时器：双击第 2 下到达前取消暂停，避免全屏切换时画面顿挫或误停
+    single-click-timer := Timer {
+        interval: 220ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.toggle-pause();
+        }
+    }
+
+    // 播放中静止 2.5 秒自动隐藏鼠标光标（顶/底栏或抽屉打开、暂停或倍速按住时不隐藏）
+    cursor-hide-timer := Timer {
+        interval: 2500ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            if !root.top-bar-visible && !root.bottom-bar-visible && root.drawer-tab == "" && !root.paused && !root.boost-active {
+                root.cursor-hidden = true;
+            }
+        }
+    }
+
     // ── 完整键盘快捷键监听（走 ShortcutRegistry 动态绑定，支持用户改键与全角/Ctrl 兼容）──
     player-focus := FocusScope {
         width: 100%;
@@ -626,6 +650,12 @@ export component PlayerOverlayWindow inherits Window {
         init => { self.focus(); }
 
         key-pressed(ev) => {
+            // 抽屉输入框聚焦时除 Esc 外不劫持方向键/Tab 等编辑按键，避免打字时误改音量或透传 mpv
+            if root.text-input-focused && root.drawer-tab != "" && ev.text != Key.Escape {
+                return reject;
+            }
+            root.cursor-hidden = false;
+            cursor-hide-timer.restart();
             root.pointer-activity();
             if root.dispatch-player-key(
                 ev.text,
@@ -644,11 +674,15 @@ export component PlayerOverlayWindow inherits Window {
         canvas-ta := TouchArea {
             width: 100%;
             height: 100%;
+            mouse-cursor: root.cursor-hidden ? none : default;
             moved => {
+                root.cursor-hidden = false;
+                cursor-hide-timer.restart();
                 root.pointer-activity();
                 if root.canvas-drag-armed && !root.canvas-drag-fired && !root.is-fullscreen {
                     if abs(self.mouse-x - root.canvas-down-x) > 6px
                         || abs(self.mouse-y - root.canvas-down-y) > 6px {
+                        single-click-timer.running = false;
                         root.canvas-drag-fired = true;
                         root.canvas-drag-armed = false;
                         root.window-drag();
@@ -656,6 +690,8 @@ export component PlayerOverlayWindow inherits Window {
                 }
             }
             clicked => {
+                root.cursor-hidden = false;
+                cursor-hide-timer.restart();
                 root.pointer-activity();
                 if root.canvas-drag-fired {
                     root.canvas-drag-fired = false;
@@ -666,17 +702,21 @@ export component PlayerOverlayWindow inherits Window {
                     return;
                 }
                 if root.drawer-tab != "" {
+                    single-click-timer.running = false;
                     root.open-drawer("");
                 } else {
-                    root.toggle-pause();
+                    single-click-timer.restart();
                 }
             }
             double-clicked => {
+                single-click-timer.running = false;
                 root.canvas-drag-armed = false;
                 root.canvas-drag-fired = false;
                 root.toggle-fullscreen();
             }
             scroll-event(ev) => {
+                root.cursor-hidden = false;
+                cursor-hide-timer.restart();
                 root.pointer-activity();
                 if ev.delta-y > 0px {
                     root.set-volume(root.volume + 5);
@@ -687,7 +727,18 @@ export component PlayerOverlayWindow inherits Window {
             }
             pointer-event(ev) => {
                 if ev.kind == PointerEventKind.move {
+                    root.cursor-hidden = false;
+                    cursor-hide-timer.restart();
                     root.pointer-activity();
+                }
+                // PointerEventKind.cancel 在失焦/Alt+Tab 时 button 常为 other，放在外层保证绝不卡死倍速或拖拽
+                if ev.kind == PointerEventKind.cancel {
+                    root.canvas-drag-armed = false;
+                    single-click-timer.running = false;
+                    if root.boost-active {
+                        root.set-temp-boost(false);
+                    }
+                    return;
                 }
                 if ev.button == PointerEventButton.left {
                     if ev.kind == PointerEventKind.down {
@@ -696,13 +747,14 @@ export component PlayerOverlayWindow inherits Window {
                         root.canvas-down-y = self.mouse-y;
                         root.canvas-drag-armed = !root.is-fullscreen && root.drawer-tab == "";
                         root.canvas-drag-fired = false;
-                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                    } else if ev.kind == PointerEventKind.up {
                         root.canvas-drag-armed = false;
                     }
                 } else if ev.button == PointerEventButton.right {
                     if ev.kind == PointerEventKind.down {
+                        single-click-timer.running = false;
                         root.set-temp-boost(true);
-                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                    } else if ev.kind == PointerEventKind.up {
                         root.set-temp-boost(false);
                     }
                 } else if ev.button == PointerEventButton.middle && ev.kind == PointerEventKind.down {
@@ -727,19 +779,19 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 自适应高刷硬件弹幕叠加层 ──────────────────────────────────
+        // ── 自适应高刷硬件弹幕叠加层（归一化纵向比例，高分屏底部弹幕不再堆叠，并响应缩放与粗体设置）──
         if root.danmaku-enabled: Rectangle {
             width: 100%;
-            height: 75%;
+            height: 100%;
             background: transparent;
             opacity: root.danmaku-opacity;
             for dm in root.danmaku-lines: Text {
                 x: dm.x-frac * parent.width;
-                y: 22px + dm.row * 32px;
+                y: dm.y-frac * parent.height;
                 text: dm.text;
                 color: dm.color;
-                font-size: 21px;
-                font-weight: 700;
+                font-size: Math.round(21 * root.danmaku-scale) * 1px;
+                font-weight: root.danmaku-bold ? 700 : 400;
             }
         }
 
@@ -1707,7 +1759,12 @@ export component PlayerOverlayWindow inherits Window {
                                     font-size: 12.5px;
                                     vertical-alignment: center;
                                     single-line: true;
-                                    accepted => { root.search-danmaku(root.dm-search-input); }
+                                    changed has-focus => { root.text-input-focused = self.has-focus; }
+                                    accepted => {
+                                        root.text-input-focused = false;
+                                        root.search-danmaku(root.dm-search-input);
+                                        player-focus.focus();
+                                    }
                                 }
                             }
                             OsdChipBtn {
@@ -1716,7 +1773,10 @@ export component PlayerOverlayWindow inherits Window {
                                 has-icon: true;
                                 active: true;
                                 btn-height: 34px;
-                                clicked => { root.search-danmaku(root.dm-search-input); }
+                                clicked => {
+                                    root.search-danmaku(root.dm-search-input);
+                                    player-focus.focus();
+                                }
                                 hovered-move => { root.pointer-activity(); }
                             }
                         }
@@ -2038,8 +2098,11 @@ export component PlayerOverlayWindow inherits Window {
                                                 font-weight: 600;
                                                 vertical-alignment: center;
                                                 single-line: true;
+                                                changed has-focus => { root.text-input-focused = self.has-focus; }
                                                 accepted => {
+                                                    root.text-input-focused = false;
                                                     root.select-interp(root.drawer-interp-custom-algo + "_fps" + root.drawer-interp-custom-fps);
+                                                    player-focus.focus();
                                                 }
                                             }
                                             Text {
@@ -2059,6 +2122,7 @@ export component PlayerOverlayWindow inherits Window {
                                             btn-height: 32px;
                                             clicked => {
                                                 root.select-interp(root.drawer-interp-custom-algo + "_fps" + root.drawer-interp-custom-fps);
+                                                player-focus.focus();
                                             }
                                             hovered-move => { root.pointer-activity(); }
                                         }

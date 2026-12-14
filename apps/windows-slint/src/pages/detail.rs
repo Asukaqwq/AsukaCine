@@ -528,15 +528,40 @@ fn fetch_season_episodes_cached(
 }
 
 pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
+    open_internal(ctx, item_id, from_route, None, false);
+}
+
+/// 从返回栈弹回上一部详情页（不再压栈）。
+pub fn open_from_history(ctx: &AppCtx, item_id: String) {
+    open_internal(ctx, item_id, "", None, false);
+}
+
+fn open_internal(
+    ctx: &AppCtx,
+    item_id: String,
+    from_route: &str,
+    preserve_season: Option<String>,
+    preserve_scroll: bool,
+) {
     let Some(sess) = ctx.current_session() else {
         ctx.toast("请先连接 Emby 服务器", true);
         return;
     };
-    if !from_route.is_empty() && from_route != "detail" {
-        if let Ok(mut stack) = ctx.nav_stack.write() {
-            if stack.last().map(String::as_str) != Some(from_route) {
-                stack.push(from_route.to_string());
+    if !from_route.is_empty() {
+        if from_route == "detail" {
+            // 相似推荐 / 合集深跳另一部详情时，压入 "detail:<旧ID>"，返回键可原路回到上一部详情
+            if !preserve_scroll {
+                if let Some(cur_id) = ctx
+                    .ui
+                    .upgrade()
+                    .map(|u| u.get_detail_item_id().to_string())
+                    .filter(|id| !id.is_empty() && id != &item_id)
+                {
+                    ctx.push_nav(&format!("detail:{cur_id}"));
+                }
             }
+        } else {
+            ctx.push_nav(from_route);
         }
     }
     if let Ok(mut ms) = ctx.selected_media_source_id.write() {
@@ -563,15 +588,20 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
     let id_ui = item_id.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
-            ui.set_detail_scroll_y(0.0);
             ui.set_detail_item_id(id_ui.into());
-            ui.set_detail_play_target_id("".into());
-            ui.set_detail_trailer_url("".into());
+            if preserve_scroll {
+                return;
+            }
+            ui.set_detail_scroll_y(0.0);
             ui.set_detail_loading(true);
             ui.set_detail_has_poster(false);
             ui.set_detail_has_backdrop(false);
-            ui.set_detail_backdrop_dark(ui.get_dark_theme());
             ui.set_detail_has_logo(false);
+            ui.set_detail_active_season("".into());
+            ui.set_detail_active_season_name("".into());
+            ui.set_detail_play_target_id("".into());
+            ui.set_detail_trailer_url("".into());
+            ui.set_detail_backdrop_dark(ui.get_dark_theme());
             ui.set_detail_series_id("".into());
             ui.set_detail_series_name("".into());
             ui.set_detail_episode_badge("".into());
@@ -1278,10 +1308,16 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
                 }
             }
 
-            // 优先定位单集指定的季，否则选中首个正片待看季 → 首个正片季 → 第 0 季
-            let default_season = focus_season_id
+            // 原地刷新（退出播放/F5）时优先保留当前已选季，其次定位单集所属季 → 首个待看季 → 首个正片季
+            let default_season = preserve_season
                 .as_deref()
-                .and_then(|fsid| seasons_dtos.iter().find(|s| s.id == fsid))
+                .filter(|s| !s.is_empty())
+                .and_then(|psid| seasons_dtos.iter().find(|s| s.id == psid))
+                .or_else(|| {
+                    focus_season_id
+                        .as_deref()
+                        .and_then(|fsid| seasons_dtos.iter().find(|s| s.id == fsid))
+                })
                 .or_else(|| {
                     seasons_dtos
                         .iter()
@@ -1295,6 +1331,7 @@ pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
                 .as_ref()
                 .map(|s| s.id.clone())
                 .unwrap_or_default();
+            super::set_active_detail_season(&active_season_id);
             let active_season_name = default_season
                 .as_ref()
                 .map(|s| s.name.clone())
@@ -1581,6 +1618,7 @@ pub fn load_season_episodes(ctx: &AppCtx, season_id: String) {
     let Some(sess) = ctx.current_session() else {
         return;
     };
+    super::set_active_detail_season(&season_id);
     let ctx = ctx.clone();
     let ui_weak = ctx.ui.clone();
     let sid_ui = season_id.clone();
@@ -2276,13 +2314,7 @@ pub fn go_back(ctx: &AppCtx) {
     std::thread::spawn(move || {
         let _ = c_pre.core.prefs_preload_cancel(json!({}));
     });
-    let prev = ctx
-        .nav_stack
-        .write()
-        .ok()
-        .and_then(|mut s| s.pop())
-        .unwrap_or_else(|| "home".to_string());
-    ctx.navigate(&prev);
+    ctx.go_back();
 }
 
 fn load_media_specs_and_streams(ctx: &AppCtx, sess: &crate::core::Session, target_item_id: &str) {
@@ -2856,7 +2888,7 @@ fn parse_movie_parts(
     (eps, urls)
 }
 
-/// #3: 退出播放页后，如果当前正停留在详情页则作废缓存并重新拉取最新观看进度/已看状态。
+/// #3: 退出播放页或 F5 刷新时，如果当前停留在详情页则作废对应季缓存并原地静默刷新（保留滚动位置与当前季）。
 pub fn refresh_current_if_open(ctx: &AppCtx) {
     let ctx_ui = ctx.clone();
     let _ = slint::invoke_from_event_loop(move || {
@@ -2870,10 +2902,19 @@ pub fn refresh_current_if_open(ctx: &AppCtx) {
         if item_id.is_empty() {
             return;
         }
+        let cur_season = ui.get_detail_active_season().to_string();
+        if !cur_season.is_empty() {
+            super::set_active_detail_season(&cur_season);
+        }
         if let Some(sess) = ctx_ui.current_session() {
             ctx_ui.invalidate_detail_cache(&sess.server, &item_id);
         }
-        open(&ctx_ui, item_id, "detail");
+        let keep_season = if cur_season.is_empty() {
+            None
+        } else {
+            Some(cur_season)
+        };
+        open_internal(&ctx_ui, item_id, "detail", keep_season, true);
     });
 }
 

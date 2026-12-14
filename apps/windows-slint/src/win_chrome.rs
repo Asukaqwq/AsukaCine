@@ -51,7 +51,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SystemParametersInfoW, WA_INACTIVE, WM_ACTIVATE, WM_DROPFILES, WM_EXITSIZEMOVE,
     WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_MOVE, WM_NCACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE, WM_SYSCOMMAND,
-    WM_WINDOWPOSCHANGED, WNDPROC,
+    WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN, WNDPROC,
 };
 use windows::core::{PCWSTR, w};
 
@@ -117,7 +117,9 @@ static ORIG_WNDPROCS: OnceLock<Mutex<HashMap<isize, isize>>> = OnceLock::new();
 static MAX_CALLBACKS: OnceLock<Mutex<HashMap<isize, MaxStateCb>>> = OnceLock::new();
 static LAST_ZOOMED: OnceLock<Mutex<HashMap<isize, bool>>> = OnceLock::new();
 static DROP_CALLBACKS: OnceLock<Mutex<HashMap<isize, DropFileCb>>> = OnceLock::new();
+static BACK_NAV_CALLBACKS: OnceLock<Mutex<HashMap<isize, FocusCb>>> = OnceLock::new();
 static OVERLAY_FOCUS_CALLBACKS: OnceLock<Mutex<HashMap<isize, FocusCb>>> = OnceLock::new();
+static OVERLAY_DEACTIVATE_CALLBACKS: OnceLock<Mutex<HashMap<isize, FocusCb>>> = OnceLock::new();
 static OVERLAY_ACTIVATING_CLICK: OnceLock<Mutex<HashMap<isize, ActivationClickState>>> =
     OnceLock::new();
 static WAS_MAX_BEFORE_FS: OnceLock<Mutex<HashMap<isize, bool>>> = OnceLock::new();
@@ -237,11 +239,60 @@ pub fn detach_player_overlay(parent_win: &slint::Window) {
                 g.remove(&ok);
             }
         }
+        if let Some(m) = OVERLAY_DEACTIVATE_CALLBACKS.get() {
+            if let Ok(mut g) = m.lock() {
+                g.remove(&ok);
+            }
+        }
         if let Some(m) = OVERLAY_ACTIVATING_CLICK.get() {
             if let Ok(mut g) = m.lock() {
                 g.remove(&ok);
             }
         }
+    }
+}
+
+/// 注册主窗口鼠标侧键返回（XBUTTON1）回调。
+pub fn set_back_nav_callback<F>(window: &slint::Window, cb: F)
+where
+    F: Fn() + Send + Sync + 'static,
+{
+    let Some(hwnd) = hwnd_of(window) else {
+        return;
+    };
+    if let Ok(mut g) = BACK_NAV_CALLBACKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        g.insert(hwnd.0 as isize, Arc::new(cb));
+    }
+}
+
+/// 注册播放覆盖窗失焦回调（用于在 Alt+Tab / 切窗时自动取消右键长按临时倍速等按住态）。
+pub fn set_overlay_deactivate_callback<F>(ov_win: &slint::Window, cb: F)
+where
+    F: Fn() + Send + Sync + 'static,
+{
+    let Some(ov_hwnd) = hwnd_of(ov_win) else {
+        return;
+    };
+    if let Ok(mut g) = OVERLAY_DEACTIVATE_CALLBACKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        g.insert(ov_hwnd.0 as isize, Arc::new(cb));
+    }
+}
+
+fn notify_overlay_deactivated(ov_key: isize) {
+    let cb = OVERLAY_DEACTIVATE_CALLBACKS
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|g| g.get(&ov_key).cloned());
+    if let Some(cb) = cb {
+        let _ = slint::invoke_from_event_loop(move || {
+            cb();
+        });
     }
 }
 
@@ -787,7 +838,10 @@ unsafe extern "system" fn frameless_wndproc(
             }
         }
         return LRESULT(0);
-    } else if msg == WM_NCHITTEST && unsafe { !IsZoomed(hwnd).as_bool() } {
+    } else if msg == WM_NCHITTEST
+        && unsafe { !IsZoomed(hwnd).as_bool() }
+        && !is_rect_fullscreen(hwnd)
+    {
         let x = (lparam.0 & 0xFFFF) as i16 as i32;
         let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
         let mut rect = RECT::default();
@@ -891,6 +945,22 @@ unsafe extern "system" fn frameless_wndproc(
         };
         let proc: WNDPROC = unsafe { std::mem::transmute(orig) };
         return unsafe { CallWindowProcW(proc, hwnd, msg, wp, lparam) };
+    } else if msg == WM_XBUTTONDOWN {
+        let xbtn = ((wparam.0 >> 16) & 0xFFFF) as u16;
+        // XBUTTON1 (0x0001) = 鼠标侧键后退，触发主窗口返回上一页
+        if xbtn == 1 {
+            let key = hwnd.0 as isize;
+            let cb = BACK_NAV_CALLBACKS
+                .get()
+                .and_then(|m| m.lock().ok())
+                .and_then(|g| g.get(&key).cloned());
+            if let Some(cb) = cb {
+                let _ = slint::invoke_from_event_loop(move || {
+                    cb();
+                });
+                return LRESULT(1);
+            }
+        }
     } else if msg == WM_DROPFILES {
         let hdrop = HDROP(wparam.0 as *mut std::ffi::c_void);
         let count = unsafe { DragQueryFileW(hdrop, 0xFFFF_FFFF, None) };
@@ -1071,6 +1141,8 @@ unsafe extern "system" fn drop_only_wndproc(
         let minimized = ((wparam.0 >> 16) & 0xFFFF) != 0;
         if state != WA_INACTIVE && !minimized {
             notify_overlay_focused(hwnd.0 as isize);
+        } else if state == WA_INACTIVE {
+            notify_overlay_deactivated(hwnd.0 as isize);
         }
         return res;
     }
@@ -1371,16 +1443,38 @@ pub fn set_keep_awake(active: bool) {
     });
 }
 
-/// 读取当前合法的窗口物理尺寸(滤掉最小化 -32000 哨兵值),供退出前落盘记忆。
+/// 读取当前合法的窗口还原态逻辑尺寸（优先取 `GetWindowPlacement.rcNormalPosition`，
+/// 即使在全屏或最大化状态下直接关闭窗口，也不会把满屏尺寸写坏覆盖正常窗口大小）。
 pub fn read_window_memory(window: &slint::Window) -> Option<(i32, i32, bool)> {
     let hwnd = hwnd_of(window)?;
     unsafe {
         if IsIconic(hwnd).as_bool() {
             return None;
         }
-        let maxed = IsZoomed(hwnd).as_bool();
+        let key = hwnd.0 as isize;
+        let in_fs = window.is_fullscreen() || is_rect_fullscreen(hwnd);
+        let maxed = if in_fs {
+            WAS_MAX_BEFORE_FS
+                .get()
+                .and_then(|m| m.lock().ok())
+                .and_then(|g| g.get(&key).copied())
+                .unwrap_or(false)
+        } else {
+            IsZoomed(hwnd).as_bool()
+        };
         let mut rc = RECT::default();
-        if GetWindowRect(hwnd, &mut rc).is_err() {
+        let mut wp = windows::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT {
+            length: std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT>()
+                as u32,
+            ..Default::default()
+        };
+        let got_normal =
+            windows::Win32::UI::WindowsAndMessaging::GetWindowPlacement(hwnd, &mut wp).is_ok()
+                && wp.rcNormalPosition.right > wp.rcNormalPosition.left
+                && wp.rcNormalPosition.bottom > wp.rcNormalPosition.top;
+        if got_normal {
+            rc = wp.rcNormalPosition;
+        } else if GetWindowRect(hwnd, &mut rc).is_err() {
             return None;
         }
         if rc.left <= -30000 || rc.top <= -30000 {
