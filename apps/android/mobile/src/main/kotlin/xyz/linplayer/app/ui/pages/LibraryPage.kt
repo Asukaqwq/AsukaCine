@@ -142,6 +142,7 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
     var loadMoreErr by remember { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
     var reloadTick by remember { mutableStateOf(0) }
+    var pendingScrollTop by remember { mutableStateOf(false) }
     var seenLibVer by xyz.linplayer.app.data.keepState("$ck.seenLibVer") { app.libraryVersion.value }
     val curLibVer by app.libraryVersion.collectAsState()
     LaunchedEffect(curLibVer) {
@@ -205,7 +206,7 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
         }
         if (filterChanged || items.isEmpty()) {
             first = Block.Loading; items = emptyList(); total = null; loadMoreErr = null
-            runCatching { grid.scrollToItem(0) }
+            if (filterChanged) pendingScrollTop = true
         }
         fetchedAs = filterKey
         try {
@@ -222,6 +223,14 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
             }
         } finally {
             refreshing = false
+        }
+    }
+
+    // 换筛选/排序后等 LazyVerticalGrid 真正挂载完再回顶，避免在 Block.Loading 未挂载时调用 scrollToItem 死锁挂起
+    LaunchedEffect(pendingScrollTop, first is Block.Ok, items.isNotEmpty()) {
+        if (pendingScrollTop && first is Block.Ok && items.isNotEmpty()) {
+            pendingScrollTop = false
+            runCatching { grid.scrollToItem(0) }
         }
     }
 
