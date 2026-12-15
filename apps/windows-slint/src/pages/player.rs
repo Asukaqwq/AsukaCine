@@ -582,8 +582,10 @@ impl PlayerController {
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
+            let seek_hud_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let seek_hud_acc = Arc::new(std::sync::Mutex::new((0.0_f64, Instant::now() - Duration::from_secs(10))));
             overlay.on_seek_relative(move |delta| {
-                let (target, cur_paused, cur_speed) = {
+                let (target, dur, cur_paused, cur_speed) = {
                     let mut ck = ctrl_c.clock.lock().unwrap();
                     if ck.duration <= 0.0 {
                         return;
@@ -596,13 +598,49 @@ impl PlayerController {
                     let next = (now_pos + delta as f64).clamp(0.0, ck.duration);
                     ck.base_pos = next;
                     ck.updated_at = Instant::now();
-                    ck.bottom_peek_until = Some(Instant::now() + Duration::from_millis(1200));
-                    (next, ck.paused, ck.speed)
+                    // 键盘快进/快退不再弹出整块底部控制栏，仅触发底部贴边极简细进度条与时间胶囊
+                    (next, ck.duration, ck.paused, ck.speed)
                 };
+                let accum_delta = {
+                    let mut acc = seek_hud_acc.lock().unwrap();
+                    let now = Instant::now();
+                    if now.saturating_duration_since(acc.1) < Duration::from_millis(950)
+                        && ((acc.0 >= 0.0 && delta >= 0.0) || (acc.0 <= 0.0 && delta <= 0.0))
+                    {
+                        acc.0 += delta as f64;
+                    } else {
+                        acc.0 = delta as f64;
+                    }
+                    acc.1 = now;
+                    acc.0
+                };
+                let delta_i = accum_delta.round() as i64;
+                let dir_label = if delta_i >= 0 {
+                    format!("快进 +{}s", delta_i)
+                } else {
+                    format!("快退 {}s", delta_i)
+                };
+                let time_str = format!("{} / {}", fmt_time(target), fmt_time(dur));
+                let hud_text = format!("{dir_label} · {time_str}");
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_position_secs(target as f32);
-                    ov.set_bottom_bar_visible(true);
+                    ov.set_time_text(time_str.into());
+                    ov.set_seek_hud_text(hud_text.into());
+                    ov.set_seek_hud_visible(true);
                 }
+                let seq = seek_hud_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                let ov_weak = ctrl_c.overlay.clone();
+                let seq_bg = Arc::clone(&seek_hud_seq);
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(950));
+                    if seq_bg.load(std::sync::atomic::Ordering::SeqCst) == seq {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ov) = ov_weak.upgrade() {
+                                ov.set_seek_hud_visible(false);
+                            }
+                        });
+                    }
+                });
                 super::uhd::on_host_control(&ctx, target, cur_paused, cur_speed);
                 let c = ctx.clone();
                 std::thread::spawn(move || {
