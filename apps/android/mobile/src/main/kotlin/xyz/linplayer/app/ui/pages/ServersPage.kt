@@ -89,6 +89,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -169,7 +170,8 @@ fun ServersPage(nav: NavController) {
                 "添加服务器", onAction = { nav.navigate(Route.AddServer) })
             return@LpScaffold
         }
-        LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(Modifier.widthIn(max = 800.dp).fillMaxSize(), list, contentPadding = pad) {
             items(accounts.filter { it.plugin == null }, key = { it.id }) { a ->
                 Box {
                     var at by remember(a.id) { mutableStateOf(IntOffset.Zero) }
@@ -228,6 +230,7 @@ fun ServersPage(nav: NavController) {
                     Modifier.padding(horizontal = Sp.x26, vertical = Sp.x12))
             }
             item("tail") { Spacer(Modifier.height(Sp.x26)) }
+        }
         }
     }
 

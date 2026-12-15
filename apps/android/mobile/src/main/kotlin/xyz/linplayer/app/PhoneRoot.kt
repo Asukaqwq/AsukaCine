@@ -200,14 +200,35 @@ private fun MainShell() {
        占一格的话内容区被切短,底栏上面永远是一条硬边;叠一层之后轨道从它下面穿过去,
        滚动时是渐渐化掉 —— 这是草稿 01 第 4 条要的效果。
        代价是每个列表都得自己留白,所以底栏高度走 LocalTabClearance 下发。 */
+    val showNav = tab >= 0 && !xyz.linplayer.app.ui.components.LongShot.capturing.value
+    val useSideRail = showNav && xyz.linplayer.app.ui.components.isTabletLandscape()
+    val onPickTab: (Int) -> Unit = {
+        nav.switchTab(
+            when (it) {
+                0 -> Route.Home
+                1 -> Route.MediaHub
+                2 -> Route.Favorites
+                else -> Route.Settings
+            }
+        )
+    }
+
     androidx.compose.runtime.CompositionLocalProvider(
         xyz.linplayer.app.ui.components.LocalTabClearance provides
-            if (tab >= 0) xyz.linplayer.app.ui.theme.Dim.tabClearance else 0.dp
+            if (tab >= 0 && !useSideRail) xyz.linplayer.app.ui.theme.Dim.tabClearance else 0.dp
     ) {
     xyz.linplayer.app.ui.plugin.LoadTakeovers()
-    Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize()) {
-            NavHost(
+    androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
+        if (useSideRail) {
+            xyz.linplayer.app.ui.components.LpSideRail(
+                current = tab,
+                coverTonedSurface = route.endsWith("Home"),
+                onPick = onPickTab,
+            )
+        }
+        Box(Modifier.weight(1f).fillMaxSize()) {
+            Box(Modifier.fillMaxSize()) {
+                NavHost(
                 navController = nav,
                 startDestination = Route.Home,
                 // 页面转场:新页从右滑入 + 淡入。**Tab 之间只淡入不位移**(平级没有方向)
@@ -265,24 +286,14 @@ private fun MainShell() {
                 composable<Route.Player> { PlayerPage(nav, it) }
             }
         }
-        /* 播放页是全屏页,没有底栏。
-           ☠ 截长屏时底栏必须让开:长图是一片片切出来拼的,底栏留着的话
-             它会**在每一片里各印一条**,一路排下来像出了什么故障。 */
-        if (tab >= 0 && !xyz.linplayer.app.ui.components.LongShot.capturing.value) {
+        /* 播放页是全屏页,没有底栏；平板横屏使用左侧 LpSideRail，手机/竖屏平板使用底部 LpTabBar。 */
+        if (showNav && !useSideRail) {
             Box(Modifier.align(Alignment.BottomCenter)) {
-                LpTabBar(tab, coverTonedSurface = route.endsWith("Home")) {
-                    nav.switchTab(
-                        when (it) {
-                            0 -> Route.Home
-                            1 -> Route.MediaHub
-                            2 -> Route.Favorites
-                            else -> Route.Settings
-                        }
-                    )
-                }
+                LpTabBar(tab, coverTonedSurface = route.endsWith("Home"), onPick = onPickTab)
             }
         }
         LongShotButton(Modifier.align(Alignment.BottomEnd))
+        }
     }
     }
 }

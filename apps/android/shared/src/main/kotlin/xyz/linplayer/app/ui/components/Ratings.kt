@@ -97,12 +97,17 @@ fun RatingBadgesRow(
     fallbackRating: Double? = null,
     modifier: Modifier = Modifier,
     textColor: Color = Color.White.copy(alpha = 0.90f),
+    horizontalAlignment: Alignment.Horizontal = Alignment.CenterHorizontally,
 ) {
     if (ratings.isEmpty()) {
         if (fallbackRating != null && fallbackRating > 0.0) {
             Row(
                 modifier = modifier,
-                horizontalArrangement = Arrangement.Center,
+                horizontalArrangement = when (horizontalAlignment) {
+                    Alignment.Start -> Arrangement.Start
+                    Alignment.End -> Arrangement.End
+                    else -> Arrangement.Center
+                },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("★", color = Color(0xFFF5C518), fontSize = 12.sp, fontWeight = FontWeight.Bold, style = tightBadgeStyle)
@@ -114,7 +119,7 @@ fun RatingBadgesRow(
     }
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, horizontalAlignment),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ratings.forEach { r ->

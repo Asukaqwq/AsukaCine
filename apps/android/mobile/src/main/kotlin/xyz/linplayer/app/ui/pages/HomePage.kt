@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -515,8 +516,13 @@ private fun Hero(
     open: (Item) -> Unit,
 ) {
     val c = Lp.colors
-    val h = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.65f)
-        .dp.coerceIn(500.dp, 630.dp)
+    val cfg = androidx.compose.ui.platform.LocalConfiguration.current
+    val wide = xyz.linplayer.app.ui.components.isTabletLandscape()
+    val h = if (wide) {
+        (cfg.screenHeightDp * 0.62f).dp.coerceIn(360.dp, 490.dp)
+    } else {
+        (cfg.screenHeightDp * 0.65f).dp.coerceIn(500.dp, 630.dp)
+    }
     when (block) {
         is Block.Loading -> Skeleton(Modifier.fillMaxWidth().height(h), R.none)
         is Block.Fail -> Unit
@@ -575,12 +581,38 @@ private fun Hero(
                                 )
                             )
                         )
+                        // 平板横屏追加左向影院暗角，左侧片名与简介高对比可读，右侧通透呈现剧照主体
+                        if (wide) {
+                            Box(
+                                Modifier.fillMaxSize().background(
+                                    Brush.horizontalGradient(
+                                        0.00f to toneBg.copy(alpha = 0.88f),
+                                        0.36f to toneBg.copy(alpha = 0.56f),
+                                        0.64f to toneBg.copy(alpha = 0.14f),
+                                        1.00f to Color.Transparent,
+                                    )
+                                )
+                            )
+                        }
                         Column(
-                            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                                .padding(start = Sp.x20, end = Sp.x20, top = Sp.x8, bottom = 30.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                            if (wide) {
+                                Modifier.align(Alignment.BottomStart)
+                                    .widthIn(max = 520.dp)
+                                    .padding(start = 28.dp, end = 24.dp, top = Sp.x8, bottom = 28.dp)
+                            } else {
+                                Modifier.align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .padding(start = Sp.x20, end = Sp.x20, top = Sp.x8, bottom = 30.dp)
+                            },
+                            horizontalAlignment = if (wide) Alignment.Start else Alignment.CenterHorizontally,
                         ) {
-                            ArtTitle(app.imageUrl(cur.id, "Logo", 360), cur.cardTitle)
+                            ArtTitle(
+                                app.imageUrl(cur.id, "Logo", 360),
+                                cur.cardTitle,
+                                align = if (wide) Alignment.Start else Alignment.CenterHorizontally,
+                                maxW = if (wide) 320f else ART_MAX_W,
+                                maxH = if (wide) 88f else ART_MAX_H,
+                            )
                             Spacer(Modifier.height(10.dp))
                             val curRating = cur.rating?.takeIf { r -> r > 0 }
                             val curOverview = cur.overview?.takeIf { it.isNotBlank() }
@@ -619,9 +651,9 @@ private fun Hero(
                                 Text(
                                     curOverview,
                                     Modifier.fillMaxWidth(),
-                                    color = Color.White.copy(alpha = 0.82f),
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 18.sp,
+                                    color = Color.White.copy(alpha = 0.84f),
+                                    fontSize = if (wide) 13.sp else 12.5.sp,
+                                    lineHeight = if (wide) 19.sp else 18.sp,
                                     maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -631,6 +663,7 @@ private fun Hero(
                                 RatingBadgesRow(
                                     ratings = extRatings,
                                     modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = if (wide) Alignment.Start else Alignment.CenterHorizontally,
                                 )
                             }
                         }
@@ -638,7 +671,11 @@ private fun Hero(
                 }
                 // 点位:选中那颗**长成一条**。★ 画在 pager 外面 —— 跟着翻页一起滑走就没人看得见
                 Row(
-                    Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+                    if (wide) {
+                        Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = 18.dp)
+                    } else {
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
+                    },
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     items.indices.forEach { i ->
@@ -710,20 +747,27 @@ internal fun artLogoSize(imgW: Float, imgH: Float, maxW: Float, maxH: Float): Pa
  *   宽长条的片名会在下面留出一大片空 —— 用户报的「艺术字和下面的标签离得很远」。
  */
 @Composable
-private fun ArtTitle(logoUrl: String?, fallback: String) {
+private fun ArtTitle(
+    logoUrl: String?,
+    fallback: String,
+    align: Alignment.Horizontal = Alignment.CenterHorizontally,
+    maxW: Float = ART_MAX_W,
+    maxH: Float = ART_MAX_H,
+) {
     val c = Lp.colors
     val painter = rememberAsyncImagePainter(model = logoUrl, filterQuality = FilterQuality.High)
     val st by painter.state.collectAsState()
     val sz = painter.intrinsicSize
     if (st is AsyncImagePainter.State.Success) {
-        val (w, h) = artLogoSize(sz.width, sz.height, ART_MAX_W, ART_MAX_H)
+        val (w, h) = artLogoSize(sz.width, sz.height, maxW, maxH)
         androidx.compose.foundation.Image(
             painter, fallback, Modifier.size(w.dp, h.dp), contentScale = ContentScale.Fit,
         )
     } else Text(
         fallback, color = c.fg, fontSize = 29.sp,
         fontWeight = FontWeight.Bold, lineHeight = 33.sp,
-        textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        textAlign = if (align == Alignment.Start) TextAlign.Start else TextAlign.Center,
+        maxLines = 2, overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -786,18 +830,21 @@ private fun PluginHomeSection(sec: JsonObject, nav: NavController) {
 private fun ViewsRow(views: List<View>, nav: NavController) {
     val c = Lp.colors
     val app = LocalApp.current
+    val wide = xyz.linplayer.app.ui.components.isTabletLandscape()
+    val cardW = if (wide) 196.dp else 164.dp
+    val cardH = if (wide) 122.dp else 102.dp
     val shape = RoundedCornerShape(14.dp)
     Column(Modifier.fillMaxWidth()) {
         SectionTitle("媒体库")
         LazyRow(
             Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = Sp.x16),
-            horizontalArrangement = Arrangement.spacedBy(Sp.x10),
+            contentPadding = PaddingValues(horizontal = if (wide) 24.dp else Sp.x16),
+            horizontalArrangement = Arrangement.spacedBy(if (wide) 14.dp else Sp.x10),
         ) {
             items(views, key = { it.id }) { v ->
                 // 与媒体库总览页 MediaViewCard 保持统一：16:10 满幅封面 + 底部柔暗渐变 + 白色库名
                 Box(
-                    Modifier.width(164.dp).height(102.dp)
+                    Modifier.width(cardW).height(cardH)
                         .clip(shape)
                         .background(c.s1)
                         .border(Dim.hairline, c.line, shape)

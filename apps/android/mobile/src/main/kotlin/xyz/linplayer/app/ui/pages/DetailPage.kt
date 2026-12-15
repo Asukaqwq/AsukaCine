@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -530,103 +531,129 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                         isEpisodic && !epTitle.isNullOrBlank() -> epTitle
                         else -> null
                     }
-                    Column(
-                        Modifier.fillMaxWidth().padding(top = Sp.x10),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        // VidHub 标志性大胶囊双行主播放按钮（大气磨砂柔白质感，无割裂分块）
-                        val playReady = !isSeries || activeEp != null || detail !is Block.Loading
-                        VidHubPlayButton(
-                            title = if (playReady) primaryTitle else "正在加载分集…",
-                            subtitle = if (playReady) primarySub else null,
-                            m = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-                            onLongClick = { if (playReady) toPlayer(playTarget, xyz.linplayer.app.data.UiPrefs.otherEngine()) },
-                            onClick = { if (playReady) toPlayer(playTarget, null) },
-                        )
-
-                        Spacer(Modifier.height(12.dp))
-
-                        // 轻盈图标操作栏（收藏 / 已看 / 下载 / 版本与音轨字幕选择）
-                        val actionTint = Color.White.copy(alpha = 0.90f)
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(26.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically,
+                    val wide = xyz.linplayer.app.ui.components.isTabletLandscape()
+                    val playReady = !isSeries || activeEp != null || detail !is Block.Loading
+                    val actionTint = Color.White.copy(alpha = 0.90f)
+                    val actionIcons: @Composable () -> Unit = {
+                        DetailActionIcon(
+                            icon = if (favorite) LpIcons.heartOn else LpIcons.heart,
+                            desc = "收藏",
+                            tint = if (favorite) Color(0xFFFF453A) else actionTint,
                         ) {
-                            DetailActionIcon(
-                                icon = if (favorite) LpIcons.heartOn else LpIcons.heart,
-                                desc = "收藏",
-                                tint = if (favorite) Color(0xFFFF453A) else actionTint,
-                            ) {
-                                scope.launch {
-                                    val want = !favorite
-                                    favorite = want
-                                    runCatching {
-                                        app.call("emby.setFavorite", args("item_id" to favoriteTargetId, "fav" to want))
-                                    }.onSuccess {
-                                        app.invalidateItemMeta(favoriteTargetId, curSeason?.id)
-                                        app.notifyInvalidate("library")
-                                    }.onFailure { favorite = !want; app.report(it) }
-                                }
+                            scope.launch {
+                                val want = !favorite
+                                favorite = want
+                                runCatching {
+                                    app.call("emby.setFavorite", args("item_id" to favoriteTargetId, "fav" to want))
+                                }.onSuccess {
+                                    app.invalidateItemMeta(favoriteTargetId, curSeason?.id)
+                                    app.notifyInvalidate("library")
+                                }.onFailure { favorite = !want; app.report(it) }
                             }
-                            DetailActionIcon(
-                                icon = LpIcons.check,
-                                desc = if (displayPlayed) "标未看" else "标已看",
-                                tint = if (displayPlayed) Color(0xFF30D158) else actionTint,
-                            ) {
-                                scope.launch {
-                                    val want = !displayPlayed
-                                    played = want
+                        }
+                        DetailActionIcon(
+                            icon = LpIcons.check,
+                            desc = if (displayPlayed) "标未看" else "标已看",
+                            tint = if (displayPlayed) Color(0xFF30D158) else actionTint,
+                        ) {
+                            scope.launch {
+                                val want = !displayPlayed
+                                played = want
+                                if (switchingToOtherEp && epDetail != null) {
+                                    epDetail = JsonObject(epDetail!! + ("played" to kotlinx.serialization.json.JsonPrimitive(want)))
+                                }
+                                if (isEpisodic && activeEpId != null) {
+                                    episodes = episodes.map { e ->
+                                        if (e.id == activeEpId) e.copy(played = want) else e
+                                    }
+                                }
+                                runCatching {
+                                    app.call("emby.setPlayed", args("item_id" to actionItemId, "played" to want))
+                                }.onSuccess {
+                                    app.invalidateItemMeta(actionItemId, curSeason?.id)
+                                    app.notifyInvalidate("library")
+                                }.onFailure {
+                                    played = !want
                                     if (switchingToOtherEp && epDetail != null) {
-                                        epDetail = JsonObject(epDetail!! + ("played" to kotlinx.serialization.json.JsonPrimitive(want)))
+                                        epDetail = JsonObject(epDetail!! + ("played" to kotlinx.serialization.json.JsonPrimitive(!want)))
                                     }
                                     if (isEpisodic && activeEpId != null) {
                                         episodes = episodes.map { e ->
-                                            if (e.id == activeEpId) e.copy(played = want) else e
+                                            if (e.id == activeEpId) e.copy(played = !want) else e
                                         }
                                     }
-                                    runCatching {
-                                        app.call("emby.setPlayed", args("item_id" to actionItemId, "played" to want))
-                                    }.onSuccess {
-                                        app.invalidateItemMeta(actionItemId, curSeason?.id)
-                                        app.notifyInvalidate("library")
-                                    }.onFailure {
-                                        played = !want
-                                        if (switchingToOtherEp && epDetail != null) {
-                                            epDetail = JsonObject(epDetail!! + ("played" to kotlinx.serialization.json.JsonPrimitive(!want)))
-                                        }
-                                        if (isEpisodic && activeEpId != null) {
-                                            episodes = episodes.map { e ->
-                                                if (e.id == activeEpId) e.copy(played = !want) else e
-                                            }
-                                        }
-                                        app.report(it)
-                                    }
+                                    app.report(it)
                                 }
                             }
-                            if (ver != null && activeVersions.size > 1) {
-                                DetailActionIcon(LpIcons.version, "版本", actionTint) {
-                                    sheet = "version"
-                                }
+                        }
+                        if (ver != null && activeVersions.size > 1) {
+                            DetailActionIcon(LpIcons.version, "版本", actionTint) {
+                                sheet = "version"
                             }
-                            if (ver != null && ver.of("Audio").mapNotNull { it.lang?.takeIf { s -> s.isNotBlank() } }.distinct().size > 1) {
-                                DetailActionIcon(LpIcons.audio, "音轨", actionTint) {
-                                    sheet = "audio"
-                                }
+                        }
+                        if (ver != null && ver.of("Audio").mapNotNull { it.lang?.takeIf { s -> s.isNotBlank() } }.distinct().size > 1) {
+                            DetailActionIcon(LpIcons.audio, "音轨", actionTint) {
+                                sheet = "audio"
                             }
-                            if (ver != null && ver.of("Subtitle").isNotEmpty()) {
-                                DetailActionIcon(LpIcons.sub, "字幕", actionTint) {
-                                    sheet = "sub"
-                                }
+                        }
+                        if (ver != null && ver.of("Subtitle").isNotEmpty()) {
+                            DetailActionIcon(LpIcons.sub, "字幕", actionTint) {
+                                sheet = "sub"
                             }
-                            DetailActionIcon(LpIcons.download, "下载", actionTint) {
-                                scope.launch {
-                                    runCatching {
-                                        app.call("download.enqueue", args("item_id" to actionItemId))
-                                    }.onSuccess {
-                                        app.toast("已加入下载队列", xyz.linplayer.app.data.ToastKind.Ok)
-                                    }.onFailure { app.report(it) }
-                                }
+                        }
+                        DetailActionIcon(LpIcons.download, "下载", actionTint) {
+                            scope.launch {
+                                runCatching {
+                                    app.call("download.enqueue", args("item_id" to actionItemId))
+                                }.onSuccess {
+                                    app.toast("已加入下载队列", xyz.linplayer.app.data.ToastKind.Ok)
+                                }.onFailure { app.report(it) }
+                            }
+                        }
+                    }
+                    if (wide) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = Sp.x8),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        ) {
+                            VidHubPlayButton(
+                                title = if (playReady) primaryTitle else "正在加载分集…",
+                                subtitle = if (playReady) primarySub else null,
+                                m = Modifier.width(264.dp),
+                                onLongClick = { if (playReady) toPlayer(playTarget, xyz.linplayer.app.data.UiPrefs.otherEngine()) },
+                                onClick = { if (playReady) toPlayer(playTarget, null) },
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                actionIcons()
+                            }
+                        }
+                    } else {
+                        Column(
+                            Modifier.fillMaxWidth().padding(top = Sp.x10),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            // VidHub 标志性大胶囊双行主播放按钮（大气磨砂柔白质感，无割裂分块）
+                            VidHubPlayButton(
+                                title = if (playReady) primaryTitle else "正在加载分集…",
+                                subtitle = if (playReady) primarySub else null,
+                                m = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                                onLongClick = { if (playReady) toPlayer(playTarget, xyz.linplayer.app.data.UiPrefs.otherEngine()) },
+                                onClick = { if (playReady) toPlayer(playTarget, null) },
+                            )
+
+                            Spacer(Modifier.height(12.dp))
+
+                            // 轻盈图标操作栏（收藏 / 已看 / 下载 / 版本与音轨字幕选择）
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(26.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                actionIcons()
                             }
                         }
                     }
@@ -898,8 +925,14 @@ private fun VidHubDetailHead(
         resCodec,
     ).joinToString(" · ")
 
-    val artTopPad = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.27f)
-        .dp.coerceIn(220.dp, 265.dp)
+    val wide = xyz.linplayer.app.ui.components.isTabletLandscape()
+    val artTopPad = if (wide) {
+        (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.22f)
+            .dp.coerceIn(120.dp, 185.dp)
+    } else {
+        (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.27f)
+            .dp.coerceIn(220.dp, 265.dp)
+    }
 
     Box(Modifier.fillMaxWidth()) {
         Box(
@@ -922,14 +955,36 @@ private fun VidHubDetailHead(
                     )
                 )
             )
+            if (wide) {
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.horizontalGradient(
+                            0.00f to toneBg.copy(alpha = 0.86f),
+                            0.42f to toneBg.copy(alpha = 0.46f),
+                            0.72f to Color.Transparent,
+                        )
+                    )
+                )
+            }
         }
 
         Column(
-            Modifier.fillMaxWidth()
-                .padding(top = artTopPad, start = Sp.x20, end = Sp.x20, bottom = Sp.x8),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            if (wide) {
+                Modifier.fillMaxWidth()
+                    .padding(top = artTopPad, start = 28.dp, end = 28.dp, bottom = 12.dp)
+            } else {
+                Modifier.fillMaxWidth()
+                    .padding(top = artTopPad, start = Sp.x20, end = Sp.x20, bottom = Sp.x8)
+            },
+            horizontalAlignment = if (wide) Alignment.Start else Alignment.CenterHorizontally,
         ) {
-            DetailArtTitle(logoUrl, mainTitle)
+            DetailArtTitle(
+                logoUrl,
+                mainTitle,
+                align = if (wide) Alignment.Start else Alignment.CenterHorizontally,
+                maxW = if (wide) 340f else 275f,
+                maxH = if (wide) 92f else 84f,
+            )
 
             if (isEpisode || ep != null) {
                 Spacer(Modifier.height(6.dp))
@@ -948,7 +1003,7 @@ private fun VidHubDetailHead(
                         color = Color.White.copy(alpha = 0.94f),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
+                        textAlign = if (wide) TextAlign.Start else TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -962,7 +1017,7 @@ private fun VidHubDetailHead(
                     color = Color.White.copy(alpha = 0.94f),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Center,
+                    textAlign = if (wide) TextAlign.Start else TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -973,7 +1028,7 @@ private fun VidHubDetailHead(
                     metaLine2,
                     color = Color.White.copy(alpha = 0.72f),
                     fontSize = 11.5.sp,
-                    textAlign = TextAlign.Center,
+                    textAlign = if (wide) TextAlign.Start else TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -983,12 +1038,18 @@ private fun VidHubDetailHead(
 }
 
 @Composable
-private fun DetailArtTitle(logoUrl: String?, fallback: String) {
+private fun DetailArtTitle(
+    logoUrl: String?,
+    fallback: String,
+    align: Alignment.Horizontal = Alignment.CenterHorizontally,
+    maxW: Float = 275f,
+    maxH: Float = 84f,
+) {
     val painter = rememberAsyncImagePainter(model = logoUrl, filterQuality = FilterQuality.High)
     val st by painter.state.collectAsState()
     val sz = painter.intrinsicSize
     if (st is AsyncImagePainter.State.Success) {
-        val (w, h) = artLogoSize(sz.width, sz.height, 275f, 84f)
+        val (w, h) = artLogoSize(sz.width, sz.height, maxW, maxH)
         androidx.compose.foundation.Image(
             painter, fallback, Modifier.size(w.dp, h.dp), contentScale = ContentScale.Fit,
         )
@@ -999,7 +1060,7 @@ private fun DetailArtTitle(logoUrl: String?, fallback: String) {
             fontSize = 26.sp,
             fontWeight = FontWeight.Bold,
             lineHeight = 32.sp,
-            textAlign = TextAlign.Center,
+            textAlign = if (align == Alignment.Start) TextAlign.Start else TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1101,6 +1162,7 @@ private fun VidHubOverview(
     fallbackRating: Double?,
 ) {
     val c = Lp.colors
+    val wide = xyz.linplayer.app.ui.components.isTabletLandscape()
     var expand by remember { mutableStateOf(false) }
     val displayText = remember(text, leadTitle) {
         val body = text?.trim().orEmpty()
@@ -1108,14 +1170,22 @@ private fun VidHubOverview(
         else if (!leadTitle.isNullOrBlank() && !body.startsWith("「")) "「$leadTitle」 $body"
         else body
     }
-    Column(Modifier.fillMaxWidth().padding(start = Sp.x20, end = Sp.x20, top = Sp.x12)) {
+    Column(
+        if (wide) {
+            Modifier.padding(start = 12.dp, end = 12.dp, top = Sp.x12)
+                .widthIn(max = 680.dp)
+                .fillMaxWidth()
+        } else {
+            Modifier.fillMaxWidth().padding(start = Sp.x20, end = Sp.x20, top = Sp.x12)
+        }
+    ) {
         if (displayText.isNotEmpty()) {
             Text(
                 displayText,
                 Modifier.fillMaxWidth().pressable(onClick = { expand = !expand }),
                 color = if (c.isDark) Color.White.copy(alpha = 0.86f) else c.fg2,
-                fontSize = 13.sp,
-                lineHeight = 19.5.sp,
+                fontSize = if (wide) 13.5.sp else 13.sp,
+                lineHeight = if (wide) 20.5.sp else 19.5.sp,
                 maxLines = if (expand) Int.MAX_VALUE else 3,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1127,6 +1197,7 @@ private fun VidHubOverview(
                 fallbackRating = fallbackRating,
                 modifier = Modifier.fillMaxWidth(),
                 textColor = if (c.isDark) Color.White.copy(alpha = 0.90f) else c.fg.copy(alpha = 0.88f),
+                horizontalAlignment = if (wide) Alignment.Start else Alignment.CenterHorizontally,
             )
         }
     }

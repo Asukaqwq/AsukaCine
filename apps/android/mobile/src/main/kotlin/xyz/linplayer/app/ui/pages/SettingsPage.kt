@@ -58,7 +58,13 @@ import xyz.linplayer.app.data.str
 import xyz.linplayer.app.ui.Route
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import xyz.linplayer.app.ui.components.BtnKind
 import xyz.linplayer.app.ui.components.LpDialog
@@ -105,11 +111,128 @@ fun SettingsPage(nav: NavController) {
     val app = LocalApp.current
     val c = Lp.colors
     val session by app.session.collectAsStateWithLifecycle()
+    val wide = xyz.linplayer.app.ui.components.isTabletLandscape()
     LongShotTarget(list)
 
     val bottomPad = androidx.compose.foundation.layout.WindowInsets.navigationBars
         .asPaddingValues().calculateBottomPadding() +
         xyz.linplayer.app.ui.components.LocalTabClearance.current + Sp.x26
+
+    if (wide) {
+        var selectedGroup by xyz.linplayer.app.data.keepState("settings.tablet.group") { "appearance" }
+        val detailList = rememberLazyListState()
+        LaunchedEffect(selectedGroup) {
+            if (detailList.firstVisibleItemIndex > 0 || detailList.firstVisibleItemScrollOffset > 0) {
+                runCatching { detailList.scrollToItem(0) }
+            }
+        }
+        val activeTitle = settingsGroupTitle(selectedGroup)
+        val openGroup: (String) -> Unit = { selectedGroup = it }
+
+        Row(Modifier.fillMaxSize().background(c.bg)) {
+            LazyColumn(
+                Modifier.width(304.dp).fillMaxHeight(),
+                state = list,
+                contentPadding = PaddingValues(bottom = bottomPad),
+            ) {
+                item("status-pad") {
+                    Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+                }
+                item("big-title") {
+                    Text(
+                        "设置",
+                        Modifier.padding(start = Sp.x20, end = Sp.x16, top = Sp.x12, bottom = Sp.x12),
+                        color = c.fg,
+                        fontSize = 26.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    )
+                }
+                item("server-card") {
+                    val srvName = session?.userName?.takeIf { it.isNotBlank() }?.let { "当前账号 · $it" } ?: "媒体服务器"
+                    val srvUrl = session?.server?.takeIf { it.isNotBlank() } ?: "点击管理或添加 Emby 服务器"
+                    Panel(Modifier.padding(horizontal = Sp.x12)) {
+                        LpCell(
+                            label = srvName,
+                            sub = srvUrl,
+                            icon = LpIcons.server,
+                            iconBg = androidx.compose.ui.graphics.Color(0xFF30D158),
+                            value = "切换",
+                        ) { nav.navigate(Route.Servers) }
+                    }
+                }
+                item("g1") { GroupLabel("媒体与播放") }
+                item("p1") {
+                    Panel(Modifier.padding(horizontal = Sp.x12)) {
+                        TabletSettingsRow("外观与主题", LpIcons.image, androidx.compose.ui.graphics.Color(0xFFAF52DE), selectedGroup == "appearance") { openGroup("appearance") }
+                        Hairline(indent = 52.dp)
+                        TabletSettingsRow("播放器", LpIcons.play, androidx.compose.ui.graphics.Color(0xFF0A84FF), selectedGroup == "player") { openGroup("player") }
+                        Hairline(indent = 52.dp)
+                        TabletSettingsRow("弹幕", LpIcons.danmaku, androidx.compose.ui.graphics.Color(0xFF32ADE6), selectedGroup == "danmaku") { openGroup("danmaku") }
+                        Hairline(indent = 52.dp)
+                        TabletSettingsRow("mpv 配置", LpIcons.file, androidx.compose.ui.graphics.Color(0xFF5856D6), selectedGroup == "mpvconf") { openGroup("mpvconf") }
+                        Hairline(indent = 52.dp)
+                        TabletSettingsRow("截屏", LpIcons.camera, androidx.compose.ui.graphics.Color(0xFFFF9F0A), selectedGroup == "shot") { openGroup("shot") }
+                    }
+                }
+                item("g2") { GroupLabel("网络与存储") }
+                item("p2") {
+                    Panel(Modifier.padding(horizontal = Sp.x12)) {
+                        TabletSettingsRow("多线程加载", LpIcons.cloud, androidx.compose.ui.graphics.Color(0xFF30B0C7), selectedGroup == "prefetch") { openGroup("prefetch") }
+                        Hairline(indent = 52.dp)
+                        TabletSettingsRow("存储与缓存", LpIcons.folder, androidx.compose.ui.graphics.Color(0xFFFF6B35), selectedGroup == "storage") { openGroup("storage") }
+                    }
+                }
+                item("g3") { GroupLabel("数据与账号") }
+                item("p3") {
+                    Panel(Modifier.padding(horizontal = Sp.x12)) {
+                        TabletSettingsRow("备份与还原", LpIcons.sync, androidx.compose.ui.graphics.Color(0xFF34C759), selectedGroup == "backup") { openGroup("backup") }
+                        Hairline(indent = 52.dp)
+                        TabletSettingsRow("Trakt / Bangumi 账号", LpIcons.version, androidx.compose.ui.graphics.Color(0xFFFF2D55), selectedGroup == "sync") { openGroup("sync") }
+                        Hairline(indent = 52.dp)
+                        TabletSettingsRow("已屏蔽的内容", LpIcons.lock, androidx.compose.ui.graphics.Color(0xFFFF453A), selectedGroup == "blocked") { openGroup("blocked") }
+                    }
+                }
+                item("g4") { GroupLabel("系统") }
+                item("p4") {
+                    Panel(Modifier.padding(horizontal = Sp.x12)) {
+                        TabletSettingsRow("关于", LpIcons.info, androidx.compose.ui.graphics.Color(0xFF8E8E93), selectedGroup == "about") { openGroup("about") }
+                    }
+                }
+            }
+
+            Box(Modifier.width(xyz.linplayer.app.ui.theme.Dim.hairline).fillMaxHeight().background(c.line))
+
+            Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
+                LazyColumn(
+                    Modifier.widthIn(max = 720.dp).fillMaxSize(),
+                    state = detailList,
+                    contentPadding = PaddingValues(bottom = bottomPad),
+                ) {
+                    item("r-status") {
+                        Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+                    }
+                    item("r-title") {
+                        Text(
+                            activeTitle,
+                            Modifier.padding(start = Sp.x20, end = Sp.x20, top = Sp.x16, bottom = Sp.x6),
+                            color = c.fg,
+                            fontSize = 22.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        )
+                    }
+                    item("r-body") {
+                        SettingsGroupBody(selectedGroup)
+                    }
+                    val anchor = settingsGroupAnchor(selectedGroup)
+                    if (anchor != null) item("r-plugins") {
+                        xyz.linplayer.app.ui.plugin.PhonePluginSections(anchor)
+                    }
+                    item("r-tail") { Spacer(Modifier.height(Sp.x34)) }
+                }
+            }
+        }
+        return
+    }
 
     Box(Modifier.fillMaxSize().background(c.bg)) {
         LazyColumn(
@@ -231,56 +354,88 @@ private fun GroupLabel(t: String) =
         fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
     )
 
+@Composable
+private fun TabletSettingsRow(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconBg: androidx.compose.ui.graphics.Color,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = Lp.colors
+    val bg = if (selected) c.accDim else androidx.compose.ui.graphics.Color.Transparent
+    Box(
+        Modifier.fillMaxWidth()
+            .background(bg)
+            .let { it }
+    ) {
+        LpCell(
+            label = label,
+            icon = icon,
+            iconBg = iconBg,
+            arrow = false,
+            onClick = onClick,
+        )
+    }
+}
+
+private fun settingsGroupTitle(group: String): String = when (group) {
+    "appearance" -> "外观与主题"; "player" -> "播放器"; "shot" -> "截屏"
+    "mpvconf" -> "mpv 配置"; "danmaku" -> "弹幕"
+    "backup" -> "备份与还原"
+    "prefetch" -> "多线程加载"
+    "blocked" -> "已屏蔽的内容"; "storage" -> "存储与缓存"
+    "sync" -> "Trakt / Bangumi 账号"
+    "update" -> "更新"; else -> "关于"
+}
+
+private fun settingsGroupAnchor(group: String): String? = when (group) {
+    "appearance" -> "settings.appearance"; "player" -> "settings.playback"
+    "danmaku" -> "settings.danmaku"; "storage" -> "settings.storage"
+    "about" -> "settings.about"; else -> null
+}
+
+@Composable
+private fun SettingsGroupBody(group: String) {
+    when (group) {
+        "appearance" -> AppearancePanel()
+        "player" -> PlayerPrefsPanel()
+        "shot" -> ShotPanel()
+        "mpvconf" -> MpvConfPanel()
+        "danmaku" -> DanmakuSettingsPanel()
+        "backup" -> BackupPanel()
+        "prefetch" -> PrefetchPanel()
+        "blocked" -> BlockedPanel()
+        "storage" -> StoragePanel()
+        "sync" -> SyncAccountsPanel()
+        "update" -> UpdatePanel()
+        else -> AboutPanel()
+    }
+}
+
 /** 设置二级页。各面板**进入时各自拉自己的配置**;同一面板里的多个请求**必须并发**。 */
 @Composable
 fun SettingsSubPage(nav: NavController, entry: NavBackStackEntry) {
     val route = entry.toRoute<Route.SettingsSub>()
-    val app = LocalApp.current
-    val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
     // 截长屏认的就是这个滚动容器(设置里开了才画按钮,见 LongShot)
     LongShotTarget(list)
 
-
-    val title = when (route.group) {
-        "appearance" -> "外观"; "player" -> "播放器"; "shot" -> "截屏"
-        "mpvconf" -> "mpv 配置"; "danmaku" -> "弹幕"
-        "backup" -> "备份与还原"
-        "prefetch" -> "多线程加载"
-        "blocked" -> "已屏蔽的内容"; "storage" -> "存储与数据目录"
-        "sync" -> "Trakt / Bangumi 账号"
-        "update" -> "更新"; else -> "关于"
-    }
+    val title = settingsGroupTitle(route.group)
 
     LpScaffold(title, subtitle = "设置", onBack = { nav.popBackStack() },
         scrolled = rememberScrolled(list)) { pad ->
-        LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
-            item("body") {
-                when (route.group) {
-                    "appearance" -> AppearancePanel()
-                    "player" -> PlayerPrefsPanel()
-                    "shot" -> ShotPanel()
-                    "mpvconf" -> MpvConfPanel()
-                    "danmaku" -> DanmakuSettingsPanel()
-                    "backup" -> BackupPanel()
-                    "prefetch" -> PrefetchPanel()
-                    "blocked" -> BlockedPanel()
-                    "storage" -> StoragePanel()
-                    "sync" -> SyncAccountsPanel()
-                    "update" -> UpdatePanel()
-                    else -> AboutPanel()
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), list, contentPadding = pad) {
+                item("body") {
+                    SettingsGroupBody(route.group)
                 }
+                val anchor = settingsGroupAnchor(route.group)
+                if (anchor != null) item("plugins-sections") {
+                    xyz.linplayer.app.ui.plugin.PhonePluginSections(anchor)
+                }
+                item("tail") { Spacer(Modifier.height(Sp.x34)) }
             }
-            // SPEC 20.3 只给了这几页锚点名;截屏 / mpv 配置 / 备份这些本来就不在那张表里
-            val anchor = when (route.group) {
-                "appearance" -> "settings.appearance"; "player" -> "settings.playback"
-                "danmaku" -> "settings.danmaku"; "storage" -> "settings.storage"
-                "about" -> "settings.about"; else -> null
-            }
-            if (anchor != null) item("plugins-sections") {
-                xyz.linplayer.app.ui.plugin.PhonePluginSections(anchor)
-            }
-            item("tail") { Spacer(Modifier.height(Sp.x34)) }
         }
     }
 }

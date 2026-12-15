@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -335,7 +336,12 @@ fun DownloadsPage(nav: NavController) {
                 "下载队列是空的",
                 "详情页的长按菜单里可以整部或单集入队。下好的文件离线也能播。",
                 LpIcons.download,
-            ) else LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
+            ) else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                LazyColumn(
+                    Modifier.widthIn(max = 800.dp).fillMaxSize(),
+                    list,
+                    contentPadding = pad,
+                ) {
                 items(tasks, key = { it.id }) { t ->
                     val statusLabel = when (t.status) {
                         "downloading" -> listOf("${(t.progress * 100).toInt()}%", t.speed).filter { it.isNotEmpty() }.joinToString(" · ")
@@ -396,6 +402,7 @@ fun DownloadsPage(nav: NavController) {
                         }
                     }
                 }
+            }
             }
         }
     }
