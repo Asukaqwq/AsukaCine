@@ -1105,7 +1105,7 @@ export component PlayerOverlayWindow inherits Window {
         Rectangle {
             property <bool> shown: root.skip-prompt-text != "";
             property <length> rest-y: root.bottom-bar-visible ? (parent.height - 134px) : (parent.height - 58px);
-            x: parent.width - self.width - (root.drawer-open ? (root.drawer-w + 20px) : 24px);
+            x: parent.width - self.width - (root.drawer-open ? (root.drawer-w + 28px) : 24px);
             y: shown ? rest-y : (rest-y + 10px);
             height: 40px;
             width: sk-r.preferred-width;
@@ -1168,11 +1168,11 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 顶部通栏无框影院渐变栏（告别割裂双浮窗；取消 width 逐帧重排确保抽屉滑出丝滑满帧）──
+        // ── 顶部通栏无框影院渐变栏（固定全宽，不因右侧浮层展开而被挤压位移）──
         Rectangle {
             x: 0px;
             y: 0px;
-            width: parent.width - (root.drawer-open ? root.drawer-w : 0px);
+            width: parent.width;
             height: 76px;
             background: @linear-gradient(180deg, #000000C8 0%, #0000005C 58%, #00000000 100%);
             opacity: root.top-bar-visible ? 1.0 : 0.0;
@@ -1321,42 +1321,27 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 右侧通高贴边影院抽屉（纯 GPU 位移 + 零高斯模糊阴影 + 零 saveLayer 离屏合成，丝滑满帧）──
+        // ── 右侧悬浮影院面板（浮于画面之上、位于顶栏与底栏之间，绝不挤压窗控与底部按钮；纯 GPU 位移零模糊阴影）──
         Rectangle {
-            property <length> drawer-x: root.drawer-open ? (parent.width - root.drawer-w) : (parent.width + 24px);
-            x: self.drawer-x - 24px;
-            y: 0px;
-            width: root.drawer-w + 24px;
-            height: parent.height;
+            property <length> drawer-x: root.drawer-open ? (parent.width - root.drawer-w - 14px) : (parent.width + 16px);
+            x: self.drawer-x;
+            y: 58px;
+            width: root.drawer-w;
+            height: max(180px, parent.height - 160px);
             background: transparent;
-            visible: self.drawer-x < parent.width + 20px;
+            visible: self.drawer-x < parent.width + 12px;
             animate drawer-x { duration: 190ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
 
-            // 左侧 24px 零开销 GPU 线性渐变柔影（替代极度吃帧率的 28px drop-shadow-blur）
             Rectangle {
                 x: 0px;
                 y: 0px;
-                width: 24px;
+                width: parent.width;
                 height: parent.height;
-                background: @linear-gradient(90deg, #00000000 0%, #00000066 100%);
-            }
-
-            Rectangle {
-                x: 24px;
-                y: 0px;
-                width: root.drawer-w;
-                height: parent.height;
+                border-radius: 14px;
                 background: #0A0C12F2;
+                border-width: 1px;
+                border-color: #FFFFFF22;
                 clip: true;
-
-            // 左侧柔和分隔线
-            Rectangle {
-                x: 0px;
-                y: 0px;
-                width: 1px;
-                height: parent.height;
-                background: #FFFFFF1A;
-            }
 
             TouchArea {
                 width: 100%;
@@ -2653,7 +2638,7 @@ export component PlayerOverlayWindow inherits Window {
             property <bool> show-mini: root.seek-hud-visible && !root.bottom-bar-visible;
             x: 0px;
             y: parent.height - 3px;
-            width: parent.width - (root.drawer-open ? root.drawer-w : 0px);
+            width: parent.width;
             height: 3px;
             background: #FFFFFF22;
             opacity: show-mini ? 0.96 : 0.0;
@@ -2686,7 +2671,7 @@ export component PlayerOverlayWindow inherits Window {
 
         Rectangle {
             property <bool> show-mini: root.seek-hud-visible && !root.bottom-bar-visible && root.seek-hud-text != "";
-            x: (parent.width - (root.drawer-open ? root.drawer-w : 0px) - self.width) / 2;
+            x: (parent.width - self.width) / 2;
             y: show-mini ? (parent.height - 46px) : (parent.height - 38px);
             height: 32px;
             width: seek-pill-row.preferred-width;
@@ -2715,11 +2700,11 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 底部无框影院渐变控制区（取消 width 逐帧重排，保证抽屉展开丝滑无卡顿）──
+        // ── 底部无框影院渐变控制区（固定全宽，不因右侧浮层展开而位移）──
         Rectangle {
             x: 0px;
             y: root.bottom-bar-visible ? (parent.height - 116px) : (parent.height - 108px);
-            width: parent.width - (root.drawer-open ? root.drawer-w : 0px);
+            width: parent.width;
             height: 116px;
             background: @linear-gradient(180deg, #00000000 0%, #0000006B 36%, #000000D6 100%);
             opacity: root.bottom-bar-visible ? 1.0 : 0.0;
