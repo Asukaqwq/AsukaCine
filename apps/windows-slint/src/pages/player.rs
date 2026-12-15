@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -397,6 +397,19 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
     Ok(())
 }
 
+const DRAWER_EP_PAGE_SIZE: usize = 30;
+
+#[derive(Clone)]
+struct DrawerEpisodeEntry {
+    id: String,
+    index_label: String,
+    name: String,
+    duration: String,
+    played: bool,
+    current: bool,
+    thumb_url: Option<String>,
+}
+
 pub struct PlayerController {
     host: Mutex<VideoSurfaceHost>,
     host_ui: Option<slint::Weak<PlayerHostWindow>>,
@@ -416,6 +429,10 @@ pub struct PlayerController {
     /// 左上角实时统计浮层显隐与后台 1Hz 轮询保护标志
     stats_visible: Arc<AtomicBool>,
     stats_loop_running: Arc<AtomicBool>,
+    /// 选集抽屉全量数据（前端仅渲染当前 30 集切片，彻底消除隐藏节点空白与长剧集卡顿）
+    drawer_all_episodes: Arc<RwLock<Vec<DrawerEpisodeEntry>>>,
+    /// 选集抽屉分页切换版本号，防旧页缩略图异步回调串页写入
+    drawer_ep_gen: Arc<AtomicU64>,
 }
 
 impl PlayerController {
@@ -504,6 +521,8 @@ impl PlayerController {
             pending_exit_stop_pos: Mutex::new(None),
             stats_visible: Arc::new(AtomicBool::new(false)),
             stats_loop_running: Arc::new(AtomicBool::new(false)),
+            drawer_all_episodes: Arc::new(RwLock::new(Vec::new())),
+            drawer_ep_gen: Arc::new(AtomicU64::new(0)),
         });
 
         // 播放 / 暂停
@@ -809,7 +828,16 @@ impl PlayerController {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_play_episode_id(move |id| {
-                ctrl_c.play_item(&ctx, id.into());
+                let id_s: String = id.into();
+                ctrl_c.mark_active_drawer_episode(&ctx, &id_s);
+                ctrl_c.play_item(&ctx, id_s);
+            });
+        }
+        {
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_select_drawer_ep_page(move |pg| {
+                ctrl_c.apply_drawer_episode_page(&ctx, pg.max(0) as usize, false);
             });
         }
 
@@ -1817,7 +1845,9 @@ impl PlayerController {
                         ov.invoke_focus_player();
                     }
                 }
-                if t == "lines" {
+                if t == "episodes" {
+                    ctrl_c.focus_current_episode_page(&ctx);
+                } else if t == "lines" {
                     ctrl_c.refresh_and_probe_lines(&ctx);
                 } else if t == "quality" {
                     ctrl_c.refresh_shader_level(&ctx);
@@ -2544,6 +2574,8 @@ impl PlayerController {
                 } else if movie_parts.len() > 1 {
                     // #68: 多 CD 电影装入分段队列，支持选段播放与 CD1 播完自动连播 CD2
                     ctrl_meta.load_parts_drawer(&ctx_meta, &sess_meta, &movie_parts, &item_meta);
+                } else {
+                    ctrl_meta.clear_episode_drawer();
                 }
 
                 if !dm_title.is_empty() {
@@ -3595,6 +3627,192 @@ impl PlayerController {
         });
     }
 
+    fn clear_episode_drawer(&self) {
+        self.drawer_all_episodes.write().unwrap().clear();
+        let my_gen = self.drawer_ep_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let ep_gen = Arc::clone(&self.drawer_ep_gen);
+        let ov_weak = self.overlay.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if ep_gen.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            if let Some(ov) = ov_weak.upgrade() {
+                ov.set_drawer_episodes(ModelRc::from(Rc::new(VecModel::<EpisodeItemData>::default())));
+                ov.set_drawer_ep_total(0);
+                ov.set_drawer_ep_page(0);
+                ov.set_drawer_current_ep_index(-1);
+            }
+        });
+    }
+
+    fn mark_active_drawer_episode(&self, ctx: &AppCtx, item_id: &str) {
+        let target_page = {
+            let mut all = self.drawer_all_episodes.write().unwrap();
+            let mut found = None;
+            for (i, ep) in all.iter_mut().enumerate() {
+                let is_cur = ep.id == item_id;
+                ep.current = is_cur;
+                if is_cur {
+                    found = Some(i);
+                }
+            }
+            found.map(|i| i / DRAWER_EP_PAGE_SIZE)
+        };
+        if let Some(pg) = target_page {
+            self.apply_drawer_episode_page(ctx, pg, true);
+        }
+    }
+
+    fn focus_current_episode_page(&self, ctx: &AppCtx) {
+        let cur_page = {
+            let all = self.drawer_all_episodes.read().unwrap();
+            all.iter()
+                .position(|e| e.current)
+                .map(|i| i / DRAWER_EP_PAGE_SIZE)
+        };
+        let Some(target_page) = cur_page else {
+            return;
+        };
+        let current_shown_page = self
+            .overlay
+            .upgrade()
+            .map(|ov| ov.get_drawer_ep_page())
+            .unwrap_or(-1);
+        if current_shown_page != target_page as i32 {
+            self.apply_drawer_episode_page(ctx, target_page, true);
+        } else if let Some(ov) = self.overlay.upgrade() {
+            ov.invoke_scroll_to_current_episode();
+        }
+    }
+
+    fn apply_drawer_episode_page(&self, ctx: &AppCtx, page: usize, auto_scroll: bool) {
+        let (total, clamped_page, slice, local_cur_idx) = {
+            let all = self.drawer_all_episodes.read().unwrap();
+            let total = all.len();
+            if total == 0 {
+                (0usize, 0usize, Vec::new(), -1i32)
+            } else {
+                let page_count = (total + DRAWER_EP_PAGE_SIZE - 1) / DRAWER_EP_PAGE_SIZE;
+                let clamped = page.min(page_count.saturating_sub(1));
+                let start = clamped * DRAWER_EP_PAGE_SIZE;
+                let end = (start + DRAWER_EP_PAGE_SIZE).min(total);
+                let slice = all[start..end].to_vec();
+                let local_cur = slice
+                    .iter()
+                    .position(|e| e.current)
+                    .map(|i| i as i32)
+                    .unwrap_or(-1);
+                (total, clamped, slice, local_cur)
+            }
+        };
+
+        let my_gen = self.drawer_ep_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut prefilled: Vec<(DrawerEpisodeEntry, Option<images::DecodedImage>)> =
+            Vec::with_capacity(slice.len());
+        let mut missing_urls: Vec<(usize, String)> = Vec::new();
+        for (local_idx, ep) in slice.into_iter().enumerate() {
+            let cached = if let Some(ref u) = ep.thumb_url {
+                match images::try_cached_best(u, 180) {
+                    Some(images::CachedMatch::Exact(d)) => Some(d),
+                    Some(images::CachedMatch::Preview(d)) => {
+                        missing_urls.push((local_idx, u.clone()));
+                        Some(d)
+                    }
+                    None => {
+                        missing_urls.push((local_idx, u.clone()));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            prefilled.push((ep, cached));
+        }
+
+        if local_cur_idx >= 0 {
+            let cur_u = local_cur_idx as usize;
+            missing_urls.sort_by_key(|(idx, _)| idx.abs_diff(cur_u));
+        }
+
+        let ov_weak = self.overlay.clone();
+        let ep_gen_ui = Arc::clone(&self.drawer_ep_gen);
+        let _ = slint::invoke_from_event_loop(move || {
+            if ep_gen_ui.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            if let Some(ov) = ov_weak.upgrade() {
+                let rows: Vec<EpisodeItemData> = prefilled
+                    .into_iter()
+                    .map(|(ep, dec)| {
+                        let (thumb, has_thumb) = match dec {
+                            Some(d) => (d.to_slint(), true),
+                            None => (Image::default(), false),
+                        };
+                        EpisodeItemData {
+                            id: SharedString::from(ep.id),
+                            index_label: SharedString::from(ep.index_label),
+                            name: SharedString::from(ep.name),
+                            overview: SharedString::new(),
+                            duration: SharedString::from(ep.duration),
+                            progress: 0.0,
+                            played: ep.played,
+                            current: ep.current,
+                            thumb,
+                            has_thumb,
+                        }
+                    })
+                    .collect();
+                ov.set_drawer_episodes(ModelRc::from(Rc::new(VecModel::from(rows))));
+                ov.set_drawer_ep_total(total as i32);
+                ov.set_drawer_ep_page(clamped_page as i32);
+                ov.set_drawer_current_ep_index(local_cur_idx);
+                if ov.get_drawer_tab().as_str() == "episodes" {
+                    if auto_scroll {
+                        ov.invoke_scroll_to_current_episode();
+                    } else {
+                        ov.invoke_reset_drawer_scroll();
+                    }
+                }
+            }
+        });
+
+        if !missing_urls.is_empty() {
+            let ov_w = self.overlay.clone();
+            let ep_gen_img = Arc::clone(&self.drawer_ep_gen);
+            images::batch_load_for_indices_scoped(
+                &ctx.core,
+                images::Scope::Global,
+                images::Priority::Normal,
+                missing_urls,
+                180,
+                move |local_idx, dec| {
+                    if ep_gen_img.load(Ordering::SeqCst) != my_gen {
+                        return;
+                    }
+                    let ov_w = ov_w.clone();
+                    let ep_gen_inner = Arc::clone(&ep_gen_img);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if ep_gen_inner.load(Ordering::SeqCst) != my_gen {
+                            return;
+                        }
+                        if let Some(ov) = ov_w.upgrade() {
+                            let model = ov.get_drawer_episodes();
+                            if let Some(vm) =
+                                model.as_any().downcast_ref::<VecModel<EpisodeItemData>>()
+                            {
+                                if let Some(mut row) = vm.row_data(local_idx) {
+                                    row.thumb = dec.to_slint();
+                                    row.has_thumb = true;
+                                    vm.set_row_data(local_idx, row);
+                                }
+                            }
+                        }
+                    });
+                },
+            );
+        }
+    }
+
     fn load_episode_drawer(
         &self,
         ctx: &AppCtx,
@@ -3605,11 +3823,11 @@ impl PlayerController {
         // 分页拉满全季分集（最多 2000 集），彻底解决超长剧集 40 集截断和自动连播中断问题
         let arr = super::fetch_all_season_episodes(ctx, sess, parent_id);
         if arr.is_empty() {
+            self.clear_episode_drawer();
             return;
         }
         let mut ids = Vec::with_capacity(arr.len());
-        let mut dtos: Vec<(String, String, String, String, bool, bool)> = Vec::with_capacity(arr.len());
-        let mut urls = Vec::new();
+        let mut entries = Vec::with_capacity(arr.len());
         let mut cur_idx: usize = 0;
         for (i, ep) in arr.iter().enumerate() {
             let id = str_field(ep, "id");
@@ -3630,67 +3848,29 @@ impl PlayerController {
                 cur_idx = i;
             }
             let direct_ep_poster = str_field(ep, "poster_url");
-            if !direct_ep_poster.is_empty() {
-                urls.push((i, direct_ep_poster));
+            let thumb_url = if !direct_ep_poster.is_empty() {
+                Some(direct_ep_poster)
             } else if ep.get("has_primary").and_then(Value::as_bool).unwrap_or(true) {
-                urls.push((i, images::emby_image_url(&sess.server, &id, "Primary")));
-            }
-            dtos.push((id, idx_label, str_field(ep, "name"), dur, played, cur));
+                Some(images::emby_image_url(&sess.server, &id, "Primary"))
+            } else {
+                None
+            };
+            entries.push(DrawerEpisodeEntry {
+                id,
+                index_label: idx_label,
+                name: str_field(ep, "name"),
+                duration: dur,
+                played,
+                current: cur,
+                thumb_url,
+            });
         }
-        // 长剧集优先按距离当前集由近及远加载封面缩略图，兼顾秒开与带宽
-        urls.sort_by_key(|(idx, _)| idx.abs_diff(cur_idx));
-        urls.truncate(80);
         {
             let mut act = self.active_item.write().unwrap();
             act.sibling_ids = ids;
         }
-        let ov_weak = self.overlay.clone();
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ov) = ov_weak.upgrade() {
-                let rows: Vec<EpisodeItemData> = dtos
-                    .into_iter()
-                    .map(|(id, idx_label, name, dur, played, current)| EpisodeItemData {
-                        id: SharedString::from(id),
-                        index_label: SharedString::from(idx_label),
-                        name: SharedString::from(name),
-                        overview: SharedString::new(),
-                        duration: SharedString::from(dur),
-                        progress: 0.0,
-                        played,
-                        current,
-                        thumb: Image::default(),
-                        has_thumb: false,
-                    })
-                    .collect();
-                ov.set_drawer_episodes(ModelRc::from(Rc::new(VecModel::from(rows))));
-                ov.set_drawer_current_ep_index(cur_idx as i32);
-                if ov.get_drawer_tab().as_str() == "episodes" {
-                    ov.invoke_scroll_to_current_episode();
-                }
-            }
-        });
-        let ov_w = self.overlay.clone();
-        images::batch_load_for_indices_scoped(
-            &ctx.core,
-            images::Scope::Global,
-            images::Priority::Normal,
-            urls,
-            180,
-            move |idx, dec| {
-            let ov_w = ov_w.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ov) = ov_w.upgrade() {
-                    let model = ov.get_drawer_episodes();
-                    if let Some(vm) = model.as_any().downcast_ref::<VecModel<EpisodeItemData>>() {
-                        if let Some(mut row) = vm.row_data(idx) {
-                            row.thumb = dec.to_slint();
-                            row.has_thumb = true;
-                            vm.set_row_data(idx, row);
-                        }
-                    }
-                }
-            });
-        });
+        *self.drawer_all_episodes.write().unwrap() = entries;
+        self.apply_drawer_episode_page(ctx, cur_idx / DRAWER_EP_PAGE_SIZE, true);
     }
 
     /// #68: 多 CD / 多分段电影装入播放器的选集/分段抽屉与连播队列。
@@ -3702,9 +3882,8 @@ impl PlayerController {
         current_id: &str,
     ) {
         let mut ids = Vec::with_capacity(parts.len());
-        let mut dtos: Vec<(String, String, String, String, bool, bool)> =
-            Vec::with_capacity(parts.len());
-        let mut urls = Vec::new();
+        let mut entries = Vec::with_capacity(parts.len());
+        let mut cur_idx: usize = 0;
         for (i, part) in parts.iter().enumerate() {
             let id = str_field(part, "id");
             ids.push(id.clone());
@@ -3722,68 +3901,30 @@ impl PlayerController {
             let dur = if mins > 0 { format!("{mins} 分钟") } else { String::new() };
             let played = part.get("played").and_then(Value::as_bool).unwrap_or(false);
             let cur = id == current_id;
-            if part.get("has_primary").and_then(Value::as_bool).unwrap_or(true) {
-                urls.push((i, images::emby_image_url(&sess.server, &id, "Primary")));
+            if cur {
+                cur_idx = i;
             }
-            dtos.push((id, idx_label, name, dur, played, cur));
+            let thumb_url = if part.get("has_primary").and_then(Value::as_bool).unwrap_or(true) {
+                Some(images::emby_image_url(&sess.server, &id, "Primary"))
+            } else {
+                None
+            };
+            entries.push(DrawerEpisodeEntry {
+                id,
+                index_label: idx_label,
+                name,
+                duration: dur,
+                played,
+                current: cur,
+                thumb_url,
+            });
         }
         {
             let mut act = self.active_item.write().unwrap();
             act.sibling_ids = ids;
         }
-        let ov_weak = self.overlay.clone();
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ov) = ov_weak.upgrade() {
-                let part_cur = dtos
-                    .iter()
-                    .position(|d| d.5)
-                    .map(|i| i as i32)
-                    .unwrap_or(-1);
-                let rows: Vec<EpisodeItemData> = dtos
-                    .into_iter()
-                    .map(|(id, idx_label, name, dur, played, current)| EpisodeItemData {
-                        id: SharedString::from(id),
-                        index_label: SharedString::from(idx_label),
-                        name: SharedString::from(name),
-                        overview: SharedString::new(),
-                        duration: SharedString::from(dur),
-                        progress: 0.0,
-                        played,
-                        current,
-                        thumb: Image::default(),
-                        has_thumb: false,
-                    })
-                    .collect();
-                ov.set_drawer_episodes(ModelRc::from(Rc::new(VecModel::from(rows))));
-                ov.set_drawer_current_ep_index(part_cur);
-                if ov.get_drawer_tab().as_str() == "episodes" {
-                    ov.invoke_scroll_to_current_episode();
-                }
-            }
-        });
-        let ov_w = self.overlay.clone();
-        images::batch_load_for_indices_scoped(
-            &ctx.core,
-            images::Scope::Global,
-            images::Priority::Normal,
-            urls,
-            180,
-            move |idx, dec| {
-                let ov_w = ov_w.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ov) = ov_w.upgrade() {
-                        let model = ov.get_drawer_episodes();
-                        if let Some(vm) = model.as_any().downcast_ref::<VecModel<EpisodeItemData>>() {
-                            if let Some(mut row) = vm.row_data(idx) {
-                                row.thumb = dec.to_slint();
-                                row.has_thumb = true;
-                                vm.set_row_data(idx, row);
-                            }
-                        }
-                    }
-                });
-            },
-        );
+        *self.drawer_all_episodes.write().unwrap() = entries;
+        self.apply_drawer_episode_page(ctx, cur_idx / DRAWER_EP_PAGE_SIZE, true);
     }
 
     fn refresh_and_probe_lines(&self, ctx: &AppCtx) {

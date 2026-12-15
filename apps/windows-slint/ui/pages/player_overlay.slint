@@ -637,6 +637,8 @@ export component PlayerOverlayWindow inherits Window {
     in-out property <[ChapterMarkData]> chapters;
     in-out property <[EpisodeItemData]> drawer-episodes;
     in-out property <int> drawer-current-ep-index: -1;
+    in-out property <int> drawer-ep-total: 0;
+    in-out property <int> drawer-ep-page: 0;
     in-out property <[StreamChoiceData]> version-choices;
     in-out property <[ServerLineItem]> drawer-lines;
     in-out property <[InterpLevelData]> drawer-interp-levels;
@@ -655,28 +657,41 @@ export component PlayerOverlayWindow inherits Window {
     private property <bool> is-settings-drawer: root.shown-tab == "quality" || root.shown-tab == "versions" || root.shown-tab == "lines" || root.shown-tab == "more";
     private property <int> settings-seg-idx: root.shown-tab == "versions" ? 1 : (root.shown-tab == "lines" ? 2 : (root.shown-tab == "more" ? 3 : 0));
     private property <length> drawer-w: min(380px, max(280px, root.width - 32px));
-    private property <int> drawer-ep-page: 0;
-    private property <int> drawer-ep-page-count: max(1, floor((root.drawer-episodes.length + 29) / 30));
+    private property <int> drawer-ep-page-count: max(1, floor((root.drawer-ep-total + 29) / 30));
+    private property <bool> has-drawer-subbar: root.is-settings-drawer || (root.shown-tab == "episodes" && root.drawer-ep-page-count > 1);
+    private property <length> drawer-ep-bar-x: 0px;
     // 画面拖拽挪窗状态（左键按下移动超 6px 触发窗口拖动，单击仍为暂停/播放）
     private property <bool> canvas-drag-armed: false;
     private property <bool> canvas-drag-fired: false;
     private property <length> canvas-down-x: 0px;
     private property <length> canvas-down-y: 0px;
 
+    function center-ep-page-bar() {
+        if root.drawer-ep-page-count > 1 {
+            let bar-w = root.drawer-w - 28px;
+            let max-x = max(0px, root.drawer-ep-page-count * 74px - bar-w);
+            let desired-x = max(0px, root.drawer-ep-page * 74px - max(0px, (bar-w - 68px) / 3));
+            root.drawer-ep-bar-x = -min(desired-x, max-x);
+        } else {
+            root.drawer-ep-bar-x = 0px;
+        }
+    }
+
+    public function reset-drawer-scroll() {
+        drawer-scroll.content-y = 0px;
+        root.center-ep-page-bar();
+    }
+
     public function scroll-to-current-episode() {
         if root.drawer-current-ep-index >= 0 && root.drawer-episodes.length > 0 {
-            let pg = floor(root.drawer-current-ep-index / 30);
-            root.drawer-ep-page = pg;
-            let local-idx = root.drawer-current-ep-index - pg * 30;
-            let page-len = min(30, root.drawer-episodes.length - pg * 30);
-            let total-h = page-len * 72px;
+            let total-h = root.drawer-episodes.length * 74px + 12px;
             let max-y = max(0px, total-h - drawer-scroll.height);
-            let desired = max(0px, local-idx * 72px - max(0px, (drawer-scroll.height - 66px) / 3));
+            let desired = max(0px, root.drawer-current-ep-index * 74px - max(0px, (drawer-scroll.height - 66px) / 3));
             drawer-scroll.content-y = -min(desired, max-y);
         } else {
-            root.drawer-ep-page = 0;
             drawer-scroll.content-y = 0px;
         }
+        root.center-ep-page-bar();
     }
 
     changed drawer-tab => {
@@ -692,10 +707,8 @@ export component PlayerOverlayWindow inherits Window {
         }
     }
 
-    changed drawer-current-ep-index => {
-        if root.drawer-tab == "episodes" {
-            root.scroll-to-current-episode();
-        }
+    changed drawer-ep-page => {
+        root.center-ep-page-bar();
     }
 
     callback toggle-pause();
@@ -708,6 +721,7 @@ export component PlayerOverlayWindow inherits Window {
     callback set-temp-boost(bool);
     callback step-episode(int);
     callback play-episode-id(string);
+    callback select-drawer-ep-page(int);
     callback select-track(string, string);
     callback select-secondary-sub(string);
     callback add-external-sub();
@@ -1332,7 +1346,7 @@ export component PlayerOverlayWindow inherits Window {
                 y: 0px;
                 width: root.drawer-w;
                 height: parent.height;
-                background: #0A0C12E8;
+                background: #0A0C12F2;
                 clip: true;
 
             // 左侧柔和分隔线
@@ -1361,7 +1375,7 @@ export component PlayerOverlayWindow inherits Window {
                 x: 1px;
                 y: 0px;
                 width: parent.width - 1px;
-                height: root.is-settings-drawer ? 100px : 56px;
+                height: root.has-drawer-subbar ? 100px : 56px;
                 background: transparent;
 
                 HorizontalLayout {
@@ -1403,6 +1417,13 @@ export component PlayerOverlayWindow inherits Window {
                             color: #FFFFFF;
                             font-size: 15.5px;
                             font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        if root.shown-tab == "episodes" && root.drawer-ep-total > 0: Text {
+                            text: "共 " + root.drawer-ep-total + " 集";
+                            color: #8E929E;
+                            font-size: 12px;
+                            font-weight: 500;
                             vertical-alignment: center;
                         }
                     }
@@ -1474,6 +1495,57 @@ export component PlayerOverlayWindow inherits Window {
                     }
                 }
 
+                // 选集分页区间固定条（30 集一页，支持滚轮横向滑动且不随分集列表滚走）
+                if root.shown-tab == "episodes" && root.drawer-ep-page-count > 1: ep-bar := Rectangle {
+                    x: 14px;
+                    y: 56px;
+                    width: parent.width - 28px;
+                    height: 34px;
+                    clip: true;
+                    background: transparent;
+                    property <length> max-x: max(0px, ep-pg-row.preferred-width - self.width);
+                    property <length> clamped-x: clamp(root.drawer-ep-bar-x, -self.max-x, 0px);
+
+                    TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        scroll-event(ev) => {
+                            root.pointer-activity();
+                            if ep-bar.max-x <= 0px {
+                                return accept;
+                            }
+                            let delta = ev.delta-x != 0px ? ev.delta-x : ev.delta-y;
+                            if delta == 0px {
+                                return accept;
+                            }
+                            root.drawer-ep-bar-x = clamp(ep-bar.clamped-x + delta, -ep-bar.max-x, 0px);
+                            accept
+                        }
+                        pointer-event(ev) => {
+                            if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+                        }
+
+                        ep-pg-row := HorizontalLayout {
+                            x: ep-bar.clamped-x;
+                            y: 2px;
+                            height: 28px;
+                            width: self.preferred-width;
+                            spacing: 6px;
+                            alignment: start;
+                            animate x { duration: 140ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+                            for pg in root.drawer-ep-page-count: OsdChipBtn {
+                                label: (pg * 30 + 1) + "-" + min((pg + 1) * 30, root.drawer-ep-total);
+                                active: root.drawer-ep-page == pg;
+                                btn-height: 28px;
+                                clicked => {
+                                    root.select-drawer-ep-page(pg);
+                                }
+                                hovered-move => { root.pointer-activity(); }
+                            }
+                        }
+                    }
+                }
+
                 Rectangle {
                     y: parent.height - 1px;
                     width: parent.width;
@@ -1484,9 +1556,9 @@ export component PlayerOverlayWindow inherits Window {
 
             drawer-scroll := SmoothScroll {
                 x: 14px;
-                y: root.is-settings-drawer ? 108px : 64px;
+                y: root.has-drawer-subbar ? 108px : 64px;
                 width: parent.width - 28px;
-                height: parent.height - (root.is-settings-drawer ? 118px : 74px);
+                height: parent.height - (root.has-drawer-subbar ? 118px : 74px);
                 content-width: self.width;
                 content-height: pop-col.preferred-height + 20px;
 
@@ -1494,7 +1566,7 @@ export component PlayerOverlayWindow inherits Window {
                     width: parent.width;
                     spacing: 12px;
 
-                    // 1) 选集（30 集分页防卡顿 + 无框 16:9 精致缩略图行）
+                    // 1) 选集（Rust 端真 30 集切片 + 无框 16:9 精致缩略图行，零隐藏占位空白）
                     if root.shown-tab == "episodes": VerticalLayout {
                         spacing: 8px;
                         if root.drawer-episodes.length == 0: DrawerGroupCard {
@@ -1507,103 +1579,81 @@ export component PlayerOverlayWindow inherits Window {
                                 vertical-alignment: center;
                             }
                         }
-                        if root.drawer-ep-page-count > 1: Flickable {
-                            height: 32px;
-                            width: parent.width;
-                            content-height: 32px;
-                            content-width: ep-pg-row.preferred-width;
-                            ep-pg-row := HorizontalLayout {
-                                spacing: 6px;
-                                alignment: start;
-                                for pg in root.drawer-ep-page-count: OsdChipBtn {
-                                    label: (pg * 30 + 1) + "-" + min((pg + 1) * 30, root.drawer-episodes.length);
-                                    active: root.drawer-ep-page == pg;
-                                    btn-height: 28px;
-                                    clicked => {
-                                        root.drawer-ep-page = pg;
-                                        drawer-scroll.content-y = 0px;
+                        for ep in root.drawer-episodes: Rectangle {
+                            height: 66px;
+                            border-radius: 10px;
+                            background: ep.current ? #FFFFFF1D : (ep-ta.has-hover ? #FFFFFF12 : transparent);
+                            animate background { duration: 110ms; }
+                            if ep.current: Rectangle {
+                                x: 2px;
+                                y: 12px;
+                                width: 3px;
+                                height: parent.height - 24px;
+                                border-radius: 1.5px;
+                                background: #E5BC6E;
+                            }
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 10px;
+                                padding-top: 6px;
+                                padding-bottom: 6px;
+                                spacing: 11px;
+                                Rectangle {
+                                    width: 96px;
+                                    height: 54px;
+                                    border-radius: 8px;
+                                    clip: true;
+                                    background: #181B24;
+                                    if ep.has-thumb: Image {
+                                        source: ep.thumb;
+                                        width: 100%;
+                                        height: 100%;
+                                        image-fit: cover;
                                     }
-                                    hovered-move => { root.pointer-activity(); }
+                                    if ep.current: Rectangle {
+                                        x: 4px;
+                                        y: 4px;
+                                        width: 46px;
+                                        height: 17px;
+                                        border-radius: 8.5px;
+                                        background: #0A0C12CC;
+                                        Text {
+                                            text: "播放中";
+                                            color: #E5BC6E;
+                                            font-size: 9.5px;
+                                            font-weight: 700;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 4px;
+                                    Text {
+                                        text: ep.index-label + " · " + ep.name;
+                                        color: ep.current ? #FFFFFF : #EBEBF0;
+                                        font-size: 13px;
+                                        font-weight: ep.current ? 700 : 500;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: ep.current ? "正在播放" : (ep.played ? ("已看完 · " + ep.duration) : ep.duration);
+                                        color: ep.current ? #E5BC6E : (ep.played ? #34D399CC : #8E929E);
+                                        font-size: 11px;
+                                        font-weight: 500;
+                                    }
                                 }
                             }
-                        }
-                        for ep[idx] in root.drawer-episodes: VerticalLayout {
-                            if idx >= root.drawer-ep-page * 30 && idx < (root.drawer-ep-page + 1) * 30: Rectangle {
-                                height: 66px;
-                                border-radius: 10px;
-                                background: ep.current ? #FFFFFF1D : (ep-ta.has-hover ? #FFFFFF12 : transparent);
-                                animate background { duration: 110ms; }
-                                if ep.current: Rectangle {
-                                    x: 2px;
-                                    y: 12px;
-                                    width: 3px;
-                                    height: parent.height - 24px;
-                                    border-radius: 1.5px;
-                                    background: #E5BC6E;
+                            ep-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.play-episode-id(ep.id);
+                                    root.open-drawer("");
                                 }
-                                HorizontalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 10px;
-                                    padding-top: 6px;
-                                    padding-bottom: 6px;
-                                    spacing: 11px;
-                                    Rectangle {
-                                        width: 96px;
-                                        height: 54px;
-                                        border-radius: 8px;
-                                        clip: true;
-                                        background: #181B24;
-                                        if ep.has-thumb: Image {
-                                            source: ep.thumb;
-                                            width: 100%;
-                                            height: 100%;
-                                            image-fit: cover;
-                                        }
-                                        if ep.current: Rectangle {
-                                            x: 4px;
-                                            y: 4px;
-                                            width: 46px;
-                                            height: 17px;
-                                            border-radius: 8.5px;
-                                            background: #0A0C12CC;
-                                            Text {
-                                                text: "播放中";
-                                                color: #E5BC6E;
-                                                font-size: 9.5px;
-                                                font-weight: 700;
-                                                horizontal-alignment: center;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        alignment: center;
-                                        spacing: 4px;
-                                        Text {
-                                            text: ep.index-label + " · " + ep.name;
-                                            color: ep.current ? #FFFFFF : #EBEBF0;
-                                            font-size: 13px;
-                                            font-weight: ep.current ? 700 : 500;
-                                            overflow: elide;
-                                        }
-                                        Text {
-                                            text: ep.current ? "正在播放" : (ep.played ? ("已看完 · " + ep.duration) : ep.duration);
-                                            color: ep.current ? #E5BC6E : (ep.played ? #34D399CC : #8E929E);
-                                            font-size: 11px;
-                                            font-weight: 500;
-                                        }
-                                    }
-                                }
-                                ep-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        root.play-episode-id(ep.id);
-                                        root.open-drawer("");
-                                    }
-                                    pointer-event(ev) => {
-                                        if ev.kind == PointerEventKind.move { root.pointer-activity(); }
-                                    }
+                                pointer-event(ev) => {
+                                    if ev.kind == PointerEventKind.move { root.pointer-activity(); }
                                 }
                             }
                         }
