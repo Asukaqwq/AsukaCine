@@ -80,7 +80,9 @@ fun MediaHubPage(nav: NavController) {
     val activeSource by app.activeSource.collectAsState()
     val curAccVer by app.accountsVersion.collectAsState()
 
-    var views by keepState<Block<List<View>>>("hub.views") { Block.Loading }
+    var views by keepState<Block<List<View>>>("hub.views") {
+        app.peekCached("home:views", 600_000L)?.let { Block.Ok(View.list(it)) } ?: Block.Loading
+    }
     var fetchedScope by keepState<String?>("hub.scope") { null }
     var seenAccVer by keepState("hub.seenAccVer") { curAccVer }
     var reload by remember { mutableStateOf(0) }
@@ -133,7 +135,7 @@ fun MediaHubPage(nav: NavController) {
 
     PullToRefreshBox(
         isRefreshing = refreshing,
-        onRefresh = { refreshing = true; reload++ },
+        onRefresh = { app.bumpViewCoverEpoch(); refreshing = true; reload++ },
         modifier = Modifier.fillMaxSize().background(c.bg),
     ) {
         LazyColumn(
@@ -270,6 +272,7 @@ fun MediaHubPage(nav: NavController) {
 @Composable
 private fun MediaViewCard(view: View, m: Modifier = Modifier, onClick: () -> Unit) {
     val app = LocalApp.current
+    val coverEpoch by app.viewCoverEpoch.collectAsState()
     val c = Lp.colors
     val shape = RoundedCornerShape(14.dp)
     Box(
@@ -279,7 +282,7 @@ private fun MediaViewCard(view: View, m: Modifier = Modifier, onClick: () -> Uni
             .border(Dim.hairline, c.line, shape)
             .pressable(onClick),
     ) {
-        NetImage(app.viewImageUrl(view, 720), view.name, Modifier.fillMaxSize(), corner = 14.dp)
+        NetImage(app.viewImageUrl(view, 720, coverEpoch), view.name, Modifier.fillMaxSize(), corner = 14.dp)
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(

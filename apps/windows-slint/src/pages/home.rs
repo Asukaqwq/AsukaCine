@@ -290,6 +290,7 @@ fn apply_views_to_ui(
     arr: &[Value],
     blocked_ids: &HashSet<String>,
     reset_shelves: bool,
+    force_refresh_covers: bool,
 ) -> Vec<(String, String)> {
     let mut all_views: Vec<(String, String, String, bool, Option<images::DecodedImage>)> = Vec::new();
     let mut visible_views: Vec<(String, String, String, bool, Option<images::DecodedImage>)> =
@@ -307,19 +308,20 @@ fn apply_views_to_ui(
         let blocked = view.get("blocked").and_then(Value::as_bool).unwrap_or(false)
             || blocked_ids.contains(&vid);
         let direct_cover = str_field(view, "poster_url");
+        let primary_tag = str_field(view, "primary_tag");
         let cover_url = if !direct_cover.is_empty() {
             direct_cover
         } else if sess.is_uhd() {
             String::new()
         } else {
-            images::emby_image_url(&sess.server, &vid, "Primary")
+            images::emby_image_url_with_tag(&sess.server, &vid, "Primary", &primary_tag)
         };
 
         let (cached_cover, need_fetch) = if cover_url.is_empty() {
             (None, false)
         } else {
             match images::try_cached_best(&cover_url, 360) {
-                Some(CachedMatch::Exact(dec)) => (Some(dec), false),
+                Some(CachedMatch::Exact(dec)) => (Some(dec), force_refresh_covers),
                 Some(CachedMatch::Preview(dec)) => (Some(dec), true),
                 None => (None, true),
             }
@@ -394,48 +396,53 @@ fn apply_views_to_ui(
             .map(|(a, v, _)| (a, v))
             .collect();
         let ui_weak_cov = ctx.ui.clone();
-        images::batch_load_for_indices_scoped(
-            &ctx.core,
-            Scope::Home,
-            Priority::Primary,
-            cover_urls,
-            360,
-            move |k, decoded| {
-                let Some(&(all_idx, vis_idx)) = cover_map.get(k) else {
+        let on_cover = move |k: usize, decoded: images::DecodedImage| {
+            let Some(&(all_idx, vis_idx)) = cover_map.get(k) else {
+                return;
+            };
+            let ui_w = ui_weak_cov.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = ui_w.upgrade() else {
                     return;
                 };
-                let ui_w = ui_weak_cov.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(ui) = ui_w.upgrade() else {
-                        return;
-                    };
+                if let Some(vm) = ui
+                    .get_library_views()
+                    .as_any()
+                    .downcast_ref::<VecModel<LibraryViewData>>()
+                {
+                    if let Some(mut row) = vm.row_data(all_idx) {
+                        row.cover = decoded.to_slint();
+                        row.has_cover = true;
+                        vm.set_row_data(all_idx, row);
+                    }
+                }
+                if let Some(vi) = vis_idx {
                     if let Some(vm) = ui
-                        .get_library_views()
+                        .get_home_libraries()
                         .as_any()
                         .downcast_ref::<VecModel<LibraryViewData>>()
                     {
-                        if let Some(mut row) = vm.row_data(all_idx) {
+                        if let Some(mut row) = vm.row_data(vi) {
                             row.cover = decoded.to_slint();
                             row.has_cover = true;
-                            vm.set_row_data(all_idx, row);
+                            vm.set_row_data(vi, row);
                         }
                     }
-                    if let Some(vi) = vis_idx {
-                        if let Some(vm) = ui
-                            .get_home_libraries()
-                            .as_any()
-                            .downcast_ref::<VecModel<LibraryViewData>>()
-                        {
-                            if let Some(mut row) = vm.row_data(vi) {
-                                row.cover = decoded.to_slint();
-                                row.has_cover = true;
-                                vm.set_row_data(vi, row);
-                            }
-                        }
-                    }
-                });
-            },
-        );
+                }
+            });
+        };
+        if force_refresh_covers {
+            images::batch_refresh_for_indices_scoped(&ctx.core, Scope::Home, cover_urls, 360, on_cover);
+        } else {
+            images::batch_load_for_indices_scoped(
+                &ctx.core,
+                Scope::Home,
+                Priority::Primary,
+                cover_urls,
+                360,
+                on_cover,
+            );
+        }
     }
 
     shelf_views
@@ -773,9 +780,10 @@ fn load_with_mode(ctx: &AppCtx, force_refresh: bool) {
                 return;
             };
 
-            let shelf_views = apply_views_to_ui(&ctx, &sess, arr, &blocked_ids, !from_cache);
+            let shelf_views =
+                apply_views_to_ui(&ctx, &sess, arr, &blocked_ids, !from_cache, force_refresh);
 
-            // 若视图本身来自缓存且已过期，安排后台慢拉复核（仅当媒体库结构确实变化时才更新视图）
+            // 若视图本身来自缓存且已过期，安排后台慢拉复核（仅当媒体库结构或封面 tag 变化时更新视图）
             if from_cache && !views_fresh {
                 let c_bg = ctx.clone();
                 let s_bg = sess.clone();
@@ -791,7 +799,14 @@ fn load_with_mode(ctx: &AppCtx, force_refresh: bool) {
                         if fresh != old_views && images::current_generation(Scope::Home) == home_gen
                         {
                             if let Some(new_arr) = fresh.as_array() {
-                                let _ = apply_views_to_ui(&c_bg, &s_bg, new_arr, &blocked_bg, false);
+                                let _ = apply_views_to_ui(
+                                    &c_bg,
+                                    &s_bg,
+                                    new_arr,
+                                    &blocked_bg,
+                                    false,
+                                    false,
+                                );
                             }
                         }
                     }

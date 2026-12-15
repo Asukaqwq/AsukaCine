@@ -766,6 +766,7 @@ impl ImageScheduler {
                 &item.upstream_url,
                 item.rung,
                 true,
+                false,
             );
 
             match outcome {
@@ -1037,13 +1038,76 @@ pub fn ladder(h: u32) -> u32 {
 
 /// 拼 Emby 上游图片地址(`kind`: `Primary` / `Backdrop` / `Logo`)。
 pub fn emby_image_url(server: &str, item_id: &str, kind: &str) -> String {
+    emby_image_url_with_tag(server, item_id, kind, "")
+}
+
+/// 拼 Emby 上游图片地址，附带服务端返回的 `ImageTag`（媒体库封面变化时自动穿透 30 天本地缓存）。
+pub fn emby_image_url_with_tag(server: &str, item_id: &str, kind: &str, tag: &str) -> String {
     if server.is_empty() || item_id.is_empty() {
         return String::new();
     }
-    format!(
+    let base = format!(
         "{}/Items/{item_id}/Images/{kind}?quality=90",
         server.trim_end_matches('/')
-    )
+    );
+    let t = tag.trim();
+    if t.is_empty() {
+        base
+    } else {
+        format!("{base}&tag={}", pct_encode(t))
+    }
+}
+
+/// 强制穿透本地缓存重新拉取指定图片列表（用于手动刷新首页媒体库封面），并回写内存与核心层 L1/L2 缓存。
+pub fn batch_refresh_for_indices_scoped<F>(
+    core: &CoreClient,
+    scope: Scope,
+    urls: Vec<(usize, String)>,
+    max_height: u32,
+    on_each: F,
+) where
+    F: Fn(usize, DecodedImage) + Send + Sync + 'static,
+{
+    if urls.is_empty() {
+        return;
+    }
+    let base = core.local_base_url();
+    let token = core.local_token();
+    if base.is_empty() || token.is_empty() {
+        return;
+    }
+    let rung = ladder(max_height);
+    let scope_gen = current_generation(scope);
+    let cb = Arc::new(on_each);
+    std::thread::spawn(move || {
+        let mut conn = KeepAliveConn::default();
+        for (idx, upstream_url) in urls {
+            if current_generation(scope) != scope_gen {
+                break;
+            }
+            if upstream_url.is_empty() {
+                continue;
+            }
+            if let FetchOutcome::Ok { img, is_raw, .. } =
+                fetch_once_conn(&mut conn, &base, &token, &upstream_url, rung, false, true)
+            {
+                {
+                    let mut st = scheduler().state.lock().unwrap();
+                    let canon = canonicalize_url(&st.origin_aliases, &upstream_url);
+                    let key = if is_raw {
+                        format!("{canon}#raw")
+                    } else {
+                        format!("{canon}#h={rung}")
+                    };
+                    st.neg_cache.remove(&key);
+                    ImageScheduler::insert_entry_locked(&mut st, key, img.clone());
+                }
+                if current_generation(scope) == scope_gen {
+                    cb(idx, img);
+                }
+            }
+        }
+    });
 }
 
 /// 切换当前可见路由，暂停非活跃页的排队图片并恢复目标页剩余排队图片。
@@ -1274,7 +1338,7 @@ fn fetch_with_retry(
         return FetchOutcome::Failed;
     }
     for attempt in 0..2 {
-        match fetch_once_conn(conn, base, token, upstream_url, rung, false) {
+        match fetch_once_conn(conn, base, token, upstream_url, rung, false, false) {
             FetchOutcome::Ok { img, cache_hit, is_raw } => {
                 return FetchOutcome::Ok { img, cache_hit, is_raw };
             }
@@ -1327,6 +1391,7 @@ fn fetch_once_conn(
     upstream_url: &str,
     rung: u32,
     cache_only: bool,
+    force_refresh: bool,
 ) -> FetchOutcome {
     let host_port = base_url
         .strip_prefix("http://")
@@ -1340,6 +1405,8 @@ fn fetch_once_conn(
 
     let path = if cache_only {
         format!("/img?src={}&h={rung}&cache_only=1", pct_encode(upstream_url))
+    } else if force_refresh {
+        format!("/img?src={}&h={rung}&refresh=1", pct_encode(upstream_url))
     } else {
         format!("/img?src={}&h={rung}", pct_encode(upstream_url))
     };

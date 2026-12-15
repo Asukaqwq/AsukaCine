@@ -446,16 +446,19 @@ func (s *Server) handleImg(w http.ResponseWriter, r *http.Request) {
 	/* 缓存键用**规范化后的上游 URL**（同账号多线路归并到同一主 origin）。
 	   约定 src 里**不带凭据**(凭据在白名单登记的 headers 里)—— 否则重登一次 token 变了,整盘缓存就全废。 */
 	key := s.canonicalKey(origin, upstream)
-	if b := s.lookupCached(origin, src, upstream, key, wq, hq, raw); b != nil {
-		// 对升级前已落盘的 >512KB 巨型原图做一次惰性自愈缩放，避免每次重启重复硬解 4K~7K 原图
-		if !raw && len(b) > healSizeThreshold {
-			if shrunk := downscaleOversized(b, wantH); len(shrunk) < len(b) {
-				b = shrunk
-				imgcache.Put2L(key, b)
+	forceRefresh := q.Get("refresh") == "1"
+	if !forceRefresh {
+		if b := s.lookupCached(origin, src, upstream, key, wq, hq, raw); b != nil {
+			// 对升级前已落盘的 >512KB 巨型原图做一次惰性自愈缩放，避免每次重启重复硬解 4K~7K 原图
+			if !raw && len(b) > healSizeThreshold {
+				if shrunk := downscaleOversized(b, wantH); len(shrunk) < len(b) {
+					b = shrunk
+					imgcache.Put2L(key, b)
+				}
 			}
+			writeImage(w, b, true, raw)
+			return
 		}
-		writeImage(w, b, true, raw)
-		return
 	}
 	// ★ cache_only=1 仅供前端快通道探针使用：命中 L1/L2 直接 200 返回，未命中立刻 204，不占回源名额也不触发限流。
 	if q.Get("cache_only") == "1" {

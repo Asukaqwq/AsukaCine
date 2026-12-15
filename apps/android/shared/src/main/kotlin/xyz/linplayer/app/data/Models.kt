@@ -187,7 +187,13 @@ data class ExternalRating(
 
 /** 媒体库。 */
 @Immutable
-data class View(val id: String, val name: String, val collectionType: String?, val posterUrl: String? = null) {
+data class View(
+    val id: String,
+    val name: String,
+    val collectionType: String?,
+    val posterUrl: String? = null,
+    val primaryTag: String? = null,
+) {
     companion object {
         fun list(e: JsonElement?): List<View> = e.arr().mapNotNull {
             val o = it.obj() ?: return@mapNotNull null
@@ -196,6 +202,7 @@ data class View(val id: String, val name: String, val collectionType: String?, v
                 o.str("name") ?: "",
                 o.str("collection_type"),
                 o.str("poster_url")?.takeIf { s -> s.isNotBlank() },
+                o.str("primary_tag")?.takeIf { s -> s.isNotBlank() },
             )
         }
     }

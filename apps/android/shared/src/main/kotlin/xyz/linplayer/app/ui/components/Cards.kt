@@ -92,12 +92,15 @@ fun NetImage(
     }
     val painter = rememberAsyncImagePainter(model = req, filterQuality = FilterQuality.High)
     val state by painter.state.collectAsState()
-    val ready = state is AsyncImagePainter.State.Success
-    val alpha by animateFloatAsState(
+    val successState = state as? AsyncImagePainter.State.Success
+    val ready = successState != null
+    val fromMemCache = successState?.result?.dataSource == coil3.decode.DataSource.MEMORY_CACHE
+    val animAlpha by animateFloatAsState(
         if (ready) 1f else 0f,
         androidx.compose.animation.core.tween(T.T5, easing = LpEasing.standard),
         label = "imgIn",
     )
+    val alpha = if (fromMemCache) 1f else animAlpha
     Box(m.clip(RoundedCornerShape(corner)).then(sizeResolver)) {
         if (!ready) Skeleton(Modifier.fillMaxSize(), corner)
         if (xyz.linplayer.shared.BuildConfig.DEBUG) {

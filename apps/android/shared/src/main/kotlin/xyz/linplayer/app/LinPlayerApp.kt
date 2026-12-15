@@ -5,6 +5,7 @@ import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
 import coil3.request.crossfade
@@ -76,6 +77,11 @@ class LinPlayerApp : Application(), SingletonImageLoader.Factory {
 
         return ImageLoader.Builder(context)
             .components { add(OkHttpNetworkFetcherFactory(callFactory = { ok })) }
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizePercent(context, 0.25)
+                    .build()
+            }
             .diskCachePolicy(CachePolicy.DISABLED)
             .crossfade(false)   // 淡入由 NetImage 自己按 state 做,两处一起淡会闪两下
             .build()

@@ -53,6 +53,7 @@ import xyz.linplayer.app.data.Item
 import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.Page
 import xyz.linplayer.app.data.block
+import xyz.linplayer.app.data.cachedBlock
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.strList
 import xyz.linplayer.app.ui.Route
@@ -135,9 +136,22 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
 
     // ★ 键必须带 viewId —— 库 A 和库 B 是两页,共用一个键会串数据
     val ck = "lib.${route.viewId}"
-    var items by xyz.linplayer.app.data.keepState<List<Item>>("$ck.items") { emptyList() }
-    var total by xyz.linplayer.app.data.keepState<Long?>("$ck.total") { null }
-    var first by xyz.linplayer.app.data.keepState<Block<Unit>>("$ck.first") { Block.Loading }
+    // 排序/筛选也留住:返回后筛选条被重置回默认,和「白重拉一次」一样恼人
+    var sort by xyz.linplayer.app.data.keepState("$ck.sort") { SORTS[0] }
+    var minRating by xyz.linplayer.app.data.keepState("$ck.rating") { RATINGS[0] }
+    var genre by xyz.linplayer.app.data.keepState<String?>("$ck.genre") { null }
+    val filterKey = "${sort.second}|${minRating.second}|${genre.orEmpty()}"
+    val prePage = remember(route.viewId, filterKey) {
+        app.peekCached("lib_p0:${route.viewId}:$filterKey")?.let { Page.from(it) }
+    }
+    val preFilters = remember(route.viewId) {
+        app.peekCached("lib_filters:${route.viewId}")?.obj()?.strList("genres")
+    }
+    var items by xyz.linplayer.app.data.keepState<List<Item>>("$ck.items") { prePage?.items?.distinctBy { it.id } ?: emptyList() }
+    var total by xyz.linplayer.app.data.keepState<Long?>("$ck.total") { prePage?.total }
+    var first by xyz.linplayer.app.data.keepState<Block<Unit>>("$ck.first") {
+        if (prePage != null) Block.Ok(Unit) else Block.Loading
+    }
     var loadingMore by remember { mutableStateOf(false) }
     var loadMoreErr by remember { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
@@ -151,25 +165,20 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
             reloadTick++
         }
     }
-    // 排序/筛选也留住:返回后筛选条被重置回默认,和「白重拉一次」一样恼人
-    var sort by xyz.linplayer.app.data.keepState("$ck.sort") { SORTS[0] }
-    var minRating by xyz.linplayer.app.data.keepState("$ck.rating") { RATINGS[0] }
-    var genre by xyz.linplayer.app.data.keepState<String?>("$ck.genre") { null }
     var showFilter by remember { mutableStateOf(false) }
-    var filters by remember { mutableStateOf<Block<List<String>>>(Block.Loading) }
+    var filters by remember { mutableStateOf<Block<List<String>>>(preFilters?.let { Block.Ok(it) } ?: Block.Loading) }
     /* 手里这份结果是**按哪套筛选**拉回来的。没有它就分不清「返回这一页」和
        「换了筛选」,而这两件事下面那道闸要走相反的路 —— 见 LaunchedEffect。 */
     var fetchedAs by xyz.linplayer.app.data.keepState<String?>("$ck.as") { null }
 
     val hasFilter = genre != null || minRating.second > 0
-    val filterKey = "${sort.second}|${minRating.second}|${genre.orEmpty()}"
 
     /* ☠ **这条命令收的是 `parent_id` + 一个嵌套的 `query` 对象**,不是平铺参数。
        平铺传过去核心层一个都读不到:`parent_id` 空 = 不限库、`query` 缺 = 默认分页,
        于是**每个媒体库点进去都是同一份全站列表**,而且不报错。
        这个写法(buildMap 展开成 args)以前躲开了 check-android-args.py 的正则,
        闸门已经补上,别再改回平铺。 */
-    suspend fun fetch(offset: Int) {
+    suspend fun fetch(offset: Int, forceRefresh: Boolean = false) {
         val q = buildMap<String, Any> {
             put("start_index", offset); put("limit", PAGE)
             put("sort_by", sort.second)
@@ -181,7 +190,25 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
             put("parent_id", route.viewId)
             put("query", args(*q.toList().toTypedArray()))
         }
-        when (val r = app.block("emby.listItemsPage", args(*a.toList().toTypedArray()))) {
+        val cmdArgs = args(*a.toList().toTypedArray())
+        val r = if (offset == 0) {
+            app.cachedBlock(
+                "lib_p0:${route.viewId}:$filterKey",
+                300_000L,
+                "emby.listItemsPage",
+                cmdArgs,
+                forceRefresh = forceRefresh,
+                onFresh = { fresh ->
+                    val p = Page.from(fresh)
+                    items = p.items.distinctBy { it.id }
+                    total = p.total
+                    first = Block.Ok(Unit)
+                },
+            )
+        } else {
+            app.block("emby.listItemsPage", cmdArgs)
+        }
+        when (r) {
             is Block.Ok -> {
                 val p = Page.from(r.value)
                 items = if (offset == 0) p.items.distinctBy { it.id } else (items + p.items).distinctBy { it.id }
@@ -196,7 +223,7 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
         }
     }
 
-    // 进库时**并发**拉分面与第一页条目
+    // 进库时**并发**拉分面与第一页条目（首屏与筛选器走本地磁盘持久化 MetaCache + SWR 后台静默更新）
     LaunchedEffect(route.viewId, filterKey, reloadTick) {
         val force = reloadTick > 0
         val filterChanged = fetchedAs != null && fetchedAs != filterKey
@@ -204,17 +231,34 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
             refreshing = false
             return@LaunchedEffect
         }
-        if (filterChanged || items.isEmpty()) {
-            first = Block.Loading; items = emptyList(); total = null; loadMoreErr = null
-            if (filterChanged) pendingScrollTop = true
+        if (filterChanged) {
+            val cachedNext = app.peekCached("lib_p0:${route.viewId}:$filterKey")?.let { Page.from(it) }
+            if (cachedNext != null) {
+                items = cachedNext.items.distinctBy { it.id }
+                total = cachedNext.total
+                first = Block.Ok(Unit)
+            } else {
+                first = Block.Loading; items = emptyList(); total = null
+            }
+            loadMoreErr = null
+            pendingScrollTop = true
+        } else if (items.isEmpty()) {
+            first = Block.Loading; total = null; loadMoreErr = null
         }
         fetchedAs = filterKey
         try {
             coroutineScope {
-                launch { fetch(0) }
+                launch { fetch(0, forceRefresh = force) }
                 // 分面只跟库走,换筛选不必再拉一遍
-                if (filters !is Block.Ok) launch {
-                    filters = when (val r = app.block("emby.getFilters", args("parent_id" to route.viewId))) {
+                if (filters !is Block.Ok || force) launch {
+                    filters = when (val r = app.cachedBlock(
+                        "lib_filters:${route.viewId}",
+                        1_800_000L,
+                        "emby.getFilters",
+                        args("parent_id" to route.viewId),
+                        forceRefresh = force,
+                        onFresh = { fresh -> filters = Block.Ok(fresh.obj().strList("genres")) },
+                    )) {
                         is Block.Ok -> Block.Ok(r.value.obj().strList("genres"))
                         is Block.Fail -> r
                         else -> Block.Loading

@@ -35,6 +35,7 @@ type Item struct {
 	Overview    string  `json:"overview,omitempty"`
 	IsFolder    bool    `json:"is_folder"`
 	HasPrimary  bool    `json:"has_primary"`
+	PrimaryTag  string  `json:"primary_tag,omitempty"`
 	RuntimeSecs float64 `json:"runtime_secs"`
 	ResumeSecs  float64 `json:"resume_secs"`
 
@@ -221,7 +222,9 @@ func nonEmpty(p *string) *string {
 }
 
 func fromRaw(r rawItem) Item {
-	_, hasPrimary := r.ImageTags["Primary"]
+	rawPrimaryTag, hasPrimary := r.ImageTags["Primary"]
+	primaryTag, _ := rawPrimaryTag.(string)
+	primaryTag = strings.TrimSpace(primaryTag)
 	isFolder := (r.IsFolder != nil && *r.IsFolder) || r.CollectionType != nil
 
 	// 主版本(第一个 MediaSource)的规格,只为分集卡那行小字;没请求 Fields 时全 nil。
@@ -308,6 +311,7 @@ func fromRaw(r rawItem) Item {
 		Overview:              strings.TrimSpace(str(r.Overview)),
 		IsFolder:              isFolder,
 		HasPrimary:            hasPrimary,
+		PrimaryTag:            primaryTag,
 		RuntimeSecs:           float64(i64(r.RunTimeTicks)) / 1e7,
 		ResumeSecs:            float64(resumeTicks) / 1e7,
 		SeriesName:            nonEmpty(r.SeriesName),

@@ -66,6 +66,14 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
     private val _accountsVersion = MutableStateFlow(0L)
     val accountsVersion: StateFlow<Long> = _accountsVersion.asStateFlow()
 
+    /** 媒体库拼贴封面手动刷新代数：下拉刷新首页/媒体库时递增，穿透 30 天本地图片缓存。 */
+    private val _viewCoverEpoch = MutableStateFlow(0L)
+    val viewCoverEpoch: StateFlow<Long> = _viewCoverEpoch.asStateFlow()
+
+    fun bumpViewCoverEpoch() {
+        _viewCoverEpoch.value += 1L
+    }
+
     /** 主动触发局部缓存失效（例如退出播放页、收藏/标已看、改服务器后通知离屏页返回即刷新）。 */
     fun notifyInvalidate(scope: String = "library") {
         when (scope) {
@@ -184,7 +192,13 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
 
     val isUhd: Boolean get() = _session.value?.isUhd == true
 
-    fun imageUrl(itemId: String?, kind: String = "Primary", height: Int = 330): String? {
+    fun imageUrl(
+        itemId: String?,
+        kind: String = "Primary",
+        height: Int = 330,
+        tag: String? = null,
+        refreshEpoch: Long = 0L,
+    ): String? {
         if (itemId.isNullOrEmpty()) return null
         if (itemId.startsWith("http://") || itemId.startsWith("https://")) return proxiedImage(itemId, height)
         val sess = _session.value ?: return null
@@ -193,8 +207,10 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         if (base.isEmpty()) return null
         // 极影视等兼容服对 Backdrop/0 返回 404，标准 Emby/Jellyfin 均支持不带 /0 的 Backdrop
         val seg = kind
-        val upstream = "${sess.server.trimEnd('/')}/Items/$itemId/Images/$seg?quality=90"
-        return "$base/img?src=${Uri.encode(upstream)}&h=${ladder(height)}"
+        val tagPart = tag?.trim()?.takeIf { it.isNotEmpty() }?.let { "&tag=${Uri.encode(it)}" }.orEmpty()
+        val upstream = "${sess.server.trimEnd('/')}/Items/$itemId/Images/$seg?quality=90$tagPart"
+        val refreshPart = if (refreshEpoch > 0L) "&refresh=1&v=$refreshEpoch" else ""
+        return "$base/img?src=${Uri.encode(upstream)}&h=${ladder(height)}$refreshPart"
     }
 
     /** 指定服务器地址构造条目图片 URL（用于跨服聚合与跨服搜索，避免非当前服条目 404）。 */
@@ -226,10 +242,10 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         return imageUrl(item.id, kind, height)
     }
 
-    /** 媒体库封面地址：支持 UHD 合集直连海报与 Emby 媒体库封面。 */
-    fun viewImageUrl(view: View, height: Int = 220): String? {
+    /** 媒体库封面地址：支持 UHD 合集直连海报、Emby primary_tag 自动感知更新及手动刷新穿透。 */
+    fun viewImageUrl(view: View, height: Int = 220, refreshEpoch: Long = 0L): String? {
         if (!view.posterUrl.isNullOrEmpty()) return proxiedImage(view.posterUrl, height)
-        return imageUrl(view.id, "Primary", height)
+        return imageUrl(view.id, "Primary", height, tag = view.primaryTag, refreshEpoch = refreshEpoch)
     }
 
     /** 详情页 JSON 对象图片地址：支持 UHD 直连 backdrop_url / poster_url。 */
@@ -262,6 +278,13 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
     fun cacheScope(): String {
         val s = _session.value ?: return ""
         return "${s.server.trimEnd('/')}|${s.userId}"
+    }
+
+    /** 同步读取内存层元数据缓存（零 IO、零首帧骨架闪烁）。 */
+    fun peekCached(subKey: String, freshMs: Long = Long.MAX_VALUE): JsonElement? {
+        val sc = cacheScope()
+        if (sc.isEmpty()) return null
+        return MetaCache.peekMem("$sc|$subKey", freshMs)?.value
     }
 
     /** 精准失效单个条目关联的持久化缓存（播放结束/收藏/已看变更后调用）。 */

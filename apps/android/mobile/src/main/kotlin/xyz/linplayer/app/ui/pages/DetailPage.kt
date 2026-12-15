@@ -164,23 +164,52 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     LongShotTarget(list)
 
 
-    var detail by remember { mutableStateOf<Block<JsonObject>>(Block.Loading) }
-    var versions by remember { mutableStateOf<List<Version>>(emptyList()) }
+    // 首帧同步尝试命中内存元数据缓存，实现进入详情页零骨架闪烁秒开
+    val preDetailObj = remember(route.itemId) { app.peekCached("detail_v1:${route.itemId}")?.obj() }
+    val preVersions = remember(route.itemId) {
+        app.peekCached("media:${route.itemId}")?.let { Version.list(it) }.orEmpty()
+    }
+    val preSimilar = remember(route.itemId) {
+        app.peekCached("similar:${route.itemId}")?.let { Item.list(it) }.orEmpty()
+    }
+    val preSeriesId = preDetailObj.str("series_id") ?: route.itemId.takeIf { route.type == "Series" }
+    val preSeasons = remember(preSeriesId) {
+        preSeriesId?.let { app.peekCached("seasons:$it")?.let { el -> Item.list(el) } }.orEmpty()
+    }
+    val preSeasonId = preDetailObj.str("season_id") ?: route.itemId
+    val preCurSeason = remember(preSeasons, preSeasonId) {
+        preSeasons.firstOrNull { it.id == preSeasonId } ?: preSeasons.firstOrNull()
+    }
+    val preEpisodes = remember(preCurSeason?.id) {
+        preCurSeason?.id?.let { sid -> app.peekCached("season_eps_v1:$sid")?.let { Item.list(it) } }.orEmpty()
+    }
+
+    var detail by remember(route.itemId) {
+        mutableStateOf<Block<JsonObject>>(preDetailObj?.let { Block.Ok(it) } ?: Block.Loading)
+    }
+    var versions by remember(route.itemId) { mutableStateOf(preVersions) }
     /** ☠ 「未选」是 `null` 不是 `0` —— 传了 id 核心层就走「手动指定」分支,版本正则整个被跳过。 */
-    var pickedVersion by remember { mutableStateOf<String?>(null) }
-    var seasons by remember { mutableStateOf<List<Item>>(emptyList()) }
-    var curSeason by remember { mutableStateOf<Item?>(null) }
-    var episodes by remember { mutableStateOf<List<Item>>(emptyList()) }
+    var pickedVersion by remember(route.itemId) { mutableStateOf<String?>(null) }
+    var seasons by remember(route.itemId) { mutableStateOf(preSeasons) }
+    var curSeason by remember(route.itemId) { mutableStateOf(preCurSeason) }
+    var episodes by remember(route.itemId) { mutableStateOf(preEpisodes) }
     // 原地切换分集状态：点击分集卡直接在当前详情页切换，不再压栈打开新详情页
     var selectedEpId by remember(route.itemId) {
         mutableStateOf<String?>(if (route.type == "Episode") route.itemId else null)
     }
     var epDetail by remember(route.itemId) { mutableStateOf<JsonObject?>(null) }
     var epVersions by remember(route.itemId) { mutableStateOf<List<Version>>(emptyList()) }
-    var similar by remember { mutableStateOf<List<Item>>(emptyList()) }
-    var people by remember { mutableStateOf<List<Person>>(emptyList()) }
-    var favorite by remember { mutableStateOf(false) }
-    var played by remember { mutableStateOf(false) }
+    var similar by remember(route.itemId) { mutableStateOf(preSimilar) }
+    var people by remember(route.itemId) {
+        mutableStateOf(
+            preDetailObj?.get("people").arr().mapNotNull {
+                val p = it.obj() ?: return@mapNotNull null
+                Person(p.str("id") ?: return@mapNotNull null, p.str("name") ?: "")
+            }.distinctBy { it.id }
+        )
+    }
+    var favorite by remember(route.itemId) { mutableStateOf(preDetailObj.bool("is_favorite")) }
+    var played by remember(route.itemId) { mutableStateOf(preDetailObj.bool("played")) }
     var audioLang by remember { mutableStateOf<String?>(null) }
     var subLang by remember { mutableStateOf<String?>(null) }
     var sheet by remember { mutableStateOf<String?>(null) }
