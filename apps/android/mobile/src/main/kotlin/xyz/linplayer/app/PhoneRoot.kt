@@ -150,14 +150,14 @@ private fun MainShell() {
         route.endsWith(".Settings") -> 3
         else -> -1
     }
-    // Emby 首页与详情页顶部均为全幅封面图（带顶部压暗），状态栏图标保持白色；插件源首页与其他页随深浅主题切换
-    val immersiveBackdropRoute = (route.endsWith(".Home") && activeSource == null) || route.contains(".Detail")
+    // 全站浏览页（含首页与详情页）均随深浅主题统一自适应状态栏与导航条图标色；仅播放页黑底强制亮色图标
+    val forceDarkSystemBars = route.contains(".Player") || Lp.colors.isDark
     val view = androidx.compose.ui.platform.LocalView.current
-    val appDark = Lp.colors.isDark
     androidx.compose.runtime.SideEffect {
         val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
-        androidx.core.view.WindowInsetsControllerCompat(window, view).isAppearanceLightStatusBars =
-            !(immersiveBackdropRoute || appDark)
+        val ctrl = androidx.core.view.WindowCompat.getInsetsController(window, view)
+        ctrl.isAppearanceLightStatusBars = !forceDarkSystemBars
+        ctrl.isAppearanceLightNavigationBars = !forceDarkSystemBars
     }
 
     /* 真机自检直达:`am start ... -e lp_page <名字>`。
@@ -222,7 +222,6 @@ private fun MainShell() {
         if (useSideRail) {
             xyz.linplayer.app.ui.components.LpSideRail(
                 current = tab,
-                coverTonedSurface = route.endsWith("Home"),
                 onPick = onPickTab,
             )
         }
@@ -289,7 +288,7 @@ private fun MainShell() {
         /* 播放页是全屏页,没有底栏；平板横屏使用左侧 LpSideRail，手机/竖屏平板使用底部 LpTabBar。 */
         if (showNav && !useSideRail) {
             Box(Modifier.align(Alignment.BottomCenter)) {
-                LpTabBar(tab, coverTonedSurface = route.endsWith("Home"), onPick = onPickTab)
+                LpTabBar(tab, onPick = onPickTab)
             }
         }
         LongShotButton(Modifier.align(Alignment.BottomEnd))

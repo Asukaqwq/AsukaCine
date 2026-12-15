@@ -144,3 +144,54 @@ fun rememberTone(url: String?, fallback: Color): Color {
     val animated by animateColorAsState(target, lpTween(T.T10), label = "tone")
     return animated
 }
+
+/**
+ * 判别 TMDB 艺术字 Logo 是否为纯白/近白单色图（高明度、低饱和）。
+ * 浅色模式下仅对这类纯白单色 Logo 自动反色为深墨字，彩色艺术字保持原色。
+ */
+fun isMonochromeLightLogo(pixels: IntArray): Boolean {
+    var count = 0
+    var sumV = 0f
+    var sumS = 0f
+    for (p in pixels) {
+        val a = (p ushr 24) and 0xFF
+        if (a < 80) continue
+        val hsv = rgbToHsv((p shr 16) and 0xFF, (p shr 8) and 0xFF, p and 0xFF)
+        sumS += hsv[1]
+        sumV += hsv[2]
+        count++
+    }
+    if (count < 16) return false
+    return (sumV / count) > 0.78f && (sumS / count) < 0.22f
+}
+
+private val logoLightCache = LruCache<String, Boolean>(64)
+
+@Composable
+fun rememberLogoIsMonochromeLight(url: String?): Boolean {
+    val ctx = LocalContext.current
+    var monoLight by remember(url) { mutableStateOf(url?.let { logoLightCache[it] } ?: false) }
+
+    LaunchedEffect(url) {
+        if (url.isNullOrEmpty() || logoLightCache[url] != null) return@LaunchedEffect
+        val got = withContext(Dispatchers.Default) {
+            runCatching {
+                val req = ImageRequest.Builder(ctx)
+                    .data(url)
+                    .allowHardware(false)
+                    .size(72, 72)
+                    .build()
+                val img = (SingletonImageLoader.get(ctx).execute(req) as? SuccessResult)?.image
+                val bmp = (img as? BitmapImage)?.bitmap ?: return@runCatching false
+                val small = if (bmp.width > 72 || bmp.height > 72)
+                    Bitmap.createScaledBitmap(bmp, 48, 48, true) else bmp
+                val px = IntArray(small.width * small.height)
+                small.getPixels(px, 0, small.width, 0, 0, small.width, small.height)
+                isMonochromeLightLogo(px)
+            }.getOrDefault(false)
+        }
+        logoLightCache.put(url, got)
+        monoLight = got
+    }
+    return monoLight
+}

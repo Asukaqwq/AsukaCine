@@ -311,16 +311,20 @@ fun GlassIcon(
     m: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    // 统一轻盈悬浮圆钮材质（与首页 ServerChip 同高同质感，去脏渐变，亮暗背景皆清透可读）
+    // 统一轻盈悬浮圆钮材质：深色模式半透黑玻璃 + 白图标，浅色模式清透白玻璃 + 深墨图标
+    val c = Lp.colors
     val shape = RoundedCornerShape(R.pill)
+    val bg = if (c.isDark) Color.Black.copy(alpha = .28f) else Color.White.copy(alpha = .78f)
+    val borderColor = if (c.isDark) Color.White.copy(alpha = .22f) else Color.Black.copy(alpha = .10f)
+    val iconTint = if (c.isDark) Color.White else c.fg
     Box(
         m.size(38.dp)
             .clip(shape)
-            .background(Color.Black.copy(alpha = .28f))
-            .border(Dim.hairline, Color.White.copy(alpha = .22f), shape)
+            .background(bg)
+            .border(Dim.hairline, borderColor, shape)
             .pressable(onClick),
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, desc, Modifier.size(20.dp), tint = Color.White) }
+    ) { Icon(icon, desc, Modifier.size(20.dp), tint = iconTint) }
 }
 
 /**

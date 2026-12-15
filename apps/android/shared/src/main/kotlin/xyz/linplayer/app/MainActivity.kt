@@ -59,7 +59,16 @@ open class MainActivity : ComponentActivity() {
         //   把开屏拖到「首页有数据」等于做了一个假的加载页 —— 而契约是骨架先出。
         installSplashScreen()
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = androidx.activity.SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+            ),
+            navigationBarStyle = androidx.activity.SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+            ),
+        )
 
         app = AppState((application as LinPlayerApp).core, lifecycleScope)
         xyz.linplayer.app.data.MetaCache.init(cacheDir)

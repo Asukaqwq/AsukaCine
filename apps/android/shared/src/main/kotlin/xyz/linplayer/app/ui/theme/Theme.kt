@@ -175,6 +175,10 @@ fun LpTheme(
                     (c.bg.blue * 255).toInt(),
                 )
             )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                win.isStatusBarContrastEnforced = false
+                win.isNavigationBarContrastEnforced = false
+            }
             val ctrl = androidx.core.view.WindowCompat.getInsetsController(win, view)
             ctrl.isAppearanceLightStatusBars = !dark
             ctrl.isAppearanceLightNavigationBars = !dark

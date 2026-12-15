@@ -114,21 +114,25 @@ fun LpScaffold(
 @Composable
 fun LpImmersive(
     m: Modifier = Modifier,
+    topScrim: Boolean = true,
     bar: @Composable RowScope.() -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val c = Lp.colors
+    val scrimMod = if (topScrim) {
+        val topColor = if (c.isDark) Color.Black.copy(alpha = .16f) else c.bg.copy(alpha = .42f)
+        val midColor = if (c.isDark) Color.Black.copy(alpha = .04f) else c.bg.copy(alpha = .10f)
+        Modifier.background(
+            Brush.verticalGradient(
+                0f to topColor,
+                0.70f to midColor,
+                1f to Color.Transparent,
+            )
+        )
+    } else Modifier
     Box(m.fillMaxSize().background(xyz.linplayer.app.ui.plugin.pageBg(c.bg))) {
         content(contentInsets())
-        Column(
-            Modifier.fillMaxWidth().background(
-                Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha = .26f),
-                    0.75f to Color.Black.copy(alpha = .08f),
-                    1f to Color.Transparent,
-                )
-            )
-        ) {
+        Column(Modifier.fillMaxWidth().then(scrimMod)) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
             Row(
                 Modifier.fillMaxWidth().height(Dim.topBar).padding(horizontal = Sp.x16),
@@ -213,14 +217,10 @@ fun rememberScrolled(state: androidx.compose.foundation.lazy.grid.LazyGridState)
 @Composable
 fun LpTabBar(current: Int, coverTonedSurface: Boolean = false, onPick: (Int) -> Unit) {
     val c = Lp.colors
-    val useLightInk = coverTonedSurface || c.isDark
+    val useLightInk = c.isDark
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val dockShape = RoundedCornerShape(28.dp)
-    val dockBg = when {
-        c.isDark -> Color(0xDC1C1E24)
-        coverTonedSurface -> Color(0xC83C3F48)
-        else -> Color(0xECFFFFFF)
-    }
+    val dockBg = if (c.isDark) Color(0xDC1C1E24) else Color(0xECFFFFFF)
     val dockBorder = if (useLightInk) Color.White.copy(alpha = 0.16f) else c.line
 
     Box(
@@ -259,12 +259,8 @@ fun LpTabBar(current: Int, coverTonedSurface: Boolean = false, onPick: (Int) -> 
 @Composable
 fun LpSideRail(current: Int, coverTonedSurface: Boolean = false, onPick: (Int) -> Unit) {
     val c = Lp.colors
-    val useLightInk = coverTonedSurface || c.isDark
-    val railBg = when {
-        c.isDark -> Color(0xFF14161C)
-        coverTonedSurface -> Color(0xFF2B2E36)
-        else -> c.s1
-    }
+    val useLightInk = c.isDark
+    val railBg = if (c.isDark) Color(0xFF14161C) else c.s1
     val dividerColor = if (useLightInk) Color.White.copy(alpha = 0.10f) else c.line
     val topPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val botPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()

@@ -102,7 +102,6 @@ import xyz.linplayer.app.ui.components.dissolve
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.toneScene
 import xyz.linplayer.app.ui.theme.Dim
-import xyz.linplayer.app.ui.theme.LpDarkOverlay
 import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.Lp
@@ -110,6 +109,7 @@ import xyz.linplayer.app.ui.theme.LpR as R
 import xyz.linplayer.app.ui.theme.Sp
 import xyz.linplayer.app.ui.theme.T
 import xyz.linplayer.app.ui.theme.lpTween
+import xyz.linplayer.app.ui.theme.rememberLogoIsMonochromeLight
 import xyz.linplayer.app.ui.theme.rememberTone
 
 /* ───────────────────────────── 数据 ───────────────────────────── */
@@ -437,36 +437,34 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             ar = if (target == actionItemId) arOf(ver) else 0f))
     }
 
-    // 读取外部深浅设置，整页由封面动态主色无缝融为一体：
-    // 深色模式 → 深沉影院主色；浅色模式 → 明亮柔和的莫兰迪封面主色（同 VidHub 风格）
-    val appIsDark = Lp.colors.isDark
-    LpDarkOverlay {
-    val tone = rememberTone(app.imageUrl(visualId, "Backdrop", 330), if (appIsDark) Color(0xFF2B3548) else Color(0xFF606D7E))
-    val baseDark = Color(0xFF101217)
+    // 统一跟随全站深浅主题 + 封面动态主色柔和浸润（与首页一致，浅色清爽明亮、深色影院沉浸）
+    val appIsDark = c.isDark
+    val tone = rememberTone(app.imageUrl(visualId, "Backdrop", 330), if (appIsDark) Color(0xFF2B3548) else Color(0xFF6B84B0))
     val topToneBg = if (appIsDark) {
-        androidx.compose.ui.graphics.lerp(baseDark, tone, 0.52f)
+        androidx.compose.ui.graphics.lerp(c.bg, tone, 0.44f)
     } else {
-        androidx.compose.ui.graphics.lerp(Color(0xFF6B6E77), tone, 0.48f)
+        androidx.compose.ui.graphics.lerp(c.bg, tone, 0.22f)
     }
     val midToneBg = if (appIsDark) {
-        androidx.compose.ui.graphics.lerp(baseDark, tone, 0.36f)
+        androidx.compose.ui.graphics.lerp(c.bg, tone, 0.26f)
     } else {
-        androidx.compose.ui.graphics.lerp(Color(0xFF60636D), tone, 0.42f)
+        androidx.compose.ui.graphics.lerp(c.bg, tone, 0.10f)
     }
     val botToneBg = if (appIsDark) {
-        androidx.compose.ui.graphics.lerp(baseDark, tone, 0.20f)
+        androidx.compose.ui.graphics.lerp(c.bg, tone, 0.10f)
     } else {
-        androidx.compose.ui.graphics.lerp(Color(0xFF555963), tone, 0.36f)
+        c.bg
     }
+    val topIconTint = if (appIsDark) Color.White else c.fg
 
-    LpImmersive(bar = {
+    LpImmersive(topScrim = false, bar = {
         // VidHub 轻盈顶栏：左侧返回，右侧换源与更多（收藏/已看/下载/音轨集中放在主播放按钮下方操作行）
-        DetailTopIcon(LpIcons.back, "返回", Color.White) { nav.popBackStack() }
+        DetailTopIcon(LpIcons.back, "返回", topIconTint) { nav.popBackStack() }
         Spacer(Modifier.weight(1f))
         if (!isBoxSet) {
-            DetailTopIcon(LpIcons.search, "换源", Color.White) { switching = true }
+            DetailTopIcon(LpIcons.search, "换源", topIconTint) { switching = true }
         }
-        DetailTopIcon(LpIcons.more, "更多", Color.White) { sheet = "more" }
+        DetailTopIcon(LpIcons.more, "更多", topIconTint) { sheet = "more" }
     }) { pad ->
         val f = detail
         if (f is Block.Fail && !f.isSilent) {
@@ -533,7 +531,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                     }
                     val wide = xyz.linplayer.app.ui.components.isTabletLandscape()
                     val playReady = !isSeries || activeEp != null || detail !is Block.Loading
-                    val actionTint = Color.White.copy(alpha = 0.90f)
+                    val actionTint = if (c.isDark) Color.White.copy(alpha = 0.90f) else c.fg.copy(alpha = 0.85f)
                     val actionIcons: @Composable () -> Unit = {
                         DetailActionIcon(
                             icon = if (favorite) LpIcons.heartOn else LpIcons.heart,
@@ -870,7 +868,6 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             }
         }
     }
-    }
 }
 
 private suspend fun savePrefs(app: xyz.linplayer.app.data.AppState, audio: String?, sub: String?) {
@@ -934,6 +931,9 @@ private fun VidHubDetailHead(
             .dp.coerceIn(220.dp, 265.dp)
     }
 
+    val c = Lp.colors
+    val headFg = if (c.isDark) Color.White else c.fg
+    val headSub = if (c.isDark) Color.White.copy(alpha = 0.72f) else c.fg2
     Box(Modifier.fillMaxWidth()) {
         Box(
             Modifier.matchParentSize()
@@ -946,13 +946,24 @@ private fun VidHubDetailHead(
             NetImage(bgUrl, null, Modifier.fillMaxSize(), 0.dp)
             Box(
                 Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(
-                        0.00f to Color.Black.copy(alpha = 0.34f),
-                        0.26f to Color.Transparent,
-                        0.56f to toneBg.copy(alpha = 0.50f),
-                        0.84f to toneBg.copy(alpha = 0.92f),
-                        1.00f to toneBg,
-                    )
+                    if (c.isDark) {
+                        Brush.verticalGradient(
+                            0.00f to toneBg.copy(alpha = 0.42f),
+                            0.20f to Color.Transparent,
+                            0.56f to toneBg.copy(alpha = 0.54f),
+                            0.84f to toneBg.copy(alpha = 0.92f),
+                            1.00f to toneBg,
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            0.00f to toneBg.copy(alpha = 0.80f),
+                            0.16f to toneBg.copy(alpha = 0.34f),
+                            0.32f to Color.Transparent,
+                            0.58f to toneBg.copy(alpha = 0.74f),
+                            0.84f to toneBg.copy(alpha = 0.96f),
+                            1.00f to toneBg,
+                        )
+                    }
                 )
             )
             if (wide) {
@@ -1000,7 +1011,7 @@ private fun VidHubDetailHead(
                     Text(
                         text,
                         if (isEpisode && seriesId != null) Modifier.clickable(onClick = onSeries) else Modifier,
-                        color = Color.White.copy(alpha = 0.94f),
+                        color = headFg.copy(alpha = 0.94f),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         textAlign = if (wide) TextAlign.Start else TextAlign.Center,
@@ -1014,7 +1025,7 @@ private fun VidHubDetailHead(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     metaLine1,
-                    color = Color.White.copy(alpha = 0.94f),
+                    color = headFg.copy(alpha = 0.94f),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     textAlign = if (wide) TextAlign.Start else TextAlign.Center,
@@ -1026,7 +1037,7 @@ private fun VidHubDetailHead(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     metaLine2,
-                    color = Color.White.copy(alpha = 0.72f),
+                    color = headSub,
                     fontSize = 11.5.sp,
                     textAlign = if (wide) TextAlign.Start else TextAlign.Center,
                     maxLines = 1,
@@ -1045,6 +1056,8 @@ private fun DetailArtTitle(
     maxW: Float = 275f,
     maxH: Float = 84f,
 ) {
+    val c = Lp.colors
+    val monoLight = rememberLogoIsMonochromeLight(if (!c.isDark) logoUrl else null)
     val painter = rememberAsyncImagePainter(model = logoUrl, filterQuality = FilterQuality.High)
     val st by painter.state.collectAsState()
     val sz = painter.intrinsicSize
@@ -1052,11 +1065,12 @@ private fun DetailArtTitle(
         val (w, h) = artLogoSize(sz.width, sz.height, maxW, maxH)
         androidx.compose.foundation.Image(
             painter, fallback, Modifier.size(w.dp, h.dp), contentScale = ContentScale.Fit,
+            colorFilter = if (!c.isDark && monoLight) androidx.compose.ui.graphics.ColorFilter.tint(c.fg) else null,
         )
     } else {
         Text(
             fallback,
-            color = Color.White,
+            color = if (c.isDark) Color.White else c.fg,
             fontSize = 26.sp,
             fontWeight = FontWeight.Bold,
             lineHeight = 32.sp,

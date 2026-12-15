@@ -91,8 +91,8 @@ import xyz.linplayer.app.ui.components.Skeleton
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.rememberExternalRatings
 import xyz.linplayer.app.ui.theme.Dim
-import xyz.linplayer.app.ui.theme.LpDarkOverlay
 import xyz.linplayer.app.ui.theme.heroHeight
+import xyz.linplayer.app.ui.theme.rememberLogoIsMonochromeLight
 import xyz.linplayer.app.ui.theme.rememberTone
 import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
@@ -269,33 +269,29 @@ fun HomePage(nav: NavController) {
 
     var activeHeroBackdrop by remember { mutableStateOf<String?>(null) }
 
-    // 读取外部深浅设置，再以 VidHub 封面动态取色统领全页：
-    // 深色模式 → 深邃影院主色；浅色模式 → 明亮柔和的莫兰迪封面主色，与 Hero 无缝融为一体无割裂
-    val appIsDark = Lp.colors.isDark
-    LpDarkOverlay {
-    val heroTone = rememberTone(activeHeroBackdrop, if (appIsDark) Color(0xFF1A2232) else Color(0xFF606D7E))
+    // 统一跟随全站深浅主题 + 封面动态主色柔和浸润：
+    // 深色模式 → 深邃影院主色无缝落到 DarkColors.bg；浅色模式 → 明亮通透的浅粉彩封面浸润无缝落到 LightColors.bg
+    val c = Lp.colors
+    val appIsDark = c.isDark
+    val heroTone = rememberTone(activeHeroBackdrop, if (appIsDark) Color(0xFF1A2232) else Color(0xFF6B84B0))
     val topTone = if (appIsDark) {
-        androidx.compose.ui.graphics.lerp(Color(0xFF0A0B0E), heroTone, 0.30f)
+        androidx.compose.ui.graphics.lerp(c.bg, heroTone, 0.30f)
     } else {
-        androidx.compose.ui.graphics.lerp(Color(0xFF686B74), heroTone, 0.44f)
+        androidx.compose.ui.graphics.lerp(c.bg, heroTone, 0.20f)
     }
     val midTone = if (appIsDark) {
-        androidx.compose.ui.graphics.lerp(Color(0xFF0A0B0E), heroTone, 0.16f)
+        androidx.compose.ui.graphics.lerp(c.bg, heroTone, 0.14f)
     } else {
-        androidx.compose.ui.graphics.lerp(Color(0xFF5D606A), heroTone, 0.38f)
+        androidx.compose.ui.graphics.lerp(c.bg, heroTone, 0.08f)
     }
-    val botTone = if (appIsDark) {
-        Color(0xFF0A0B0E)
-    } else {
-        androidx.compose.ui.graphics.lerp(Color(0xFF51555F), heroTone, 0.32f)
-    }
+    val botTone = c.bg
     val homeBgBrush = Brush.verticalGradient(
         0.00f to topTone,
-        0.68f to topTone,
-        0.86f to midTone,
+        0.62f to topTone,
+        0.84f to midTone,
         1.00f to botTone,
     )
-    LpImmersive(bar = {
+    LpImmersive(topScrim = false, bar = {
         /* ☠ **胶囊必须由 Row 给它定宽**【用户定 2026-09-07】。
            原来它后面跟一个 `Spacer(weight(1f))`,自己不带权重 —— Row 先按
            「要多少给多少」量它,于是长服务器名会把右边两颗按钮整个挤出屏幕。
@@ -389,7 +385,6 @@ fun HomePage(nav: NavController) {
         }
         }
     }
-    }
 
 }
 
@@ -407,11 +402,14 @@ private fun ServerChip(account: Account?, onClick: () -> Unit) {
     val c = Lp.colors
     val icon = account?.id?.let { rememberServerIcon(it) }
     val shape = RoundedCornerShape(R.pill)
+    val chipBg = if (c.isDark) Color.Black.copy(alpha = .28f) else Color.White.copy(alpha = .78f)
+    val chipBorder = if (c.isDark) Color.White.copy(alpha = .22f) else Color.Black.copy(alpha = .10f)
+    val chipFg = if (c.isDark) Color.White else c.fg
     Row(
         Modifier.height(38.dp)
             .clip(shape)
-            .background(Color.Black.copy(alpha = .28f))
-            .border(Dim.hairline, Color.White.copy(alpha = .22f), shape)
+            .background(chipBg)
+            .border(Dim.hairline, chipBorder, shape)
             .pressable(onClick)
             .padding(start = 8.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -419,16 +417,16 @@ private fun ServerChip(account: Account?, onClick: () -> Unit) {
         Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
             if (icon != null) androidx.compose.foundation.Image(
                 icon, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
-            ) else Icon(LpIcons.server, null, Modifier.size(17.dp), tint = Color.White)
+            ) else Icon(LpIcons.server, null, Modifier.size(17.dp), tint = chipFg)
         }
         Spacer(Modifier.width(7.dp))
         Text(
             account?.name ?: "服务器", Modifier.weight(1f, fill = false),
-            color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Medium,
+            color = chipFg, fontSize = 13.5.sp, fontWeight = FontWeight.Medium,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         Icon(LpIcons.chevD, null, Modifier.padding(start = Sp.x4).size(14.dp),
-            tint = Color.White.copy(alpha = .82f))
+            tint = chipFg.copy(alpha = .82f))
     }
 }
 
@@ -568,17 +566,28 @@ private fun Hero(
                             app.imageUrl(cur.id, "Backdrop", 720), null,
                             Modifier.fillMaxSize(), corner = 0.dp, scale = ContentScale.Crop,
                         )
-                        // VidHub 影院深色渐变：顶部轻压保状态栏清晰，中段通透露海报，底部平滑融入封面主色暗底
+                        // 主题自适应柔和渐变：顶部跟随页面主色轻透衔接状态栏（告别黑顶条），底部平滑融入主色画布
                         Box(
                             Modifier.fillMaxSize().background(
-                                Brush.verticalGradient(
-                                    0.00f to Color.Black.copy(alpha = 0.48f),
-                                    0.18f to Color.Black.copy(alpha = 0.14f),
-                                    0.42f to Color.Transparent,
-                                    0.65f to toneBg.copy(alpha = 0.70f),
-                                    0.85f to toneBg.copy(alpha = 0.94f),
-                                    1.00f to toneBg,
-                                )
+                                if (c.isDark) {
+                                    Brush.verticalGradient(
+                                        0.00f to toneBg.copy(alpha = 0.44f),
+                                        0.16f to toneBg.copy(alpha = 0.12f),
+                                        0.38f to Color.Transparent,
+                                        0.64f to toneBg.copy(alpha = 0.72f),
+                                        0.85f to toneBg.copy(alpha = 0.94f),
+                                        1.00f to toneBg,
+                                    )
+                                } else {
+                                    Brush.verticalGradient(
+                                        0.00f to toneBg.copy(alpha = 0.80f),
+                                        0.14f to toneBg.copy(alpha = 0.34f),
+                                        0.30f to Color.Transparent,
+                                        0.62f to toneBg.copy(alpha = 0.78f),
+                                        0.84f to toneBg.copy(alpha = 0.96f),
+                                        1.00f to toneBg,
+                                    )
+                                }
                             )
                         )
                         // 平板横屏追加左向影院暗角，左侧片名与简介高对比可读，右侧通透呈现剧照主体
@@ -616,6 +625,9 @@ private fun Hero(
                             Spacer(Modifier.height(10.dp))
                             val curRating = cur.rating?.takeIf { r -> r > 0 }
                             val curOverview = cur.overview?.takeIf { it.isNotBlank() }
+                            val heroFg = if (c.isDark) Color.White else c.fg
+                            val heroSub = if (c.isDark) Color.White.copy(alpha = 0.84f) else c.fg2
+                            val heroDiv = if (c.isDark) Color.White.copy(alpha = 0.38f) else c.fg3.copy(alpha = 0.45f)
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -623,7 +635,7 @@ private fun Hero(
                                 curRating?.let { r ->
                                     Text(
                                         "★ %.1f".format(r),
-                                        color = Color(0xFFF5C518),
+                                        color = if (c.isDark) Color(0xFFF5C518) else Color(0xFFD49200),
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
                                     )
@@ -634,11 +646,11 @@ private fun Hero(
                                 )
                                 metaParts.forEachIndexed { idx, part ->
                                     if (idx > 0 || curRating != null) {
-                                        Text("|", color = Color.White.copy(alpha = 0.38f), fontSize = 11.5.sp)
+                                        Text("|", color = heroDiv, fontSize = 11.5.sp)
                                     }
                                     Text(
                                         part,
-                                        color = Color.White.copy(alpha = 0.92f),
+                                        color = heroFg.copy(alpha = 0.92f),
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
@@ -651,7 +663,7 @@ private fun Hero(
                                 Text(
                                     curOverview,
                                     Modifier.fillMaxWidth(),
-                                    color = Color.White.copy(alpha = 0.84f),
+                                    color = heroSub,
                                     fontSize = if (wide) 13.sp else 12.5.sp,
                                     lineHeight = if (wide) 19.sp else 18.sp,
                                     maxLines = 3,
@@ -663,6 +675,7 @@ private fun Hero(
                                 RatingBadgesRow(
                                     ratings = extRatings,
                                     modifier = Modifier.fillMaxWidth(),
+                                    textColor = if (c.isDark) Color.White.copy(alpha = 0.90f) else c.fg.copy(alpha = 0.86f),
                                     horizontalAlignment = if (wide) Alignment.Start else Alignment.CenterHorizontally,
                                 )
                             }
@@ -678,6 +691,7 @@ private fun Hero(
                     },
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
+                    val dotColor = if (c.isDark) Color.White else c.fg
                     items.indices.forEach { i ->
                         val on = i == pager.currentPage
                         val w by animateDpAsState(
@@ -686,7 +700,7 @@ private fun Hero(
                         )
                         Box(
                             Modifier.size(w, 5.dp).clip(RoundedCornerShape(R.pill))
-                                .background(if (on) Color.White else Color.White.copy(alpha = .35f))
+                                .background(if (on) dotColor else dotColor.copy(alpha = .32f))
                                 .pressable({ manual = true; scope.launch { pager.animateScrollToPage(i) } })
                         )
                     }
@@ -755,6 +769,7 @@ private fun ArtTitle(
     maxH: Float = ART_MAX_H,
 ) {
     val c = Lp.colors
+    val monoLight = rememberLogoIsMonochromeLight(if (!c.isDark) logoUrl else null)
     val painter = rememberAsyncImagePainter(model = logoUrl, filterQuality = FilterQuality.High)
     val st by painter.state.collectAsState()
     val sz = painter.intrinsicSize
@@ -762,6 +777,7 @@ private fun ArtTitle(
         val (w, h) = artLogoSize(sz.width, sz.height, maxW, maxH)
         androidx.compose.foundation.Image(
             painter, fallback, Modifier.size(w.dp, h.dp), contentScale = ContentScale.Fit,
+            colorFilter = if (!c.isDark && monoLight) androidx.compose.ui.graphics.ColorFilter.tint(c.fg) else null,
         )
     } else Text(
         fallback, color = c.fg, fontSize = 29.sp,
