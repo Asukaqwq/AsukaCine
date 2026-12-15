@@ -53,7 +53,7 @@ component OsdChipBtn inherits Rectangle {
     in property <image> icon;
     in property <bool> has-icon: false;
     in property <bool> active: false;
-    in property <length> btn-height: 32px;
+    in property <length> btn-height: 30px;
     callback clicked();
     callback hovered-move();
 
@@ -62,15 +62,12 @@ component OsdChipBtn inherits Rectangle {
     border-radius: 9px;
     background: root.active
         ? #FFFFFF
-        : (ta.pressed ? #FFFFFF28 : (ta.has-hover ? #FFFFFF1C : #FFFFFF10));
-    border-width: 1px;
-    border-color: root.active ? #FFFFFF : (ta.has-hover ? #FFFFFF2E : #FFFFFF16);
-    animate background { duration: 120ms; }
-    animate border-color { duration: 120ms; }
+        : (ta.pressed ? #FFFFFF28 : (ta.has-hover ? #FFFFFF1D : #FFFFFF11));
+    animate background { duration: 110ms; }
 
     row := HorizontalLayout {
-        padding-left: root.has-icon ? 10px : 12px;
-        padding-right: 12px;
+        padding-left: root.has-icon ? 10px : 11px;
+        padding-right: 11px;
         spacing: 6px;
         alignment: center;
         if root.has-icon: VerticalLayout {
@@ -79,13 +76,13 @@ component OsdChipBtn inherits Rectangle {
                 source: root.icon;
                 width: 14px;
                 height: 14px;
-                colorize: root.active ? #0B0D12 : (ta.has-hover ? #FFFFFF : #E5E5EA);
+                colorize: root.active ? #0A0C12 : (ta.has-hover ? #FFFFFF : #E5E5EA);
             }
         }
         Text {
             text: root.label;
-            color: root.active ? #0B0D12 : (ta.has-hover ? #FFFFFF : #F2F2F7);
-            font-size: 12.5px;
+            color: root.active ? #0A0C12 : (ta.has-hover ? #FFFFFF : #F0F0F5);
+            font-size: 12px;
             font-weight: root.active ? 700 : 500;
             vertical-alignment: center;
             overflow: elide;
@@ -170,16 +167,16 @@ component DrawerSegTab inherits Rectangle {
 
     height: 30px;
     border-radius: 8px;
-    background: root.active ? #FFFFFF24 : (ta.has-hover ? #FFFFFF12 : transparent);
-    animate background { duration: 120ms; }
+    background: transparent;
 
     Text {
         text: root.label;
         color: root.active ? #FFFFFF : (ta.has-hover ? #EBEBF0 : #9A9AA6);
-        font-size: 12px;
+        font-size: 12.5px;
         font-weight: root.active ? 700 : 500;
         horizontal-alignment: center;
         vertical-alignment: center;
+        animate color { duration: 120ms; }
     }
 
     ta := TouchArea {
@@ -191,7 +188,7 @@ component DrawerSegTab inherits Rectangle {
     }
 }
 
-/// 统一右侧列表项（选中态一致：半透明亮底 + 左侧强调竖条 + 勾选图标 + 平滑悬停过渡）
+/// 现代无框影院列表项（取消四周硬框，柔和亮底 + 左侧圆角指示条 + 轻盈悬停反馈）
 component DrawerListRow inherits Rectangle {
     in property <string> label;
     in property <string> sublabel: "";
@@ -204,41 +201,38 @@ component DrawerListRow inherits Rectangle {
     callback hovered-move();
 
     height: root.sublabel != "" ? 54px : 42px;
-    border-radius: 8px;
+    border-radius: 10px;
     background: root.active
-        ? #FFFFFF24
-        : (ta.pressed ? #FFFFFF22 : (ta.has-hover ? #FFFFFF16 : #FFFFFF0A));
-    border-width: 1px;
-    border-color: root.active ? #FFFFFF48 : (ta.has-hover ? #FFFFFF24 : #FFFFFF10);
-    animate background { duration: 120ms; }
-    animate border-color { duration: 120ms; }
+        ? #FFFFFF1D
+        : (ta.pressed ? #FFFFFF1F : (ta.has-hover ? #FFFFFF12 : transparent));
+    animate background { duration: 110ms; }
 
-    // 左侧选中强调条
+    // 左侧选中圆角指示条
     if root.active: Rectangle {
         x: 3px;
-        y: 9px;
+        y: 10px;
         width: 3px;
-        height: parent.height - 18px;
-        border-radius: 2px;
+        height: parent.height - 20px;
+        border-radius: 1.5px;
         background: #FFFFFF;
     }
 
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
-        spacing: 9px;
+        spacing: 10px;
         alignment: space-between;
 
         HorizontalLayout {
             horizontal-stretch: 1;
-            spacing: 9px;
+            spacing: 10px;
             if root.has-icon || root.active: VerticalLayout {
                 alignment: center;
                 Image {
                     source: root.active ? @image-url("../icons/check.svg") : root.icon;
                     width: 15px;
                     height: 15px;
-                    colorize: root.active ? #FFFFFF : #C7C7CC;
+                    colorize: root.active ? #FFFFFF : #AEAEB2;
                 }
             }
             VerticalLayout {
@@ -254,7 +248,7 @@ component DrawerListRow inherits Rectangle {
                 }
                 if root.sublabel != "": Text {
                     text: root.sublabel;
-                    color: #9CA3AF;
+                    color: #9A9AA6;
                     font-size: 11px;
                     font-weight: 500;
                     overflow: elide;
@@ -262,12 +256,22 @@ component DrawerListRow inherits Rectangle {
             }
         }
 
-        if root.badge != "": Text {
-            text: root.badge;
-            color: root.badge-color;
-            font-size: 12px;
-            font-weight: 600;
-            vertical-alignment: center;
+        if root.badge != "": VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 22px;
+                width: bdg-t.preferred-width + 12px;
+                border-radius: 11px;
+                background: #FFFFFF10;
+                bdg-t := Text {
+                    text: root.badge;
+                    color: root.badge-color;
+                    font-size: 11px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
         }
     }
 
@@ -279,6 +283,97 @@ component DrawerListRow inherits Rectangle {
                 root.hovered-move();
             }
         }
+    }
+}
+
+/// 现代分组卡片（柔和半透明底、无刺眼硬边框，用于统一包裹表单/列表组）
+component DrawerGroupCard inherits Rectangle {
+    border-radius: 12px;
+    background: #FFFFFF0B;
+}
+
+/// 精简子菜单步进调节行（用于音频延迟、字幕、弹幕数值项，彻底告别方框堆砌）
+component DrawerStepperRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value-text;
+    in property <string> minus-label: "−";
+    in property <string> plus-label: "+";
+    in property <bool> has-reset: false;
+    in property <string> reset-label: "重置";
+    in property <bool> reset-active: false;
+    in property <bool> divider: true;
+    callback dec();
+    callback inc();
+    callback reset();
+    callback hovered-move();
+
+    height: 42px;
+    background: transparent;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        alignment: space-between;
+        spacing: 8px;
+
+        Text {
+            text: root.label;
+            color: #E5E5EA;
+            font-size: 12.5px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+
+        HorizontalLayout {
+            spacing: 5px;
+            alignment: end;
+
+            VerticalLayout {
+                alignment: center;
+                OsdChipBtn {
+                    label: root.minus-label;
+                    btn-height: 26px;
+                    clicked => { root.dec(); }
+                    hovered-move => { root.hovered-move(); }
+                }
+            }
+            if root.has-reset: VerticalLayout {
+                alignment: center;
+                OsdChipBtn {
+                    label: root.reset-label;
+                    active: root.reset-active;
+                    btn-height: 26px;
+                    clicked => { root.reset(); }
+                    hovered-move => { root.hovered-move(); }
+                }
+            }
+            if !root.has-reset: Text {
+                min-width: 48px;
+                text: root.value-text;
+                color: #F5D08A;
+                font-size: 12px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                OsdChipBtn {
+                    label: root.plus-label;
+                    btn-height: 26px;
+                    clicked => { root.inc(); }
+                    hovered-move => { root.hovered-move(); }
+                }
+            }
+        }
+    }
+
+    if root.divider: Rectangle {
+        x: 12px;
+        y: parent.height - 1px;
+        width: parent.width - 24px;
+        height: 1px;
+        background: #FFFFFF0E;
     }
 }
 
@@ -558,7 +653,10 @@ export component PlayerOverlayWindow inherits Window {
     private property <string> shown-tab: root.drawer-tab != "" ? root.drawer-tab : root.last-drawer-tab;
     private property <bool> drawer-open: root.drawer-tab != "";
     private property <bool> is-settings-drawer: root.shown-tab == "quality" || root.shown-tab == "versions" || root.shown-tab == "lines" || root.shown-tab == "more";
+    private property <int> settings-seg-idx: root.shown-tab == "versions" ? 1 : (root.shown-tab == "lines" ? 2 : (root.shown-tab == "more" ? 3 : 0));
     private property <length> drawer-w: min(380px, max(280px, root.width - 32px));
+    private property <int> drawer-ep-page: 0;
+    private property <int> drawer-ep-page-count: max(1, floor((root.drawer-episodes.length + 29) / 30));
     // 画面拖拽挪窗状态（左键按下移动超 6px 触发窗口拖动，单击仍为暂停/播放）
     private property <bool> canvas-drag-armed: false;
     private property <bool> canvas-drag-fired: false;
@@ -567,12 +665,16 @@ export component PlayerOverlayWindow inherits Window {
 
     public function scroll-to-current-episode() {
         if root.drawer-current-ep-index >= 0 && root.drawer-episodes.length > 0 {
-            // 每集行高 64px + 间距 6px = 70px；定位到视口偏上 1/3 处，方便同时看到上一集与下一集
-            let total-h = root.drawer-episodes.length * 70px;
+            let pg = floor(root.drawer-current-ep-index / 30);
+            root.drawer-ep-page = pg;
+            let local-idx = root.drawer-current-ep-index - pg * 30;
+            let page-len = min(30, root.drawer-episodes.length - pg * 30);
+            let total-h = page-len * 72px;
             let max-y = max(0px, total-h - drawer-scroll.height);
-            let desired = max(0px, root.drawer-current-ep-index * 70px - max(0px, (drawer-scroll.height - 64px) / 3));
+            let desired = max(0px, local-idx * 72px - max(0px, (drawer-scroll.height - 66px) / 3));
             drawer-scroll.content-y = -min(desired, max-y);
         } else {
+            root.drawer-ep-page = 0;
             drawer-scroll.content-y = 0px;
         }
     }
@@ -1052,7 +1154,7 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 顶部通栏无框影院渐变栏（告别割裂双浮窗，平滑淡入淡出）──────────
+        // ── 顶部通栏无框影院渐变栏（告别割裂双浮窗；取消 width 逐帧重排确保抽屉滑出丝滑满帧）──
         Rectangle {
             x: 0px;
             y: 0px;
@@ -1061,8 +1163,7 @@ export component PlayerOverlayWindow inherits Window {
             background: @linear-gradient(180deg, #000000C8 0%, #0000005C 58%, #00000000 100%);
             opacity: root.top-bar-visible ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
-            animate opacity { duration: 170ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-            animate width { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate opacity { duration: 150ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
 
             TouchArea {
                 width: 100%;
@@ -1206,20 +1307,33 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 右侧通高贴边影院抽屉（从顶到底无缝贴边 + 设置分页切换 + 220ms 丝滑滑入）──
+        // ── 右侧通高贴边影院抽屉（纯 GPU 位移 + 零高斯模糊阴影 + 零 saveLayer 离屏合成，丝滑满帧）──
         Rectangle {
-            x: root.drawer-open ? (parent.width - root.drawer-w) : (parent.width + 16px);
+            property <length> drawer-x: root.drawer-open ? (parent.width - root.drawer-w) : (parent.width + 24px);
+            x: self.drawer-x - 24px;
             y: 0px;
-            width: root.drawer-w;
+            width: root.drawer-w + 24px;
             height: parent.height;
-            background: #0A0C12E6;
-            drop-shadow-blur: 28px;
-            drop-shadow-color: #00000088;
-            clip: true;
-            opacity: root.drawer-open ? 1.0 : 0.0;
-            visible: self.opacity > 0.02;
-            animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-            animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            background: transparent;
+            visible: self.drawer-x < parent.width + 20px;
+            animate drawer-x { duration: 190ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+
+            // 左侧 24px 零开销 GPU 线性渐变柔影（替代极度吃帧率的 28px drop-shadow-blur）
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: 24px;
+                height: parent.height;
+                background: @linear-gradient(90deg, #00000000 0%, #00000066 100%);
+            }
+
+            Rectangle {
+                x: 24px;
+                y: 0px;
+                width: root.drawer-w;
+                height: parent.height;
+                background: #0A0C12E8;
+                clip: true;
 
             // 左侧柔和分隔线
             Rectangle {
@@ -1227,7 +1341,7 @@ export component PlayerOverlayWindow inherits Window {
                 y: 0px;
                 width: 1px;
                 height: parent.height;
-                background: #FFFFFF1C;
+                background: #FFFFFF1A;
             }
 
             TouchArea {
@@ -1247,8 +1361,8 @@ export component PlayerOverlayWindow inherits Window {
                 x: 1px;
                 y: 0px;
                 width: parent.width - 1px;
-                height: root.is-settings-drawer ? 98px : 56px;
-                background: #FFFFFF06;
+                height: root.is-settings-drawer ? 100px : 56px;
+                background: transparent;
 
                 HorizontalLayout {
                     x: 16px;
@@ -1280,14 +1394,14 @@ export component PlayerOverlayWindow inherits Window {
                         }
                         Text {
                             text: root.is-settings-drawer ? "播放设置"
-                                : root.shown-tab == "episodes" ? "选集列表 (E)"
-                                : root.shown-tab == "audio" ? "音轨与延迟 (A)"
-                                : root.shown-tab == "subtitle" ? "字幕设置 (C)"
-                                : root.shown-tab == "danmaku" ? "弹幕设置 (Shift+D)"
-                                : root.shown-tab == "speed" ? "播放倍速 (R)"
+                                : root.shown-tab == "episodes" ? "选集列表"
+                                : root.shown-tab == "audio" ? "音轨与延迟"
+                                : root.shown-tab == "subtitle" ? "字幕设置"
+                                : root.shown-tab == "danmaku" ? "弹幕设置"
+                                : root.shown-tab == "speed" ? "播放倍速"
                                 : "快捷键与手势";
                             color: #FFFFFF;
-                            font-size: 15px;
+                            font-size: 15.5px;
                             font-weight: 700;
                             vertical-alignment: center;
                         }
@@ -1305,17 +1419,30 @@ export component PlayerOverlayWindow inherits Window {
                     }
                 }
 
-                // 设置类面板统一顶部分页胶囊（画质 / 版本 / 线路 / 更多 一键热切）
+                // 设置类面板统一顶部分页胶囊（带丝滑滑动高亮指示块）
                 if root.is-settings-drawer: Rectangle {
                     x: 14px;
-                    y: 52px;
+                    y: 54px;
                     width: parent.width - 28px;
                     height: 36px;
                     border-radius: 10px;
-                    background: #FFFFFF0C;
+                    background: #FFFFFF0D;
+
+                    // 滑动胶囊指示器（160ms 丝滑过渡）
+                    Rectangle {
+                        property <length> seg-w: (parent.width - 6px) / 4;
+                        x: 3px + root.settings-seg-idx * self.seg-w;
+                        y: 3px;
+                        width: self.seg-w;
+                        height: 30px;
+                        border-radius: 8px;
+                        background: #FFFFFF22;
+                        animate x { duration: 160ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+                    }
+
                     HorizontalLayout {
                         padding: 3px;
-                        spacing: 3px;
+                        spacing: 0px;
                         DrawerSegTab {
                             horizontal-stretch: 1;
                             label: "画质";
@@ -1351,90 +1478,132 @@ export component PlayerOverlayWindow inherits Window {
                     y: parent.height - 1px;
                     width: parent.width;
                     height: 1px;
-                    background: #FFFFFF14;
+                    background: #FFFFFF12;
                 }
             }
 
             drawer-scroll := SmoothScroll {
                 x: 14px;
-                y: root.is-settings-drawer ? 108px : 66px;
+                y: root.is-settings-drawer ? 108px : 64px;
                 width: parent.width - 28px;
-                height: parent.height - (root.is-settings-drawer ? 120px : 78px);
+                height: parent.height - (root.is-settings-drawer ? 118px : 74px);
                 content-width: self.width;
-                content-height: pop-col.preferred-height + 16px;
+                content-height: pop-col.preferred-height + 20px;
 
                 pop-col := VerticalLayout {
                     width: parent.width;
-                    spacing: 10px;
+                    spacing: 12px;
 
-                    // 1) 选集（16:9 封面小列表行）
+                    // 1) 选集（30 集分页防卡顿 + 无框 16:9 精致缩略图行）
                     if root.shown-tab == "episodes": VerticalLayout {
-                        spacing: 6px;
-                        if root.drawer-episodes.length == 0: Text {
-                            text: "当前影片没有更多分集";
-                            color: #8E8E93;
-                            font-size: 13px;
-                        }
-                        for ep in root.drawer-episodes: Rectangle {
+                        spacing: 8px;
+                        if root.drawer-episodes.length == 0: DrawerGroupCard {
                             height: 64px;
-                            border-radius: 8px;
-                            background: ep.current ? #FFFFFF24 : (ep-ta.has-hover ? #FFFFFF16 : #FFFFFF0A);
-                            border-width: 1px;
-                            border-color: ep.current ? #FFFFFF48 : (ep-ta.has-hover ? #FFFFFF24 : #FFFFFF10);
-                            animate background { duration: 120ms; }
-                            animate border-color { duration: 120ms; }
-                            HorizontalLayout {
-                                padding: 6px;
-                                spacing: 10px;
-                                Rectangle {
-                                    width: 90px;
-                                    height: 50px;
-                                    border-radius: 6px;
-                                    clip: true;
-                                    background: #1C1E26;
-                                    if ep.has-thumb: Image {
-                                        source: ep.thumb;
-                                        width: 100%;
-                                        height: 100%;
-                                        image-fit: cover;
+                            Text {
+                                text: "当前影片没有更多分集";
+                                color: #8E929E;
+                                font-size: 13px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        if root.drawer-ep-page-count > 1: Flickable {
+                            height: 32px;
+                            width: parent.width;
+                            content-height: 32px;
+                            content-width: ep-pg-row.preferred-width;
+                            ep-pg-row := HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                for pg in root.drawer-ep-page-count: OsdChipBtn {
+                                    label: (pg * 30 + 1) + "-" + min((pg + 1) * 30, root.drawer-episodes.length);
+                                    active: root.drawer-ep-page == pg;
+                                    btn-height: 28px;
+                                    clicked => {
+                                        root.drawer-ep-page = pg;
+                                        drawer-scroll.content-y = 0px;
                                     }
-                                }
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    alignment: center;
-                                    spacing: 3px;
-                                    Text {
-                                        text: ep.index-label + " · " + ep.name;
-                                        color: #FFFFFF;
-                                        font-size: 13px;
-                                        font-weight: ep.current ? 700 : 500;
-                                        overflow: elide;
-                                    }
-                                    Text {
-                                        text: ep.current ? "正在播放" : ep.duration;
-                                        color: ep.current ? #E5BC6E : #A1A1A6;
-                                        font-size: 11.5px;
-                                    }
-                                }
-                                if ep.current: VerticalLayout {
-                                    alignment: center;
-                                    padding-right: 6px;
-                                    Image {
-                                        source: @image-url("../icons/play.svg");
-                                        width: 14px;
-                                        height: 14px;
-                                        colorize: #E5BC6E;
-                                    }
+                                    hovered-move => { root.pointer-activity(); }
                                 }
                             }
-                            ep-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.play-episode-id(ep.id);
-                                    root.open-drawer("");
+                        }
+                        for ep[idx] in root.drawer-episodes: VerticalLayout {
+                            if idx >= root.drawer-ep-page * 30 && idx < (root.drawer-ep-page + 1) * 30: Rectangle {
+                                height: 66px;
+                                border-radius: 10px;
+                                background: ep.current ? #FFFFFF1D : (ep-ta.has-hover ? #FFFFFF12 : transparent);
+                                animate background { duration: 110ms; }
+                                if ep.current: Rectangle {
+                                    x: 2px;
+                                    y: 12px;
+                                    width: 3px;
+                                    height: parent.height - 24px;
+                                    border-radius: 1.5px;
+                                    background: #E5BC6E;
                                 }
-                                pointer-event(ev) => {
-                                    if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 10px;
+                                    padding-top: 6px;
+                                    padding-bottom: 6px;
+                                    spacing: 11px;
+                                    Rectangle {
+                                        width: 96px;
+                                        height: 54px;
+                                        border-radius: 8px;
+                                        clip: true;
+                                        background: #181B24;
+                                        if ep.has-thumb: Image {
+                                            source: ep.thumb;
+                                            width: 100%;
+                                            height: 100%;
+                                            image-fit: cover;
+                                        }
+                                        if ep.current: Rectangle {
+                                            x: 4px;
+                                            y: 4px;
+                                            width: 46px;
+                                            height: 17px;
+                                            border-radius: 8.5px;
+                                            background: #0A0C12CC;
+                                            Text {
+                                                text: "播放中";
+                                                color: #E5BC6E;
+                                                font-size: 9.5px;
+                                                font-weight: 700;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 4px;
+                                        Text {
+                                            text: ep.index-label + " · " + ep.name;
+                                            color: ep.current ? #FFFFFF : #EBEBF0;
+                                            font-size: 13px;
+                                            font-weight: ep.current ? 700 : 500;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: ep.current ? "正在播放" : (ep.played ? ("已看完 · " + ep.duration) : ep.duration);
+                                            color: ep.current ? #E5BC6E : (ep.played ? #34D399CC : #8E929E);
+                                            font-size: 11px;
+                                            font-weight: 500;
+                                        }
+                                    }
+                                }
+                                ep-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.play-episode-id(ep.id);
+                                        root.open-drawer("");
+                                    }
+                                    pointer-event(ev) => {
+                                        if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+                                    }
                                 }
                             }
                         }
@@ -1442,93 +1611,103 @@ export component PlayerOverlayWindow inherits Window {
 
                     // 2) 片源版本
                     if root.shown-tab == "versions": VerticalLayout {
-                        spacing: 6px;
-                        if root.version-choices.length == 0: Text {
-                            text: "当前仅有一个片源版本";
-                            color: #8E8E93;
-                            font-size: 13px;
-                        }
-                        for mv in root.version-choices: DrawerListRow {
-                            label: mv.label;
-                            sublabel: mv.sublabel;
-                            badge: mv.active ? "播放中" : "";
-                            badge-color: #34D399;
-                            icon: @image-url("../icons/layers.svg");
-                            has-icon: true;
-                            active: mv.active;
-                            clicked => {
-                                root.select-version(mv.id);
-                                root.open-drawer("");
+                        spacing: 8px;
+                        Text { text: "可选媒体源"; color: #8E929E; font-size: 11.5px; font-weight: 600; }
+                        DrawerGroupCard {
+                            VerticalLayout {
+                                padding: 4px;
+                                spacing: 2px;
+                                if root.version-choices.length == 0: Rectangle {
+                                    height: 48px;
+                                    Text {
+                                        text: "当前仅有一个片源版本";
+                                        color: #8E929E;
+                                        font-size: 12.5px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                for mv in root.version-choices: DrawerListRow {
+                                    label: mv.label;
+                                    sublabel: mv.sublabel;
+                                    badge: mv.active ? "播放中" : "";
+                                    badge-color: #34D399;
+                                    icon: @image-url("../icons/layers.svg");
+                                    has-icon: true;
+                                    active: mv.active;
+                                    clicked => {
+                                        root.select-version(mv.id);
+                                        root.open-drawer("");
+                                    }
+                                    hovered-move => { root.pointer-activity(); }
+                                }
                             }
-                            hovered-move => { root.pointer-activity(); }
                         }
                     }
 
                     // 3) 线路测速
                     if root.shown-tab == "lines": VerticalLayout {
-                        spacing: 6px;
-                        for ln in root.drawer-lines: DrawerListRow {
-                            label: ln.active ? (ln.name + " · 当前") : ln.name;
-                            badge: ln.latency-text;
-                            badge-color: ln.latency-tier == "good" ? #30D158 : (ln.latency-tier == "dead" ? #FF453A : #E5BC6E);
-                            icon: @image-url("../icons/signal.svg");
-                            has-icon: true;
-                            active: ln.active;
-                            clicked => {
-                                root.select-line(ln.index);
-                                root.open-drawer("");
+                        spacing: 8px;
+                        Text { text: "服务器线路与实时延迟"; color: #8E929E; font-size: 11.5px; font-weight: 600; }
+                        DrawerGroupCard {
+                            VerticalLayout {
+                                padding: 4px;
+                                spacing: 2px;
+                                for ln in root.drawer-lines: DrawerListRow {
+                                    label: ln.active ? (ln.name + " · 当前") : ln.name;
+                                    badge: ln.latency-text;
+                                    badge-color: ln.latency-tier == "good" ? #30D158 : (ln.latency-tier == "dead" ? #FF453A : #E5BC6E);
+                                    icon: @image-url("../icons/signal.svg");
+                                    has-icon: true;
+                                    active: ln.active;
+                                    clicked => {
+                                        root.select-line(ln.index);
+                                        root.open-drawer("");
+                                    }
+                                    hovered-move => { root.pointer-activity(); }
+                                }
                             }
-                            hovered-move => { root.pointer-activity(); }
                         }
                     }
 
                     // 4) 音轨 + 音频延迟
                     if root.shown-tab == "audio": VerticalLayout {
-                        spacing: 8px;
-                        Rectangle {
-                            height: 44px;
-                            border-radius: 8px;
-                            background: #FFFFFF0A;
-                            border-width: 1px;
-                            border-color: #FFFFFF14;
-                            HorizontalLayout {
-                                padding-left: 12px;
-                                padding-right: 8px;
-                                alignment: space-between;
-                                Text {
-                                    text: "音频延迟 " + root.audio-delay-text;
-                                    color: #D1D1D6;
-                                    font-size: 12.5px;
-                                    vertical-alignment: center;
-                                }
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    alignment: center;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        OsdChipBtn { label: "-0.1s"; btn-height: 28px; clicked => { root.adjust-audio-delay(-0.1); } hovered-move => { root.pointer-activity(); } }
-                                    }
-                                    VerticalLayout {
-                                        alignment: center;
-                                        OsdChipBtn { label: "+0.1s"; btn-height: 28px; clicked => { root.adjust-audio-delay(0.1); } hovered-move => { root.pointer-activity(); } }
+                        spacing: 12px;
+                        DrawerGroupCard {
+                            DrawerStepperRow {
+                                label: "音频延迟";
+                                value-text: root.audio-delay-text;
+                                minus-label: "-0.1s";
+                                plus-label: "+0.1s";
+                                divider: false;
+                                dec => { root.adjust-audio-delay(-0.1); }
+                                inc => { root.adjust-audio-delay(0.1); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "可选音轨"; color: #8E929E; font-size: 11.5px; font-weight: 600; }
+                            DrawerGroupCard {
+                                VerticalLayout {
+                                    padding: 4px;
+                                    spacing: 2px;
+                                    for tr in root.audio-tracks: DrawerListRow {
+                                        label: tr.title + (tr.lang != "" ? (" (" + tr.lang + ")") : "");
+                                        icon: @image-url("../icons/audio-track.svg");
+                                        has-icon: true;
+                                        active: tr.selected;
+                                        clicked => { root.select-track("audio", tr.id); }
+                                        hovered-move => { root.pointer-activity(); }
                                     }
                                 }
                             }
                         }
-                        Text { text: "可选音轨"; color: #8E8E93; font-size: 12px; font-weight: 600; }
-                        for tr in root.audio-tracks: DrawerListRow {
-                            label: tr.title + (tr.lang != "" ? (" (" + tr.lang + ")") : "");
-                            icon: @image-url("../icons/audio-track.svg");
-                            has-icon: true;
-                            active: tr.selected;
-                            clicked => { root.select-track("audio", tr.id); }
-                            hovered-move => { root.pointer-activity(); }
-                        }
                     }
 
-                    // 5) 字幕（主/副双字幕 + 外挂 + 延迟 + 字号 + 位置，全部纵向适配 360px 列表）
+                    // 5) 字幕（精简分组卡 + AI 翻译/听译 + 同步样式 + 主副双字幕）
                     if root.shown-tab == "subtitle": VerticalLayout {
-                        spacing: 10px;
+                        spacing: 12px;
                         HorizontalLayout {
                             spacing: 8px;
                             OsdChipBtn {
@@ -1536,6 +1715,8 @@ export component PlayerOverlayWindow inherits Window {
                                 icon: @image-url("../icons/folder.svg");
                                 has-icon: true;
                                 active: true;
+                                btn-height: 34px;
+                                horizontal-stretch: 1;
                                 clicked => { root.add-external-sub(); }
                                 hovered-move => { root.pointer-activity(); }
                             }
@@ -1543,25 +1724,112 @@ export component PlayerOverlayWindow inherits Window {
                                 label: "关闭字幕";
                                 icon: @image-url("../icons/close.svg");
                                 has-icon: true;
+                                btn-height: 34px;
                                 clicked => { root.select-track("sub", "no"); }
                                 hovered-move => { root.pointer-activity(); }
                             }
                         }
 
-                        // AI 字幕翻译卡片（整齐分栏 + 4 套样式热切 + 导出）
-                        Rectangle {
-                            border-radius: 8px;
-                            background: #FFFFFF0A;
-                            border-width: 1px;
-                            border-color: #FFFFFF16;
+                        // 延迟 / 字号 / 位置统一分组卡
+                        DrawerGroupCard {
                             VerticalLayout {
-                                padding: 10px;
-                                spacing: 8px;
+                                DrawerStepperRow {
+                                    label: "字幕延迟";
+                                    value-text: root.sub-delay-text;
+                                    minus-label: "-0.1s";
+                                    plus-label: "+0.1s";
+                                    dec => { root.adjust-sub-delay(-0.1); }
+                                    inc => { root.adjust-sub-delay(0.1); }
+                                    hovered-move => { root.pointer-activity(); }
+                                }
+                                DrawerStepperRow {
+                                    label: "字幕字号";
+                                    value-text: round(root.sub-scale * 100) + "%";
+                                    minus-label: "-5%";
+                                    plus-label: "+5%";
+                                    has-reset: true;
+                                    reset-label: round(root.sub-scale * 100) + "%";
+                                    reset-active: round(root.sub-scale * 100) == 100;
+                                    dec => { root.adjust-sub-scale(root.sub-scale - 0.05); }
+                                    inc => { root.adjust-sub-scale(root.sub-scale + 0.05); }
+                                    reset => { root.adjust-sub-scale(1.0); }
+                                    hovered-move => { root.pointer-activity(); }
+                                }
+                                DrawerStepperRow {
+                                    label: "纵向位置";
+                                    value-text: "" + root.sub-position;
+                                    minus-label: "上移";
+                                    plus-label: "下移";
+                                    has-reset: true;
+                                    reset-label: "" + root.sub-position;
+                                    reset-active: root.sub-position == 100;
+                                    divider: false;
+                                    dec => { root.adjust-sub-pos(root.sub-position - 5); }
+                                    inc => { root.adjust-sub-pos(root.sub-position + 5); }
+                                    reset => { root.adjust-sub-pos(100); }
+                                    hovered-move => { root.pointer-activity(); }
+                                }
+                            }
+                        }
+
+                        // 主字幕
+                        VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "主字幕"; color: #8E929E; font-size: 11.5px; font-weight: 600; }
+                            DrawerGroupCard {
+                                VerticalLayout {
+                                    padding: 4px;
+                                    spacing: 2px;
+                                    for tr in root.subtitle-tracks: DrawerListRow {
+                                        label: tr.title;
+                                        icon: @image-url("../icons/subtitles.svg");
+                                        has-icon: true;
+                                        active: tr.selected;
+                                        clicked => { root.select-track("sub", tr.id); }
+                                        hovered-move => { root.pointer-activity(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 副字幕
+                        if root.subtitle-tracks.length > 1: VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "副字幕（双语显示）"; color: #8E929E; font-size: 11.5px; font-weight: 600; }
+                            DrawerGroupCard {
+                                VerticalLayout {
+                                    padding: 4px;
+                                    spacing: 2px;
+                                    DrawerListRow {
+                                        label: "关闭副字幕";
+                                        icon: @image-url("../icons/close.svg");
+                                        has-icon: true;
+                                        active: root.active-secondary-sub == "no";
+                                        clicked => { root.select-secondary-sub("no"); }
+                                        hovered-move => { root.pointer-activity(); }
+                                    }
+                                    for tr in root.subtitle-tracks: DrawerListRow {
+                                        label: tr.title;
+                                        icon: @image-url("../icons/subtitles.svg");
+                                        has-icon: true;
+                                        active: root.active-secondary-sub == tr.id;
+                                        clicked => { root.select-secondary-sub(tr.id); }
+                                        hovered-move => { root.pointer-activity(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // AI 字幕翻译卡片
+                        DrawerGroupCard {
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 10px;
 
                                 HorizontalLayout {
                                     alignment: space-between;
                                     spacing: 8px;
-                                    Text { text: "AI 字幕翻译"; color: #F5F5F7; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+                                    Text { text: "AI 字幕翻译"; color: #FFFFFF; font-size: 13px; font-weight: 600; vertical-alignment: center; }
                                     if root.ai-sub-state != "extracting" && root.ai-sub-state != "translating": OsdChipBtn {
                                         label: "翻译当前字幕";
                                         btn-height: 28px;
@@ -1602,7 +1870,7 @@ export component PlayerOverlayWindow inherits Window {
 
                                 VerticalLayout {
                                     spacing: 6px;
-                                    Text { text: "字幕样式（即时生效）"; color: #8E8E93; font-size: 11px; font-weight: 600; }
+                                    Text { text: "字幕样式（即时生效）"; color: #8E929E; font-size: 11px; font-weight: 600; }
                                     HorizontalLayout {
                                         spacing: 5px;
                                         OsdChipBtn { label: "1 欧美"; btn-height: 28px; horizontal-stretch: 1; active: root.ai-sub-style == 1; clicked => { root.restyle-ai-sub(1, root.ai-sub-layout, root.ai-sub-force-style); } hovered-move => { root.pointer-activity(); } }
@@ -1620,49 +1888,26 @@ export component PlayerOverlayWindow inherits Window {
 
                                 if root.ai-sub-can-export: HorizontalLayout {
                                     spacing: 5px;
-                                    OsdChipBtn {
-                                        label: "导出 ASS";
-                                        btn-height: 28px;
-                                        horizontal-stretch: 1;
-                                        active: true;
-                                        clicked => { root.export-ai-sub("ass"); }
-                                        hovered-move => { root.pointer-activity(); }
-                                    }
-                                    OsdChipBtn {
-                                        label: "导出 SRT";
-                                        btn-height: 28px;
-                                        horizontal-stretch: 1;
-                                        clicked => { root.export-ai-sub("srt"); }
-                                        hovered-move => { root.pointer-activity(); }
-                                    }
-                                    OsdChipBtn {
-                                        label: "打开目录";
-                                        btn-height: 28px;
-                                        horizontal-stretch: 1;
-                                        clicked => { root.open-ai-sub-folder(); }
-                                        hovered-move => { root.pointer-activity(); }
-                                    }
+                                    OsdChipBtn { label: "导出 ASS"; btn-height: 28px; horizontal-stretch: 1; active: true; clicked => { root.export-ai-sub("ass"); } hovered-move => { root.pointer-activity(); } }
+                                    OsdChipBtn { label: "导出 SRT"; btn-height: 28px; horizontal-stretch: 1; clicked => { root.export-ai-sub("srt"); } hovered-move => { root.pointer-activity(); } }
+                                    OsdChipBtn { label: "打开目录"; btn-height: 28px; horizontal-stretch: 1; clicked => { root.open-ai-sub-folder(); } hovered-move => { root.pointer-activity(); } }
                                 }
                             }
                         }
 
-                        // 本地开源 AI 听译独立卡片（模型 / 语种 / 后端整齐三行）
-                        Rectangle {
-                            border-radius: 8px;
-                            background: #FFFFFF0A;
-                            border-width: 1px;
-                            border-color: #FFFFFF16;
+                        // 本地开源 AI 听译卡片
+                        DrawerGroupCard {
                             VerticalLayout {
-                                padding: 10px;
-                                spacing: 8px;
+                                padding: 12px;
+                                spacing: 9px;
 
                                 HorizontalLayout {
                                     alignment: space-between;
                                     spacing: 8px;
                                     Text {
                                         text: root.asr-has-text-subs ? "本地 AI 听译" : "无文本字幕 · AI 听译";
-                                        color: root.asr-has-text-subs ? #F5F5F7 : #FFD60A;
-                                        font-size: 12.5px;
+                                        color: root.asr-has-text-subs ? #FFFFFF : #FFD60A;
+                                        font-size: 13px;
                                         font-weight: 600;
                                         vertical-alignment: center;
                                     }
@@ -1684,7 +1929,7 @@ export component PlayerOverlayWindow inherits Window {
 
                                 VerticalLayout {
                                     spacing: 5px;
-                                    Text { text: "听译模型"; color: #8E8E93; font-size: 11px; font-weight: 600; }
+                                    Text { text: "听译模型"; color: #8E929E; font-size: 11px; font-weight: 600; }
                                     HorizontalLayout {
                                         spacing: 5px;
                                         OsdChipBtn { label: "SenseVoice"; btn-height: 26px; horizontal-stretch: 1; active: root.asr-model == "sensevoice-small"; clicked => { root.asr-model = "sensevoice-small"; } hovered-move => { root.pointer-activity(); } }
@@ -1695,7 +1940,7 @@ export component PlayerOverlayWindow inherits Window {
 
                                 VerticalLayout {
                                     spacing: 5px;
-                                    Text { text: "语种与推理后端"; color: #8E8E93; font-size: 11px; font-weight: 600; }
+                                    Text { text: "语种与推理后端"; color: #8E929E; font-size: 11px; font-weight: 600; }
                                     HorizontalLayout {
                                         spacing: 5px;
                                         OsdChipBtn { label: "自动"; btn-height: 26px; horizontal-stretch: 1; active: root.asr-language == "auto"; clicked => { root.asr-language = "auto"; } hovered-move => { root.pointer-activity(); } }
@@ -1719,87 +1964,11 @@ export component PlayerOverlayWindow inherits Window {
                                 }
                             }
                         }
-
-                        // 延迟 / 字号 / 位置紧凑三行
-                        Rectangle {
-                            border-radius: 8px;
-                            background: #FFFFFF0A;
-                            border-width: 1px;
-                            border-color: #FFFFFF14;
-                            VerticalLayout {
-                                padding: 10px;
-                                spacing: 8px;
-                                HorizontalLayout {
-                                    alignment: space-between;
-                                    Text { text: "延迟 " + root.sub-delay-text; color: #D1D1D6; font-size: 12.5px; vertical-alignment: center; }
-                                    HorizontalLayout {
-                                        spacing: 4px;
-                                        OsdChipBtn { label: "-0.5"; btn-height: 28px; clicked => { root.adjust-sub-delay(-0.5); } hovered-move => { root.pointer-activity(); } }
-                                        OsdChipBtn { label: "-0.1"; btn-height: 28px; clicked => { root.adjust-sub-delay(-0.1); } hovered-move => { root.pointer-activity(); } }
-                                        OsdChipBtn { label: "+0.1"; btn-height: 28px; clicked => { root.adjust-sub-delay(0.1); } hovered-move => { root.pointer-activity(); } }
-                                        OsdChipBtn { label: "+0.5"; btn-height: 28px; clicked => { root.adjust-sub-delay(0.5); } hovered-move => { root.pointer-activity(); } }
-                                    }
-                                }
-                                HorizontalLayout {
-                                    alignment: space-between;
-                                    Text { text: "字号 " + round(root.sub-scale * 100) + "%"; color: #D1D1D6; font-size: 12.5px; vertical-alignment: center; }
-                                    HorizontalLayout {
-                                        spacing: 4px;
-                                        OsdChipBtn { label: "-5%"; btn-height: 28px; clicked => { root.adjust-sub-scale(root.sub-scale - 0.05); } hovered-move => { root.pointer-activity(); } }
-                                        OsdChipBtn { label: "100%"; btn-height: 28px; active: round(root.sub-scale * 100) == 100; clicked => { root.adjust-sub-scale(1.0); } hovered-move => { root.pointer-activity(); } }
-                                        OsdChipBtn { label: "+5%"; btn-height: 28px; clicked => { root.adjust-sub-scale(root.sub-scale + 0.05); } hovered-move => { root.pointer-activity(); } }
-                                    }
-                                }
-                                HorizontalLayout {
-                                    alignment: space-between;
-                                    Text { text: "位置 " + root.sub-position; color: #D1D1D6; font-size: 12.5px; vertical-alignment: center; }
-                                    HorizontalLayout {
-                                        spacing: 4px;
-                                        OsdChipBtn { label: "上移"; btn-height: 28px; clicked => { root.adjust-sub-pos(root.sub-position - 5); } hovered-move => { root.pointer-activity(); } }
-                                        OsdChipBtn { label: "100"; btn-height: 28px; active: root.sub-position == 100; clicked => { root.adjust-sub-pos(100); } hovered-move => { root.pointer-activity(); } }
-                                        OsdChipBtn { label: "下移"; btn-height: 28px; clicked => { root.adjust-sub-pos(root.sub-position + 5); } hovered-move => { root.pointer-activity(); } }
-                                    }
-                                }
-                            }
-                        }
-
-                        Text { text: "主字幕"; color: #8E8E93; font-size: 12px; font-weight: 600; }
-                        VerticalLayout {
-                            spacing: 6px;
-                            for tr in root.subtitle-tracks: DrawerListRow {
-                                label: tr.title;
-                                icon: @image-url("../icons/subtitles.svg");
-                                has-icon: true;
-                                active: tr.selected;
-                                clicked => { root.select-track("sub", tr.id); }
-                                hovered-move => { root.pointer-activity(); }
-                            }
-                        }
-                        if root.subtitle-tracks.length > 1: VerticalLayout {
-                            spacing: 6px;
-                            Text { text: "副字幕（双语显示）"; color: #8E8E93; font-size: 12px; font-weight: 600; }
-                            DrawerListRow {
-                                label: "关闭副字幕";
-                                icon: @image-url("../icons/close.svg");
-                                has-icon: true;
-                                active: root.active-secondary-sub == "no";
-                                clicked => { root.select-secondary-sub("no"); }
-                                hovered-move => { root.pointer-activity(); }
-                            }
-                            for tr in root.subtitle-tracks: DrawerListRow {
-                                label: tr.title;
-                                icon: @image-url("../icons/subtitles.svg");
-                                has-icon: true;
-                                active: root.active-secondary-sub == tr.id;
-                                clicked => { root.select-secondary-sub(tr.id); }
-                                hovered-move => { root.pointer-activity(); }
-                            }
-                        }
                     }
 
-                    // 6) 弹幕
+                    // 6) 弹幕（统一分组卡片 + 极简步进控制）
                     if root.shown-tab == "danmaku": VerticalLayout {
-                        spacing: 10px;
+                        spacing: 12px;
                         HorizontalLayout {
                             spacing: 8px;
                             OsdChipBtn {
@@ -1807,13 +1976,16 @@ export component PlayerOverlayWindow inherits Window {
                                 icon: @image-url("../icons/danmaku.svg");
                                 has-icon: true;
                                 active: root.danmaku-enabled;
+                                btn-height: 34px;
+                                horizontal-stretch: 1;
                                 clicked => { root.toggle-danmaku(); }
                                 hovered-move => { root.pointer-activity(); }
                             }
                             OsdChipBtn {
-                                label: "导入本地弹幕";
+                                label: "导入本地";
                                 icon: @image-url("../icons/folder.svg");
                                 has-icon: true;
+                                btn-height: 34px;
                                 clicked => { root.load-local-danmaku(); }
                                 hovered-move => { root.pointer-activity(); }
                             }
@@ -1821,25 +1993,25 @@ export component PlayerOverlayWindow inherits Window {
                         HorizontalLayout {
                             spacing: 8px;
                             Rectangle {
-                                height: 34px;
+                                height: 36px;
                                 horizontal-stretch: 1;
-                                border-radius: 8px;
-                                background: #FFFFFF12;
+                                border-radius: 10px;
+                                background: #FFFFFF10;
                                 border-width: 1px;
-                                border-color: dm-in.has-focus ? #FFFFFF66 : #FFFFFF24;
+                                border-color: dm-in.has-focus ? #FFFFFF55 : transparent;
                                 animate border-color { duration: 120ms; }
                                 if root.dm-search-input == "": Text {
-                                    x: 10px;
-                                    width: parent.width - 20px;
+                                    x: 12px;
+                                    width: parent.width - 24px;
                                     height: 100%;
                                     text: "输入番剧名搜索弹幕...";
-                                    color: #8E8E93;
+                                    color: #8E929E;
                                     font-size: 12.5px;
                                     vertical-alignment: center;
                                 }
                                 dm-in := TextInput {
-                                    x: 10px;
-                                    width: parent.width - 20px;
+                                    x: 12px;
+                                    width: parent.width - 24px;
                                     height: 100%;
                                     text <=> root.dm-search-input;
                                     color: #FFFFFF;
@@ -1859,7 +2031,7 @@ export component PlayerOverlayWindow inherits Window {
                                 icon: @image-url("../icons/search.svg");
                                 has-icon: true;
                                 active: true;
-                                btn-height: 34px;
+                                btn-height: 36px;
                                 clicked => {
                                     root.search-danmaku(root.dm-search-input);
                                     player-focus.focus();
@@ -1867,20 +2039,26 @@ export component PlayerOverlayWindow inherits Window {
                                 hovered-move => { root.pointer-activity(); }
                             }
                         }
-                        for h in root.dm-search-hits: DrawerListRow {
-                            label: h.title;
-                            badge: h.source-name;
-                            clicked => { root.select-danmaku-anime(h.source-id, h.anime-id, h.title); }
-                            hovered-move => { root.pointer-activity(); }
-                        }
-                        for ep in root.dm-episode-hits: DrawerListRow {
-                            label: "载入：" + ep.title;
-                            badge-color: #E5BC6E;
-                            clicked => {
-                                root.load-danmaku-episode(ep.source-id, ep.episode-id);
-                                root.open-drawer("");
+                        if root.dm-search-hits.length > 0 || root.dm-episode-hits.length > 0: DrawerGroupCard {
+                            VerticalLayout {
+                                padding: 4px;
+                                spacing: 2px;
+                                for h in root.dm-search-hits: DrawerListRow {
+                                    label: h.title;
+                                    badge: h.source-name;
+                                    clicked => { root.select-danmaku-anime(h.source-id, h.anime-id, h.title); }
+                                    hovered-move => { root.pointer-activity(); }
+                                }
+                                for ep in root.dm-episode-hits: DrawerListRow {
+                                    label: "载入：" + ep.title;
+                                    badge-color: #E5BC6E;
+                                    clicked => {
+                                        root.load-danmaku-episode(ep.source-id, ep.episode-id);
+                                        root.open-drawer("");
+                                    }
+                                    hovered-move => { root.pointer-activity(); }
+                                }
                             }
-                            hovered-move => { root.pointer-activity(); }
                         }
 
                         if root.danmaku-count-text != "": Text {
@@ -1890,164 +2068,74 @@ export component PlayerOverlayWindow inherits Window {
                             font-weight: 600;
                         }
 
-                        // 内联弹幕排版与显示设置（与外部设置页 danmaku_* 双向同步，实时重排生效）
-                        Rectangle { height: 1px; background: #FFFFFF14; }
-                        Text { text: "排版与显示设置"; color: #8E8E93; font-size: 12px; font-weight: 600; }
-
-                        // 不透明度 10%~100%
-                        Rectangle {
-                            height: 36px;
-                            border-radius: 8px;
-                            background: #FFFFFF08;
-                            border-width: 1px;
-                            border-color: #FFFFFF14;
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 6px;
-                                alignment: space-between;
-                                Text { text: "不透明度"; color: #EBEBF0; font-size: 12px; vertical-alignment: center; }
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    alignment: center;
-                                    OsdChipBtn { label: "-"; btn-height: 24px; clicked => { root.set-danmaku-float("opacity", max(0.1, root.danmaku-opacity - 0.1)); } hovered-move => { root.pointer-activity(); } }
-                                    Text { width: 42px; text: Math.round(root.danmaku-opacity * 100) + "%"; color: #E5BC6E; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                                    OsdChipBtn { label: "+"; btn-height: 24px; clicked => { root.set-danmaku-float("opacity", min(1.0, root.danmaku-opacity + 0.1)); } hovered-move => { root.pointer-activity(); } }
+                        VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "排版与显示"; color: #8E929E; font-size: 11.5px; font-weight: 600; }
+                            DrawerGroupCard {
+                                VerticalLayout {
+                                    DrawerStepperRow {
+                                        label: "不透明度";
+                                        value-text: Math.round(root.danmaku-opacity * 100) + "%";
+                                        dec => { root.set-danmaku-float("opacity", max(0.1, root.danmaku-opacity - 0.1)); }
+                                        inc => { root.set-danmaku-float("opacity", min(1.0, root.danmaku-opacity + 0.1)); }
+                                        hovered-move => { root.pointer-activity(); }
+                                    }
+                                    DrawerStepperRow {
+                                        label: "显示区域";
+                                        value-text: Math.round(root.danmaku-area * 100) + "%";
+                                        dec => { root.set-danmaku-float("area", max(0.1, root.danmaku-area - 0.1)); }
+                                        inc => { root.set-danmaku-float("area", min(1.0, root.danmaku-area + 0.1)); }
+                                        hovered-move => { root.pointer-activity(); }
+                                    }
+                                    DrawerStepperRow {
+                                        label: "字号缩放";
+                                        value-text: (Math.round(root.danmaku-scale * 10) / 10) + "×";
+                                        dec => { root.set-danmaku-float("scale", max(0.2, root.danmaku-scale - 0.1)); }
+                                        inc => { root.set-danmaku-float("scale", min(4.0, root.danmaku-scale + 0.1)); }
+                                        hovered-move => { root.pointer-activity(); }
+                                    }
+                                    DrawerStepperRow {
+                                        label: "滚动速度";
+                                        value-text: (Math.round(root.danmaku-speed * 10) / 10) + "×";
+                                        dec => { root.set-danmaku-float("speed", max(0.2, root.danmaku-speed - 0.1)); }
+                                        inc => { root.set-danmaku-float("speed", min(4.0, root.danmaku-speed + 0.1)); }
+                                        hovered-move => { root.pointer-activity(); }
+                                    }
+                                    DrawerStepperRow {
+                                        label: "顶部固定行数";
+                                        value-text: root.danmaku-top-lines + " 行";
+                                        dec => { root.set-danmaku-int("top_lines", max(0, root.danmaku-top-lines - 1)); }
+                                        inc => { root.set-danmaku-int("top_lines", min(99, root.danmaku-top-lines + 1)); }
+                                        hovered-move => { root.pointer-activity(); }
+                                    }
+                                    DrawerStepperRow {
+                                        label: "底部固定行数";
+                                        value-text: root.danmaku-bottom-lines + " 行";
+                                        divider: false;
+                                        dec => { root.set-danmaku-int("bottom_lines", max(0, root.danmaku-bottom-lines - 1)); }
+                                        inc => { root.set-danmaku-int("bottom_lines", min(99, root.danmaku-bottom-lines + 1)); }
+                                        hovered-move => { root.pointer-activity(); }
+                                    }
                                 }
                             }
                         }
 
-                        // 滚动显示区域 10%~100%
-                        Rectangle {
-                            height: 36px;
-                            border-radius: 8px;
-                            background: #FFFFFF08;
-                            border-width: 1px;
-                            border-color: #FFFFFF14;
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 6px;
-                                alignment: space-between;
-                                Text { text: "显示区域"; color: #EBEBF0; font-size: 12px; vertical-alignment: center; }
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    alignment: center;
-                                    OsdChipBtn { label: "-"; btn-height: 24px; clicked => { root.set-danmaku-float("area", max(0.1, root.danmaku-area - 0.1)); } hovered-move => { root.pointer-activity(); } }
-                                    Text { width: 42px; text: Math.round(root.danmaku-area * 100) + "%"; color: #E5BC6E; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                                    OsdChipBtn { label: "+"; btn-height: 24px; clicked => { root.set-danmaku-float("area", min(1.0, root.danmaku-area + 0.1)); } hovered-move => { root.pointer-activity(); } }
-                                }
-                            }
-                        }
-
-                        // 弹幕字号缩放 0.2x~4.0x
-                        Rectangle {
-                            height: 36px;
-                            border-radius: 8px;
-                            background: #FFFFFF08;
-                            border-width: 1px;
-                            border-color: #FFFFFF14;
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 6px;
-                                alignment: space-between;
-                                Text { text: "字号缩放"; color: #EBEBF0; font-size: 12px; vertical-alignment: center; }
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    alignment: center;
-                                    OsdChipBtn { label: "-"; btn-height: 24px; clicked => { root.set-danmaku-float("scale", max(0.2, root.danmaku-scale - 0.1)); } hovered-move => { root.pointer-activity(); } }
-                                    Text { width: 42px; text: (Math.round(root.danmaku-scale * 10) / 10) + "×"; color: #E5BC6E; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                                    OsdChipBtn { label: "+"; btn-height: 24px; clicked => { root.set-danmaku-float("scale", min(4.0, root.danmaku-scale + 0.1)); } hovered-move => { root.pointer-activity(); } }
-                                }
-                            }
-                        }
-
-                        // 弹幕滚动速度 0.2x~4.0x
-                        Rectangle {
-                            height: 36px;
-                            border-radius: 8px;
-                            background: #FFFFFF08;
-                            border-width: 1px;
-                            border-color: #FFFFFF14;
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 6px;
-                                alignment: space-between;
-                                Text { text: "滚动速度"; color: #EBEBF0; font-size: 12px; vertical-alignment: center; }
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    alignment: center;
-                                    OsdChipBtn { label: "-"; btn-height: 24px; clicked => { root.set-danmaku-float("speed", max(0.2, root.danmaku-speed - 0.1)); } hovered-move => { root.pointer-activity(); } }
-                                    Text { width: 42px; text: (Math.round(root.danmaku-speed * 10) / 10) + "×"; color: #E5BC6E; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                                    OsdChipBtn { label: "+"; btn-height: 24px; clicked => { root.set-danmaku-float("speed", min(4.0, root.danmaku-speed + 0.1)); } hovered-move => { root.pointer-activity(); } }
-                                }
-                            }
-                        }
-
-                        // 顶部 / 底部固定行数上限
-                        Rectangle {
-                            height: 36px;
-                            border-radius: 8px;
-                            background: #FFFFFF08;
-                            border-width: 1px;
-                            border-color: #FFFFFF14;
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 6px;
-                                alignment: space-between;
-                                Text { text: "顶部固定行数"; color: #EBEBF0; font-size: 12px; vertical-alignment: center; }
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    alignment: center;
-                                    OsdChipBtn { label: "-"; btn-height: 24px; clicked => { root.set-danmaku-int("top_lines", max(0, root.danmaku-top-lines - 1)); } hovered-move => { root.pointer-activity(); } }
-                                    Text { width: 42px; text: root.danmaku-top-lines + " 行"; color: #E5BC6E; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                                    OsdChipBtn { label: "+"; btn-height: 24px; clicked => { root.set-danmaku-int("top_lines", min(99, root.danmaku-top-lines + 1)); } hovered-move => { root.pointer-activity(); } }
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            height: 36px;
-                            border-radius: 8px;
-                            background: #FFFFFF08;
-                            border-width: 1px;
-                            border-color: #FFFFFF14;
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 6px;
-                                alignment: space-between;
-                                Text { text: "底部固定行数"; color: #EBEBF0; font-size: 12px; vertical-alignment: center; }
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    alignment: center;
-                                    OsdChipBtn { label: "-"; btn-height: 24px; clicked => { root.set-danmaku-int("bottom_lines", max(0, root.danmaku-bottom-lines - 1)); } hovered-move => { root.pointer-activity(); } }
-                                    Text { width: 42px; text: root.danmaku-bottom-lines + " 行"; color: #E5BC6E; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                                    OsdChipBtn { label: "+"; btn-height: 24px; clicked => { root.set-danmaku-int("bottom_lines", min(99, root.danmaku-bottom-lines + 1)); } hovered-move => { root.pointer-activity(); } }
-                                }
-                            }
-                        }
-
-                        // 显示增强：合并 / 加粗 / 热力图
                         HorizontalLayout {
                             spacing: 6px;
-                            OsdChipBtn { label: "合并重复"; active: root.danmaku-merge; btn-height: 30px; horizontal-stretch: 1; clicked => { root.set-danmaku-bool("merge", !root.danmaku-merge); } hovered-move => { root.pointer-activity(); } }
-                            OsdChipBtn { label: "字体加粗"; active: root.danmaku-bold; btn-height: 30px; horizontal-stretch: 1; clicked => { root.set-danmaku-bool("bold", !root.danmaku-bold); } hovered-move => { root.pointer-activity(); } }
-                            OsdChipBtn { label: "热力图"; active: root.danmaku-heatmap; btn-height: 30px; horizontal-stretch: 1; clicked => { root.set-danmaku-bool("heatmap", !root.danmaku-heatmap); } hovered-move => { root.pointer-activity(); } }
-                        }
-
-                        Text {
-                            text: "帧率自动跟随显示器刷新率 · 修改实时重排生效";
-                            color: #8E8E93;
-                            font-size: 11px;
+                            OsdChipBtn { label: "合并重复"; active: root.danmaku-merge; btn-height: 32px; horizontal-stretch: 1; clicked => { root.set-danmaku-bool("merge", !root.danmaku-merge); } hovered-move => { root.pointer-activity(); } }
+                            OsdChipBtn { label: "字体加粗"; active: root.danmaku-bold; btn-height: 32px; horizontal-stretch: 1; clicked => { root.set-danmaku-bool("bold", !root.danmaku-bold); } hovered-move => { root.pointer-activity(); } }
+                            OsdChipBtn { label: "热力图"; active: root.danmaku-heatmap; btn-height: 32px; horizontal-stretch: 1; clicked => { root.set-danmaku-bool("heatmap", !root.danmaku-heatmap); } hovered-move => { root.pointer-activity(); } }
                         }
                     }
 
-                    // 7) 画面与比例（比例置顶两行排布 + Anime4K + GPU 补帧）
+                    // 7) 画面与画质（统一分组卡片 + 比例 + Anime4K + GPU 补帧）
                     if root.shown-tab == "quality": VerticalLayout {
                         spacing: 12px;
                         VerticalLayout {
                             spacing: 6px;
                             HorizontalLayout {
                                 alignment: space-between;
-                                Text { text: "画面比例"; color: #8E8E93; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                                Text { text: "画面比例"; color: #8E929E; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
                                 OsdChipBtn {
                                     label: "镜像填充";
                                     btn-height: 24px;
@@ -2056,70 +2144,82 @@ export component PlayerOverlayWindow inherits Window {
                                     hovered-move => { root.pointer-activity(); }
                                 }
                             }
-                            HorizontalLayout {
-                                spacing: 5px;
-                                OsdChipBtn { label: "默认"; btn-height: 30px; active: root.active-aspect == "auto"; horizontal-stretch: 1; clicked => { root.select-aspect("auto"); } hovered-move => { root.pointer-activity(); } }
-                                OsdChipBtn { label: "填充"; btn-height: 30px; active: root.active-aspect == "cover"; horizontal-stretch: 1; clicked => { root.select-aspect("cover"); } hovered-move => { root.pointer-activity(); } }
-                                OsdChipBtn { label: "去黑边"; btn-height: 30px; active: root.active-aspect == "autocrop"; horizontal-stretch: 1; clicked => { root.select-aspect("autocrop"); } hovered-move => { root.pointer-activity(); } }
-                                OsdChipBtn { label: "拉伸"; btn-height: 30px; active: root.active-aspect == "stretch"; horizontal-stretch: 1; clicked => { root.select-aspect("stretch"); } hovered-move => { root.pointer-activity(); } }
-                            }
-                            HorizontalLayout {
-                                spacing: 5px;
-                                for ar in ["4:3", "16:9", "16:10", "2.35:1", "21:9"]: OsdChipBtn {
-                                    label: ar;
-                                    btn-height: 30px;
-                                    active: root.active-aspect == ar;
-                                    horizontal-stretch: 1;
-                                    clicked => { root.select-aspect(ar); }
-                                    hovered-move => { root.pointer-activity(); }
+                            DrawerGroupCard {
+                                VerticalLayout {
+                                    padding: 8px;
+                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        spacing: 5px;
+                                        OsdChipBtn { label: "默认"; btn-height: 30px; active: root.active-aspect == "auto"; horizontal-stretch: 1; clicked => { root.select-aspect("auto"); } hovered-move => { root.pointer-activity(); } }
+                                        OsdChipBtn { label: "填充"; btn-height: 30px; active: root.active-aspect == "cover"; horizontal-stretch: 1; clicked => { root.select-aspect("cover"); } hovered-move => { root.pointer-activity(); } }
+                                        OsdChipBtn { label: "去黑边"; btn-height: 30px; active: root.active-aspect == "autocrop"; horizontal-stretch: 1; clicked => { root.select-aspect("autocrop"); } hovered-move => { root.pointer-activity(); } }
+                                        OsdChipBtn { label: "拉伸"; btn-height: 30px; active: root.active-aspect == "stretch"; horizontal-stretch: 1; clicked => { root.select-aspect("stretch"); } hovered-move => { root.pointer-activity(); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 5px;
+                                        for ar in ["4:3", "16:9", "16:10", "2.35:1", "21:9"]: OsdChipBtn {
+                                            label: ar;
+                                            btn-height: 30px;
+                                            active: root.active-aspect == ar;
+                                            horizontal-stretch: 1;
+                                            clicked => { root.select-aspect(ar); }
+                                            hovered-move => { root.pointer-activity(); }
+                                        }
+                                    }
                                 }
                             }
                         }
 
-                        Rectangle { height: 1px; background: #FFFFFF14; }
-
                         VerticalLayout {
                             spacing: 6px;
-                            Text { text: "画面增强 · Anime4K"; color: #8E8E93; font-size: 12px; font-weight: 600; }
-                            for sh in [
-                                { id: "off", label: "关闭超分" },
-                                { id: "ak_a", label: "Mode A · 清晰" },
-                                { id: "ak_b", label: "Mode B · 柔化" },
-                                { id: "ak_c", label: "Mode C · 降噪" },
-                                { id: "ak_aa", label: "Mode A+A · 深度清晰" },
-                                { id: "ak_bb", label: "Mode B+B · 深度柔化" },
-                                { id: "ak_ca", label: "Mode C+A · 极致增强" },
-                            ]: DrawerListRow {
-                                label: sh.label;
-                                icon: @image-url("../icons/sparkles.svg");
-                                has-icon: true;
-                                active: root.active-shader == sh.id;
-                                clicked => { root.select-shader(sh.id); }
-                                hovered-move => { root.pointer-activity(); }
+                            Text { text: "画面增强 · Anime4K"; color: #8E929E; font-size: 11.5px; font-weight: 600; }
+                            DrawerGroupCard {
+                                VerticalLayout {
+                                    padding: 4px;
+                                    spacing: 2px;
+                                    for sh in [
+                                        { id: "off", label: "关闭超分" },
+                                        { id: "ak_a", label: "Mode A · 清晰" },
+                                        { id: "ak_b", label: "Mode B · 柔化" },
+                                        { id: "ak_c", label: "Mode C · 降噪" },
+                                        { id: "ak_aa", label: "Mode A+A · 深度清晰" },
+                                        { id: "ak_bb", label: "Mode B+B · 深度柔化" },
+                                        { id: "ak_ca", label: "Mode C+A · 极致增强" },
+                                    ]: DrawerListRow {
+                                        label: sh.label;
+                                        icon: @image-url("../icons/sparkles.svg");
+                                        has-icon: true;
+                                        active: root.active-shader == sh.id;
+                                        clicked => { root.select-shader(sh.id); }
+                                        hovered-move => { root.pointer-activity(); }
+                                    }
+                                }
                             }
                         }
 
                         if root.drawer-interp-levels.length > 0: VerticalLayout {
-                            spacing: 6px;
-                            Text { text: "GPU 视频补帧"; color: #8E8E93; font-size: 12px; font-weight: 600; }
-                            for lv in root.drawer-interp-levels: DrawerListRow {
-                                label: lv.requires-runtime && lv.group != "" ? (lv.group + " · " + lv.name) : lv.name;
-                                badge: lv.note;
-                                icon: @image-url("../icons/speed.svg");
-                                has-icon: true;
-                                active: lv.selected;
-                                clicked => { root.select-interp(lv.id); }
-                                hovered-move => { root.pointer-activity(); }
+                            spacing: 8px;
+                            Text { text: "GPU 视频补帧"; color: #8E929E; font-size: 11.5px; font-weight: 600; }
+                            DrawerGroupCard {
+                                VerticalLayout {
+                                    padding: 4px;
+                                    spacing: 2px;
+                                    for lv in root.drawer-interp-levels: DrawerListRow {
+                                        label: lv.requires-runtime && lv.group != "" ? (lv.group + " · " + lv.name) : lv.name;
+                                        badge: lv.note;
+                                        icon: @image-url("../icons/speed.svg");
+                                        has-icon: true;
+                                        active: lv.selected;
+                                        clicked => { root.select-interp(lv.id); }
+                                        hovered-move => { root.pointer-activity(); }
+                                    }
+                                }
                             }
 
-                            // 自定义目标帧率输入框（保留上方 2–4×，按需输入如 60 / 90 / 120 / 144 / 180）
-                            Rectangle {
-                                border-radius: 10px;
-                                background: root.drawer-interp-custom-active != "" ? #4E7EF220 : #FFFFFF0A;
-                                border-width: 1px;
-                                border-color: root.drawer-interp-custom-active != "" ? #4E7EF2AA : #FFFFFF1C;
+                            DrawerGroupCard {
+                                background: root.drawer-interp-custom-active != "" ? #4E7EF222 : #FFFFFF0B;
                                 VerticalLayout {
-                                    padding: 10px;
+                                    padding: 12px;
                                     spacing: 8px;
                                     HorizontalLayout {
                                         spacing: 6px;
@@ -2145,6 +2245,7 @@ export component PlayerOverlayWindow inherits Window {
                                             label: "DRBA · 动画";
                                             active: root.drawer-interp-custom-algo == "drba";
                                             btn-height: 28px;
+                                            horizontal-stretch: 1;
                                             clicked => { root.drawer-interp-custom-algo = "drba"; }
                                             hovered-move => { root.pointer-activity(); }
                                         }
@@ -2152,6 +2253,7 @@ export component PlayerOverlayWindow inherits Window {
                                             label: "RIFE · 通用";
                                             active: root.drawer-interp-custom-algo == "rife";
                                             btn-height: 28px;
+                                            horizontal-stretch: 1;
                                             clicked => { root.drawer-interp-custom-algo = "rife"; }
                                             hovered-move => { root.pointer-activity(); }
                                         }
@@ -2161,17 +2263,17 @@ export component PlayerOverlayWindow inherits Window {
                                         Rectangle {
                                             height: 32px;
                                             horizontal-stretch: 1;
-                                            border-radius: 8px;
+                                            border-radius: 9px;
                                             background: #FFFFFF12;
                                             border-width: 1px;
-                                            border-color: custom-fps-in.has-focus ? #FFFFFF66 : #FFFFFF24;
+                                            border-color: custom-fps-in.has-focus ? #FFFFFF55 : transparent;
                                             animate border-color { duration: 120ms; }
                                             if root.drawer-interp-custom-fps == "": Text {
                                                 x: 10px;
                                                 width: parent.width - 42px;
                                                 height: 100%;
                                                 text: "输入 30–360";
-                                                color: #8E8E93;
+                                                color: #8E929E;
                                                 font-size: 12px;
                                                 vertical-alignment: center;
                                             }
@@ -2219,41 +2321,69 @@ export component PlayerOverlayWindow inherits Window {
                         }
                     }
 
-                    // 8) 倍速列表 + 精细步进
+                    // 8) 倍速面板（大数字读数 + 精细步进 + 2 列胶囊速选网，一屏直达）
                     if root.shown-tab == "speed": VerticalLayout {
-                        spacing: 10px;
-                        HorizontalLayout {
-                            spacing: 6px;
-                            OsdChipBtn { label: "-0.05x"; clicked => { root.set-speed(max(0.25, root.speed - 0.05)); } hovered-move => { root.pointer-activity(); } }
-                            OsdChipBtn { label: "重置 1.0x"; icon: @image-url("../icons/refresh.svg"); has-icon: true; clicked => { root.set-speed(1.0); } hovered-move => { root.pointer-activity(); } }
-                            OsdChipBtn { label: "+0.05x"; clicked => { root.set-speed(min(4.0, root.speed + 0.05)); } hovered-move => { root.pointer-activity(); } }
+                        spacing: 12px;
+                        DrawerGroupCard {
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+                                Text {
+                                    text: (Math.round(root.speed * 100) / 100) + "x";
+                                    color: #FFFFFF;
+                                    font-size: 28px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    OsdChipBtn { label: "-0.05x"; btn-height: 32px; horizontal-stretch: 1; clicked => { root.set-speed(max(0.25, root.speed - 0.05)); } hovered-move => { root.pointer-activity(); } }
+                                    OsdChipBtn { label: "重置 1.0x"; active: abs(root.speed - 1.0) < 0.02; btn-height: 32px; horizontal-stretch: 1; clicked => { root.set-speed(1.0); } hovered-move => { root.pointer-activity(); } }
+                                    OsdChipBtn { label: "+0.05x"; btn-height: 32px; horizontal-stretch: 1; clicked => { root.set-speed(min(4.0, root.speed + 0.05)); } hovered-move => { root.pointer-activity(); } }
+                                }
+                            }
                         }
                         VerticalLayout {
                             spacing: 6px;
-                            for s in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0]: DrawerListRow {
-                                label: s + "x 倍速" + (s == 1.0 ? "（正常）" : "");
-                                icon: @image-url("../icons/speed.svg");
-                                has-icon: true;
-                                active: abs(root.speed - s) < 0.03;
-                                clicked => { root.set-speed(s); }
-                                hovered-move => { root.pointer-activity(); }
+                            Text { text: "常用倍速"; color: #8E929E; font-size: 11.5px; font-weight: 600; }
+                            DrawerGroupCard {
+                                VerticalLayout {
+                                    padding: 8px;
+                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        OsdChipBtn { label: "0.5x"; btn-height: 36px; horizontal-stretch: 1; active: abs(root.speed - 0.5) < 0.03; clicked => { root.set-speed(0.5); } hovered-move => { root.pointer-activity(); } }
+                                        OsdChipBtn { label: "0.75x"; btn-height: 36px; horizontal-stretch: 1; active: abs(root.speed - 0.75) < 0.03; clicked => { root.set-speed(0.75); } hovered-move => { root.pointer-activity(); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        OsdChipBtn { label: "1.0x · 正常"; btn-height: 36px; horizontal-stretch: 1; active: abs(root.speed - 1.0) < 0.03; clicked => { root.set-speed(1.0); } hovered-move => { root.pointer-activity(); } }
+                                        OsdChipBtn { label: "1.25x"; btn-height: 36px; horizontal-stretch: 1; active: abs(root.speed - 1.25) < 0.03; clicked => { root.set-speed(1.25); } hovered-move => { root.pointer-activity(); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        OsdChipBtn { label: "1.5x"; btn-height: 36px; horizontal-stretch: 1; active: abs(root.speed - 1.5) < 0.03; clicked => { root.set-speed(1.5); } hovered-move => { root.pointer-activity(); } }
+                                        OsdChipBtn { label: "2.0x"; btn-height: 36px; horizontal-stretch: 1; active: abs(root.speed - 2.0) < 0.03; clicked => { root.set-speed(2.0); } hovered-move => { root.pointer-activity(); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        OsdChipBtn { label: "2.5x"; btn-height: 36px; horizontal-stretch: 1; active: abs(root.speed - 2.5) < 0.03; clicked => { root.set-speed(2.5); } hovered-move => { root.pointer-activity(); } }
+                                        OsdChipBtn { label: "3.0x"; btn-height: 36px; horizontal-stretch: 1; active: abs(root.speed - 3.0) < 0.03; clicked => { root.set-speed(3.0); } hovered-move => { root.pointer-activity(); } }
+                                    }
+                                }
                             }
                         }
                     }
 
-                    // 9) 更多操作（可折叠片头片尾跳过分组 + 实用工具）
+                    // 9) 更多操作（精致折叠跳过卡 + 统一分组实用工具）
                     if root.shown-tab == "more": VerticalLayout {
-                        spacing: 10px;
+                        spacing: 12px;
 
-                        // 可折叠分组标题卡（默认收缩，点击标题展开，点击他处或再次点击收起）
-                        Rectangle {
-                            border-radius: 10px;
-                            background: skip-hdr-ta.has-hover ? #FFFFFF14 : #FFFFFF0A;
-                            border-width: 1px;
-                            border-color: root.skip-section-expanded ? #4E7EF2AA : #FFFFFF1C;
-                            animate background { duration: 120ms; }
+                        DrawerGroupCard {
+                            background: skip-hdr-ta.has-hover ? #FFFFFF14 : #FFFFFF0B;
+                            animate background { duration: 110ms; }
                             VerticalLayout {
-                                padding: 10px;
+                                padding: 12px;
                                 spacing: 4px;
                                 HorizontalLayout {
                                     alignment: space-between;
@@ -2268,7 +2398,7 @@ export component PlayerOverlayWindow inherits Window {
                                         }
                                         Text {
                                             text: "片头片尾跳过（按剧集记忆）";
-                                            color: #F2F2F7;
+                                            color: #FFFFFF;
                                             font-size: 12.5px;
                                             font-weight: 600;
                                             vertical-alignment: center;
@@ -2277,10 +2407,8 @@ export component PlayerOverlayWindow inherits Window {
                                     if root.skip-source-text != "": Rectangle {
                                         height: 20px;
                                         width: src-lbl.preferred-width + 12px;
-                                        border-radius: 5px;
+                                        border-radius: 10px;
                                         background: #FFFFFF14;
-                                        border-width: 1px;
-                                        border-color: #FFFFFF24;
                                         src-lbl := Text {
                                             text: root.skip-source-text;
                                             color: #E5BC6E;
@@ -2293,7 +2421,7 @@ export component PlayerOverlayWindow inherits Window {
                                 }
                                 if !root.skip-section-expanded: Text {
                                     text: "片头：" + root.intro-range-text + "  ·  片尾：" + root.outro-range-text;
-                                    color: #8E8E93;
+                                    color: #8E929E;
                                     font-size: 11px;
                                     overflow: elide;
                                 }
@@ -2307,50 +2435,22 @@ export component PlayerOverlayWindow inherits Window {
                             }
                         }
 
-                        // 展开后呈现全部跳过行为与双滑块区间控件
                         if root.skip-section-expanded: VerticalLayout {
                             spacing: 10px;
-
-                            // 跳过行为快速切换（同步设置页）
                             HorizontalLayout {
                                 spacing: 6px;
-                                OsdChipBtn {
-                                    label: "手动确认 (Enter)";
-                                    active: !root.skip-auto-mode;
-                                    btn-height: 32px;
-                                    horizontal-stretch: 1;
-                                    clicked => { root.set-skip-auto-mode(false); }
-                                    hovered-move => { root.pointer-activity(); }
-                                }
-                                OsdChipBtn {
-                                    label: "自动跳过";
-                                    active: root.skip-auto-mode;
-                                    btn-height: 32px;
-                                    horizontal-stretch: 1;
-                                    clicked => { root.set-skip-auto-mode(true); }
-                                    hovered-move => { root.pointer-activity(); }
-                                }
+                                OsdChipBtn { label: "手动确认 (Enter)"; active: !root.skip-auto-mode; btn-height: 32px; horizontal-stretch: 1; clicked => { root.set-skip-auto-mode(false); } hovered-move => { root.pointer-activity(); } }
+                                OsdChipBtn { label: "自动跳过"; active: root.skip-auto-mode; btn-height: 32px; horizontal-stretch: 1; clicked => { root.set-skip-auto-mode(true); } hovered-move => { root.pointer-activity(); } }
                             }
 
-                            // 片头双滑块区间调节卡
-                            Rectangle {
-                                border-radius: 10px;
-                                background: #FFFFFF0A;
-                                border-width: 1px;
-                                border-color: #FFFFFF1C;
+                            DrawerGroupCard {
                                 VerticalLayout {
-                                    padding: 10px;
+                                    padding: 12px;
                                     spacing: 6px;
                                     HorizontalLayout {
                                         alignment: space-between;
-                                        Text { text: "片头区间"; color: #F2F2F7; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                                        Text { text: "片头区间"; color: #FFFFFF; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
                                         Text { text: root.intro-range-text; color: #34D399; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
-                                    }
-                                    Text {
-                                        text: "拖动两端滑块固定片头起止，自动保留片头前的开头剧情";
-                                        color: #8E8E93;
-                                        font-size: 11px;
-                                        wrap: word-wrap;
                                     }
                                     DualRangeSlider {
                                         min-val: 0;
@@ -2366,8 +2466,8 @@ export component PlayerOverlayWindow inherits Window {
                                     }
                                     HorizontalLayout {
                                         alignment: space-between;
-                                        Text { text: "起 " + root.intro-start-text; color: #C7C7CC; font-size: 11px; font-weight: 600; }
-                                        Text { text: "止 " + root.intro-end-text; color: #C7C7CC; font-size: 11px; font-weight: 600; }
+                                        Text { text: "起 " + root.intro-start-text; color: #AEAEB2; font-size: 11px; font-weight: 600; }
+                                        Text { text: "止 " + root.intro-end-text; color: #AEAEB2; font-size: 11px; font-weight: 600; }
                                     }
                                     HorizontalLayout {
                                         spacing: 6px;
@@ -2378,25 +2478,14 @@ export component PlayerOverlayWindow inherits Window {
                                 }
                             }
 
-                            // 片尾双滑块区间调节卡
-                            Rectangle {
-                                border-radius: 10px;
-                                background: #FFFFFF0A;
-                                border-width: 1px;
-                                border-color: #FFFFFF1C;
+                            DrawerGroupCard {
                                 VerticalLayout {
-                                    padding: 10px;
+                                    padding: 12px;
                                     spacing: 6px;
                                     HorizontalLayout {
                                         alignment: space-between;
-                                        Text { text: "片尾区间"; color: #F2F2F7; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                                        Text { text: "片尾区间"; color: #FFFFFF; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
                                         Text { text: root.outro-range-text; color: #F59E0B; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
-                                    }
-                                    Text {
-                                        text: "拖动两端滑块固定片尾起止，右端留白可精准保留结尾预告";
-                                        color: #8E8E93;
-                                        font-size: 11px;
-                                        wrap: word-wrap;
                                     }
                                     DualRangeSlider {
                                         min-val: root.outro-window-min;
@@ -2412,8 +2501,8 @@ export component PlayerOverlayWindow inherits Window {
                                     }
                                     HorizontalLayout {
                                         alignment: space-between;
-                                        Text { text: "起 " + root.outro-start-text; color: #C7C7CC; font-size: 11px; font-weight: 600; }
-                                        Text { text: "止 " + root.outro-end-text; color: #C7C7CC; font-size: 11px; font-weight: 600; }
+                                        Text { text: "起 " + root.outro-start-text; color: #AEAEB2; font-size: 11px; font-weight: 600; }
+                                        Text { text: "止 " + root.outro-end-text; color: #AEAEB2; font-size: 11px; font-weight: 600; }
                                     }
                                     HorizontalLayout {
                                         spacing: 6px;
@@ -2424,54 +2513,88 @@ export component PlayerOverlayWindow inherits Window {
                                 }
                             }
 
-                            if root.skip-has-manual: DrawerListRow {
-                                label: "恢复自动识别（清除本剧手动设定）";
-                                icon: @image-url("../icons/trash.svg");
-                                has-icon: true;
-                                clicked => { root.mark-skip-point("clear"); }
-                                hovered-move => { root.pointer-activity(); }
+                            if root.skip-has-manual: DrawerGroupCard {
+                                VerticalLayout {
+                                    padding: 4px;
+                                    DrawerListRow {
+                                        label: "恢复自动识别（清除本剧手动设定）";
+                                        icon: @image-url("../icons/trash.svg");
+                                        has-icon: true;
+                                        clicked => { root.mark-skip-point("clear"); }
+                                        hovered-move => { root.pointer-activity(); }
+                                    }
+                                }
                             }
                         }
 
-                        Text { text: "实用工具"; color: #8E8E93; font-size: 12px; font-weight: 600; }
-                        DrawerListRow { label: root.stats-visible ? "隐藏视频实时统计" : "显示视频实时统计"; badge: "Tab"; icon: @image-url("../icons/info.svg"); has-icon: true; active: root.stats-visible; clicked => { root.skip-section-expanded = false; root.toggle-stats(); } hovered-move => { root.pointer-activity(); } }
-                        DrawerListRow { label: "复制当前时间"; badge: "Ctrl+Shift+C"; icon: @image-url("../icons/info.svg"); has-icon: true; clicked => { root.skip-section-expanded = false; root.copy-current-time(); } hovered-move => { root.pointer-activity(); } }
-                        DrawerListRow { label: "画面截图"; badge: "S"; icon: @image-url("../icons/camera.svg"); has-icon: true; clicked => { root.skip-section-expanded = false; root.take-screenshot(); } hovered-move => { root.pointer-activity(); } }
-                        DrawerListRow { label: "快捷键与手势一览"; icon: @image-url("../icons/keyboard.svg"); has-icon: true; clicked => { root.skip-section-expanded = false; root.open-drawer("keys"); } hovered-move => { root.pointer-activity(); } }
+                        VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "实用工具"; color: #8E929E; font-size: 11.5px; font-weight: 600; }
+                            DrawerGroupCard {
+                                VerticalLayout {
+                                    padding: 4px;
+                                    spacing: 2px;
+                                    DrawerListRow { label: root.stats-visible ? "隐藏视频实时统计" : "显示视频实时统计"; badge: "Tab"; icon: @image-url("../icons/info.svg"); has-icon: true; active: root.stats-visible; clicked => { root.skip-section-expanded = false; root.toggle-stats(); } hovered-move => { root.pointer-activity(); } }
+                                    DrawerListRow { label: "复制当前时间"; badge: "Ctrl+Shift+C"; icon: @image-url("../icons/info.svg"); has-icon: true; clicked => { root.skip-section-expanded = false; root.copy-current-time(); } hovered-move => { root.pointer-activity(); } }
+                                    DrawerListRow { label: "画面截图"; badge: "S"; icon: @image-url("../icons/camera.svg"); has-icon: true; clicked => { root.skip-section-expanded = false; root.take-screenshot(); } hovered-move => { root.pointer-activity(); } }
+                                    DrawerListRow { label: "快捷键与手势一览"; icon: @image-url("../icons/keyboard.svg"); has-icon: true; clicked => { root.skip-section-expanded = false; root.open-drawer("keys"); } hovered-move => { root.pointer-activity(); } }
+                                }
+                            }
+                        }
                     }
 
-                    // 10) 快捷键一览
-                    if root.shown-tab == "keys": VerticalLayout {
-                        spacing: 6px;
-                        for kv in [
-                            { k: "Space / K", v: "播放 / 暂停" },
-                            { k: "← / →", v: "快退 / 快进 10 秒" },
-                            { k: "Shift + ←/→", v: "快退 / 快进 60 秒" },
-                            { k: "↑ / ↓", v: "音量 ±5%" },
-                            { k: "M / F", v: "静音 / 全屏切换" },
-                            { k: "P / N", v: "上一集 / 下一集" },
-                            { k: "Enter", v: "跳过当前片头 / 片尾" },
-                            { k: "[ / ] / Backspace", v: "倍速 ∓0.25x / 重置 1.0x" },
-                            { k: "S / D", v: "截图 / 弹幕开关" },
-                            { k: "Tab / I", v: "显示 / 隐藏视频实时统计" },
-                            { k: "E / V / L / A / C", v: "选集 / 版本 / 线路 / 音轨 / 字幕" },
-                            { k: "U / R / O", v: "画质 / 倍速 / 更多面板" },
-                            { k: "顶部 / 画面拖动", v: "调整窗口位置（双击全屏）" },
-                            { k: "长按右键", v: "临时 2.0x 倍速快进" },
-                        ]: Rectangle {
-                            height: 34px;
-                            border-radius: 8px;
-                            background: #FFFFFF08;
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                alignment: space-between;
-                                Text { text: kv.v; color: #EBEBF0; font-size: 12.5px; vertical-alignment: center; }
-                                Text { text: kv.k; color: #E5BC6E; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    // 10) 快捷键一览（统一分组卡片 + 键帽标签）
+                    if root.shown-tab == "keys": DrawerGroupCard {
+                        VerticalLayout {
+                            padding: 6px;
+                            spacing: 2px;
+                            for kv in [
+                                { k: "Space / K", v: "播放 / 暂停" },
+                                { k: "← / →", v: "快退 / 快进 10 秒" },
+                                { k: "Shift + ←/→", v: "快退 / 快进 60 秒" },
+                                { k: "↑ / ↓", v: "音量 ±5%" },
+                                { k: "M / F", v: "静音 / 全屏切换" },
+                                { k: "P / N", v: "上一集 / 下一集" },
+                                { k: "Enter", v: "跳过当前片头 / 片尾" },
+                                { k: "[ / ] / Backspace", v: "倍速 ∓0.25x / 重置 1.0x" },
+                                { k: "S / D", v: "截图 / 弹幕开关" },
+                                { k: "Tab / I", v: "显示 / 隐藏视频实时统计" },
+                                { k: "E / V / L / A / C", v: "选集 / 版本 / 线路 / 音轨 / 字幕" },
+                                { k: "U / R / O", v: "画质 / 倍速 / 更多面板" },
+                                { k: "顶部 / 画面拖动", v: "调整窗口位置（双击全屏）" },
+                                { k: "长按右键", v: "临时 2.0x 倍速快进" },
+                            ]: Rectangle {
+                                height: 34px;
+                                border-radius: 8px;
+                                background: transparent;
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    alignment: space-between;
+                                    Text { text: kv.v; color: #E5E5EA; font-size: 12.5px; vertical-alignment: center; }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            height: 22px;
+                                            width: key-cap.preferred-width + 12px;
+                                            border-radius: 6px;
+                                            background: #FFFFFF14;
+                                            key-cap := Text {
+                                                text: kv.k;
+                                                color: #F5D08A;
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
+            }
             }
         }
 
@@ -2542,7 +2665,7 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 底部无框影院渐变控制区（全宽精细进度条 + 内联音量滑条 + 精简 6 项入口）──
+        // ── 底部无框影院渐变控制区（取消 width 逐帧重排，保证抽屉展开丝滑无卡顿）──
         Rectangle {
             x: 0px;
             y: root.bottom-bar-visible ? (parent.height - 116px) : (parent.height - 108px);
@@ -2551,9 +2674,8 @@ export component PlayerOverlayWindow inherits Window {
             background: @linear-gradient(180deg, #00000000 0%, #0000006B 36%, #000000D6 100%);
             opacity: root.bottom-bar-visible ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
-            animate opacity { duration: 170ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-            animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-            animate width { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate opacity { duration: 150ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+            animate y { duration: 160ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
 
             TouchArea {
                 width: 100%;
