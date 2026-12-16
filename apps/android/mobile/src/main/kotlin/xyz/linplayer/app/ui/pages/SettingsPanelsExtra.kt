@@ -1,5 +1,6 @@
 package xyz.linplayer.app.ui.pages
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,7 +10,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,6 +41,7 @@ import xyz.linplayer.app.ui.components.OptRow
 import xyz.linplayer.app.ui.components.Panel
 import xyz.linplayer.app.ui.components.SegRow
 import xyz.linplayer.app.ui.components.StepperRow
+import xyz.linplayer.app.ui.components.ToneChip
 import xyz.linplayer.app.ui.player.DanmakuStyle
 import xyz.linplayer.app.ui.player.SubStyle
 import xyz.linplayer.app.ui.theme.Sp
@@ -82,7 +83,7 @@ private val AI_PROVIDERS = listOf(
 
 private val AI_BILINGUAL_MODES = listOf(
     "双语" to "bilingual",
-    "仅译文" to "translated_only",
+    "仅译文" to "target_only",
 )
 
 private fun langLabel(opts: List<Pair<String, String>>, code: String): String =
@@ -122,7 +123,7 @@ internal fun SubAudioPanel() {
         }
     }
 
-    val subOn = prefs?.bool("sub_enabled") ?: true
+    val subOn = prefs?.let { if (it.containsKey("sub_enabled")) it.bool("sub_enabled") else true } ?: true
     val subLang = prefs.str("sub_lang").orEmpty()
     val audioLang = prefs.str("audio_lang").orEmpty()
     val verRe = prefs.str("version_regex").orEmpty()
@@ -240,11 +241,14 @@ internal fun SubAudioPanel() {
                         runCatching { app.call("prefs.testAiTranslate") }
                             .onSuccess { r ->
                                 val o = r.obj()
-                                val sample = o.str("sample").orEmpty()
-                                app.toast(
-                                    if (sample.isNotBlank()) "连接正常：$sample" else "AI 翻译连接正常",
-                                    ToastKind.Ok,
-                                )
+                                val reply = o.str("reply").orEmpty()
+                                val ms = o.long("latency_ms")
+                                val msg = buildString {
+                                    append("连接正常")
+                                    if (ms != null && ms > 0) append("（${ms}ms）")
+                                    if (reply.isNotBlank()) append("：$reply")
+                                }
+                                app.toast(msg, ToastKind.Ok)
                             }
                             .onFailure { app.report(it) }
                         testingAi = false
@@ -263,7 +267,7 @@ internal fun SubAudioPanel() {
             mutableStateOf(if (opts.any { it.second == cur }) "" else cur)
         }
         LpDialog({ pickLangKey = null }, if (isSub) "默认字幕语言" else "默认音轨语言") {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column {
                 opts.forEach { (label, code) ->
                     OptRow(label, selected = cur == code, onClick = {
                         savePref(key, JsonPrimitive(code))
@@ -289,7 +293,7 @@ internal fun SubAudioPanel() {
         var aText by remember(audRe) { mutableStateOf(audRe) }
         var err by remember { mutableStateOf<String?>(null) }
         LpDialog({ editingRegex = false }, "智能选轨正则") {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Sp.x10)) {
+            Column(verticalArrangement = Arrangement.spacedBy(Sp.x10)) {
                 Dim2("留空表示不启用；保存前由核心层正则引擎校验。")
                 LpField(vText, { vText = it; err = null }, "例：4K|2160p|HEVC", label = "优先版本正则")
                 LpField(sText, { sText = it; err = null }, "例：简|CHS|中英", label = "优先字幕正则")
@@ -331,25 +335,27 @@ internal fun SubAudioPanel() {
         var model by remember(curAi) { mutableStateOf(curAi.str("model").orEmpty()) }
         var targetLang by remember(curAi) { mutableStateOf(curAi.str("target_lang").orEmpty().ifBlank { "简体中文" }) }
         var bilingual by remember(curAi) { mutableStateOf(curAi.str("bilingual_mode").orEmpty().ifBlank { "bilingual" }) }
-        var concurrency by remember(curAi) { mutableStateOf((curAi.long("concurrency") ?: 4L).toDouble()) }
+        var concurrency by remember(curAi) { mutableStateOf((curAi.long("concurrency") ?: 4L).coerceIn(1L, 6L).toDouble()) }
         val presets = remember(curAi) { curAi?.get("presets").arr().mapNotNull { it.obj() } }
 
         LpDialog({ editingAi = false }, "AI 字幕翻译配置") {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Sp.x10)) {
-                SegRow(
-                    "服务商",
-                    AI_PROVIDERS.map { it.first },
-                    AI_PROVIDERS.firstOrNull { it.second == provider }?.first ?: "DeepSeek",
-                    { label ->
-                        val code = AI_PROVIDERS.firstOrNull { it.first == label }?.second ?: "deepseek"
-                        provider = code
-                        presets.firstOrNull { it.str("id") == code }?.let { preset ->
-                            preset.str("base_url")?.takeIf { it.isNotBlank() }?.let { baseUrl = it }
-                            preset.str("model")?.takeIf { it.isNotBlank() }?.let { model = it }
+            Column(verticalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                Dim2("服务商")
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                ) {
+                    AI_PROVIDERS.forEach { (label, code) ->
+                        ToneChip(label, on = provider == code) {
+                            provider = code
+                            presets.firstOrNull { it.str("id") == code }?.let { preset ->
+                                preset.str("default_base_url")?.takeIf { it.isNotBlank() }?.let { baseUrl = it }
+                                preset.str("default_model")?.takeIf { it.isNotBlank() }?.let { model = it }
+                            }
                         }
-                    },
-                )
-                LpField(baseUrl, { baseUrl = it }, "https://api.deepseek.com/v1", label = "接口地址 (Base URL)")
+                    }
+                }
+                LpField(baseUrl, { baseUrl = it }, "https://api.deepseek.com", label = "接口地址 (Base URL)")
                 LpField(
                     apiKey,
                     { apiKey = it },
@@ -369,9 +375,10 @@ internal fun SubAudioPanel() {
                     "并发数",
                     concurrency,
                     1.0,
-                    12.0,
+                    6.0,
                     1.0,
                     { concurrency = it },
+                    sub = "核心层支持 1~6 路并发翻译",
                     fmt = { it.toInt().toString() },
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -576,17 +583,20 @@ internal fun NetworkProxyPanel() {
 
     Column {
         Panel(Modifier.padding(Sp.x16)) {
-            SegRow(
-                "代理类型",
-                PROXY_TYPES.map { it.first },
-                PROXY_TYPES.firstOrNull { it.second == type }?.first ?: "不使用",
-                { label ->
-                    val next = PROXY_TYPES.firstOrNull { it.first == label }?.second ?: "none"
-                    type = next
-                    if (next == "none" && loaded) saveProxy("none")
-                },
-                sub = "保存后立刻对 Emby 接口、封面刮削与外网查询生效",
-            )
+            Column(Modifier.padding(Sp.x16), verticalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                Dim2("代理类型（保存后立刻对 Emby 接口、封面与外网查询生效）")
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                ) {
+                    PROXY_TYPES.forEach { (label, code) ->
+                        ToneChip(label, on = type == code) {
+                            type = code
+                            if (code == "none" && loaded) saveProxy("none")
+                        }
+                    }
+                }
+            }
             if (type != "none") {
                 Hairline()
                 Column(Modifier.padding(Sp.x16), verticalArrangement = Arrangement.spacedBy(Sp.x10)) {

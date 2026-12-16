@@ -444,6 +444,18 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         activity?.let { runCatching { PlaybackService.start(it) } }
     }
 
+    val stopFromNotification: () -> Unit = {
+        if (exo != null) {
+            exo.playWhenReady = false
+            exo.stop()
+        } else {
+            val curPos = clock.position.doubleValue
+            app.bg.launch { runCatching { app.call("player.stopPlayback", args("pos" to curPos)) } }
+        }
+        activity?.let { runCatching { PlaybackService.stop(it) } }
+        leave()
+    }
+
     // ExoPlayer 接入系统媒体通知与蓝牙/耳机线控
     DisposableEffect(exo) {
         if (exo != null) {
@@ -451,7 +463,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 override fun onPlay() { exo.playWhenReady = true }
                 override fun onPause() { exo.playWhenReady = false }
                 override fun onSeekTo(posSecs: Double) { exo.seekTo((posSecs * 1000).toLong()) }
-                override fun onStop() { leave() }
+                override fun onStop() { stopFromNotification() }
             }
         } else {
             PlaybackService.activeBridge = null
@@ -471,7 +483,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             onNext = {
                 latestNextEp?.let { switchToEpisode(it, toastMsg = "下一集 · S${it.seasonNo ?: 1}E${it.episodeNo ?: 1}") }
             },
-            onStop = { leave() },
+            onStop = stopFromNotification,
         )
         onDispose { }
     }

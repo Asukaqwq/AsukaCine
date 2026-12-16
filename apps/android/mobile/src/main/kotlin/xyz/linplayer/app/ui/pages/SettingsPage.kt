@@ -1259,8 +1259,13 @@ private fun PrefetchPanel() {
         launch {
             val o = runCatching { app.call("prefs.getPrefetchSettings") }.getOrNull().obj()
             servers = o.strList("servers")
-            lines = o.strList("lines")
-            allLines = o?.get("all_lines").arr().mapNotNull { it.obj() }
+            val parsedAll = o?.get("all_lines").arr().mapNotNull { it.obj() }
+            allLines = parsedAll
+            lines = if (parsedAll.isNotEmpty()) {
+                parsedAll.filter { it.bool("enabled") }.mapNotNull { it.str("line_url")?.takeIf { u -> u.isNotBlank() } }
+            } else {
+                o.strList("lines")
+            }
             threads = (o.long("threads") ?: 2L).toDouble()
             cacheBytes = (o.long("cache_bytes") ?: (256L shl 20)).coerceAtLeast(64L shl 20)
         }
@@ -1290,7 +1295,7 @@ private fun PrefetchPanel() {
                     val lineUrl = lineObj.str("line_url").orEmpty()
                     val display = lineObj.str("display_name").orEmpty().ifBlank { lineUrl }
                     val isActive = lineObj.bool("active")
-                    val enabled = lineUrl in lines || lineObj.str("server").orEmpty() in servers
+                    val enabled = lineUrl in lines
                     LpCell(
                         display,
                         sub = if (isActive) "当前活跃线路 · 局域网 NAS 建议关闭，远程弱网开启收益更大" else lineUrl,
