@@ -1094,12 +1094,23 @@ pub fn batch_refresh_for_indices_scoped<F>(
                 {
                     let mut st = scheduler().state.lock().unwrap();
                     let canon = canonicalize_url(&st.origin_aliases, &upstream_url);
+                    let raw_key = format!("{canon}#raw");
+                    if let Some((old, _)) = st.entries.remove(&raw_key) {
+                        st.mem_bytes = st.mem_bytes.saturating_sub(old.byte_len());
+                    }
+                    st.neg_cache.remove(&raw_key);
+                    for &r in RUNGS {
+                        let rk = format!("{canon}#h={r}");
+                        if let Some((old, _)) = st.entries.remove(&rk) {
+                            st.mem_bytes = st.mem_bytes.saturating_sub(old.byte_len());
+                        }
+                        st.neg_cache.remove(&rk);
+                    }
                     let key = if is_raw {
-                        format!("{canon}#raw")
+                        raw_key
                     } else {
                         format!("{canon}#h={rung}")
                     };
-                    st.neg_cache.remove(&key);
                     ImageScheduler::insert_entry_locked(&mut st, key, img.clone());
                 }
                 if current_generation(scope) == scope_gen {

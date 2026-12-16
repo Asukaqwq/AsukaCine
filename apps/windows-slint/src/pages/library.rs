@@ -141,6 +141,7 @@ fn apply_views_value(
     sess: &crate::core::Session,
     v: &Value,
     blocked_ids: &std::collections::HashSet<String>,
+    force_refresh_covers: bool,
 ) {
     let mut all_views: Vec<(LibraryViewDto, Option<images::DecodedImage>)> = Vec::new();
     let mut visible_views: Vec<(LibraryViewDto, Option<images::DecodedImage>)> = Vec::new();
@@ -154,19 +155,20 @@ fn apply_views_value(
             let blocked = item.get("blocked").and_then(Value::as_bool).unwrap_or(false)
                 || blocked_ids.contains(&id);
             let direct_cover = str_field(item, "poster_url");
+            let primary_tag = str_field(item, "primary_tag");
             let cover_url = if !direct_cover.is_empty() {
                 direct_cover
             } else if sess.is_uhd() {
                 String::new()
             } else {
-                images::emby_image_url(&sess.server, &id, "Primary")
+                images::emby_image_url_with_tag(&sess.server, &id, "Primary", &primary_tag)
             };
 
             let (cached_cov, need_fetch) = if cover_url.is_empty() {
                 (None, false)
             } else {
                 match images::try_cached_best(&cover_url, 360) {
-                    Some(CachedMatch::Exact(dec)) => (Some(dec), false),
+                    Some(CachedMatch::Exact(dec)) => (Some(dec), force_refresh_covers),
                     Some(CachedMatch::Preview(dec)) => (Some(dec), true),
                     None => (None, true),
                 }
@@ -221,47 +223,58 @@ fn apply_views_value(
             .map(|(a, v, _)| (a, v))
             .collect();
         let ui_weak_cov = ctx.ui.clone();
-        images::batch_load_for_indices_scoped(
-            &ctx.core,
-            Scope::Library,
-            Priority::Primary,
-            cover_urls,
-            360,
-            move |k, decoded| {
-                let Some(&(all_idx, vis_idx)) = cover_map.get(k) else {
-                    return;
-                };
-                let ui_weak = ui_weak_cov.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_weak.upgrade() {
+        let on_cover = move |k: usize, decoded: images::DecodedImage| {
+            let Some(&(all_idx, vis_idx)) = cover_map.get(k) else {
+                return;
+            };
+            let ui_weak = ui_weak_cov.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    if let Some(vm) = ui
+                        .get_library_views()
+                        .as_any()
+                        .downcast_ref::<VecModel<LibraryViewData>>()
+                    {
+                        if let Some(mut row) = vm.row_data(all_idx) {
+                            row.cover = decoded.to_slint();
+                            row.has_cover = true;
+                            vm.set_row_data(all_idx, row);
+                        }
+                    }
+                    if let Some(vi) = vis_idx {
                         if let Some(vm) = ui
-                            .get_library_views()
+                            .get_home_libraries()
                             .as_any()
                             .downcast_ref::<VecModel<LibraryViewData>>()
                         {
-                            if let Some(mut row) = vm.row_data(all_idx) {
+                            if let Some(mut row) = vm.row_data(vi) {
                                 row.cover = decoded.to_slint();
                                 row.has_cover = true;
-                                vm.set_row_data(all_idx, row);
-                            }
-                        }
-                        if let Some(vi) = vis_idx {
-                            if let Some(vm) = ui
-                                .get_home_libraries()
-                                .as_any()
-                                .downcast_ref::<VecModel<LibraryViewData>>()
-                            {
-                                if let Some(mut row) = vm.row_data(vi) {
-                                    row.cover = decoded.to_slint();
-                                    row.has_cover = true;
-                                    vm.set_row_data(vi, row);
-                                }
+                                vm.set_row_data(vi, row);
                             }
                         }
                     }
-                });
-            },
-        );
+                }
+            });
+        };
+        if force_refresh_covers {
+            images::batch_refresh_for_indices_scoped(
+                &ctx.core,
+                Scope::Library,
+                cover_urls,
+                360,
+                on_cover,
+            );
+        } else {
+            images::batch_load_for_indices_scoped(
+                &ctx.core,
+                Scope::Library,
+                Priority::Primary,
+                cover_urls,
+                360,
+                on_cover,
+            );
+        }
     }
 }
 
@@ -312,7 +325,7 @@ fn load_views_inner(ctx: &AppCtx, force: bool) {
                 if images::current_generation(Scope::Library) != lib_gen {
                     return;
                 }
-                apply_views_value(&ctx, &sess, &hit.value, &blocked_ids);
+                apply_views_value(&ctx, &sess, &hit.value, &blocked_ids, false);
                 if !hit.is_fresh {
                     let c_bg = ctx.clone();
                     let s_bg = sess.clone();
@@ -328,7 +341,7 @@ fn load_views_inner(ctx: &AppCtx, force: bool) {
                             if fresh != old_v
                                 && images::current_generation(Scope::Library) == lib_gen
                             {
-                                apply_views_value(&c_bg, &s_bg, &fresh, &blocked_bg);
+                                apply_views_value(&c_bg, &s_bg, &fresh, &blocked_bg, false);
                             }
                         }
                     });
@@ -353,7 +366,7 @@ fn load_views_inner(ctx: &AppCtx, force: bool) {
         if images::current_generation(Scope::Library) != lib_gen {
             return;
         }
-        apply_views_value(&ctx, &sess, &v, &blocked_ids);
+        apply_views_value(&ctx, &sess, &v, &blocked_ids, force);
     });
 }
 
