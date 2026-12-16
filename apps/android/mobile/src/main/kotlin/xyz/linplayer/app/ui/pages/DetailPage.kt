@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -110,7 +111,7 @@ import xyz.linplayer.app.ui.theme.Sp
 import xyz.linplayer.app.ui.theme.T
 import xyz.linplayer.app.ui.theme.lpTween
 import xyz.linplayer.app.ui.theme.rememberLogoIsMonochromeLight
-import xyz.linplayer.app.ui.theme.rememberTone
+import xyz.linplayer.app.ui.theme.rememberToneState
 
 /* ───────────────────────────── 数据 ───────────────────────────── */
 
@@ -466,24 +467,10 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             ar = if (target == actionItemId) arOf(ver) else 0f))
     }
 
-    // 统一跟随全站深浅主题 + 封面动态主色柔和浸润（与首页一致，浅色清爽明亮、深色影院沉浸）
+    // 统一跟随全站深浅主题 + 封面动态主色柔和浸润（主色仅在 drawBehind 绘制阶段读取，消除进页 500ms 整页重组）
     val appIsDark = c.isDark
-    val tone = rememberTone(app.imageUrl(visualId, "Backdrop", 330), if (appIsDark) Color(0xFF2B3548) else Color(0xFF6B84B0))
-    val topToneBg = if (appIsDark) {
-        androidx.compose.ui.graphics.lerp(c.bg, tone, 0.44f)
-    } else {
-        androidx.compose.ui.graphics.lerp(c.bg, tone, 0.22f)
-    }
-    val midToneBg = if (appIsDark) {
-        androidx.compose.ui.graphics.lerp(c.bg, tone, 0.26f)
-    } else {
-        androidx.compose.ui.graphics.lerp(c.bg, tone, 0.10f)
-    }
-    val botToneBg = if (appIsDark) {
-        androidx.compose.ui.graphics.lerp(c.bg, tone, 0.10f)
-    } else {
-        c.bg
-    }
+    val baseBg = c.bg
+    val toneState = rememberToneState(app.imageUrl(visualId, "Backdrop", 120), if (appIsDark) Color(0xFF2B3548) else Color(0xFF6B84B0))
     val topIconTint = if (appIsDark) Color.White else c.fg
 
     LpImmersive(topScrim = false, bar = {
@@ -509,12 +496,21 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
         androidx.compose.runtime.CompositionLocalProvider(
             LocalAnchors provides if (d == null) xyz.linplayer.app.ui.plugin.AnchorScope() else anchors
         ) {
-        val pageBgBrush = Brush.verticalGradient(
-            0.00f to topToneBg,
-            0.46f to midToneBg,
-            1.00f to botToneBg,
-        )
-        Box(Modifier.fillMaxSize().background(pageBgBrush)) {
+        Box(
+            Modifier.fillMaxSize().drawBehind {
+                val tone = toneState.value
+                val topToneBg = androidx.compose.ui.graphics.lerp(baseBg, tone, if (appIsDark) 0.44f else 0.22f)
+                val midToneBg = androidx.compose.ui.graphics.lerp(baseBg, tone, if (appIsDark) 0.26f else 0.10f)
+                val botToneBg = if (appIsDark) androidx.compose.ui.graphics.lerp(baseBg, tone, 0.10f) else baseBg
+                drawRect(
+                    Brush.verticalGradient(
+                        0.00f to topToneBg,
+                        0.46f to midToneBg,
+                        1.00f to botToneBg,
+                    )
+                )
+            }
+        ) {
             LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
                 item("hero") {
                     Anchored(PluginAnchors.DETAIL_HEADER) {
@@ -527,7 +523,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                             ver = ver,
                             seasonCount = seasons.size,
                             isEpisode = isEpisode,
-                            toneBg = topToneBg,
+                            toneState = toneState,
                             list = list,
                             onSeries = {
                                 d.str("series_id")?.let { sid ->
@@ -921,7 +917,7 @@ private fun VidHubDetailHead(
     ver: Version?,
     seasonCount: Int,
     isEpisode: Boolean,
-    toneBg: Color,
+    toneState: androidx.compose.runtime.State<Color>,
     list: androidx.compose.foundation.lazy.LazyListState,
     onSeries: () -> Unit,
 ) {
@@ -972,38 +968,46 @@ private fun VidHubDetailHead(
                     translationY = off * 0.35f
                 },
         ) {
+            val baseBg = c.bg
+            val isDark = c.isDark
             NetImage(bgUrl, null, Modifier.fillMaxSize(), 0.dp)
             Box(
-                Modifier.fillMaxSize().background(
-                    if (c.isDark) {
-                        Brush.verticalGradient(
-                            0.00f to toneBg.copy(alpha = 0.42f),
-                            0.20f to Color.Transparent,
-                            0.56f to toneBg.copy(alpha = 0.54f),
-                            0.84f to toneBg.copy(alpha = 0.92f),
-                            1.00f to toneBg,
-                        )
-                    } else {
-                        Brush.verticalGradient(
-                            0.00f to toneBg.copy(alpha = 0.80f),
-                            0.16f to toneBg.copy(alpha = 0.34f),
-                            0.32f to Color.Transparent,
-                            0.58f to toneBg.copy(alpha = 0.74f),
-                            0.84f to toneBg.copy(alpha = 0.96f),
-                            1.00f to toneBg,
-                        )
-                    }
-                )
+                Modifier.fillMaxSize().drawBehind {
+                    val toneBg = androidx.compose.ui.graphics.lerp(baseBg, toneState.value, if (isDark) 0.44f else 0.22f)
+                    drawRect(
+                        if (isDark) {
+                            Brush.verticalGradient(
+                                0.00f to toneBg.copy(alpha = 0.42f),
+                                0.20f to Color.Transparent,
+                                0.56f to toneBg.copy(alpha = 0.54f),
+                                0.84f to toneBg.copy(alpha = 0.92f),
+                                1.00f to toneBg,
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                0.00f to toneBg.copy(alpha = 0.80f),
+                                0.16f to toneBg.copy(alpha = 0.34f),
+                                0.32f to Color.Transparent,
+                                0.58f to toneBg.copy(alpha = 0.74f),
+                                0.84f to toneBg.copy(alpha = 0.96f),
+                                1.00f to toneBg,
+                            )
+                        }
+                    )
+                }
             )
             if (wide) {
                 Box(
-                    Modifier.fillMaxSize().background(
-                        Brush.horizontalGradient(
-                            0.00f to toneBg.copy(alpha = 0.86f),
-                            0.42f to toneBg.copy(alpha = 0.46f),
-                            0.72f to Color.Transparent,
+                    Modifier.fillMaxSize().drawBehind {
+                        val toneBg = androidx.compose.ui.graphics.lerp(baseBg, toneState.value, if (isDark) 0.44f else 0.22f)
+                        drawRect(
+                            Brush.horizontalGradient(
+                                0.00f to toneBg.copy(alpha = 0.86f),
+                                0.42f to toneBg.copy(alpha = 0.46f),
+                                0.72f to Color.Transparent,
+                            )
                         )
-                    )
+                    }
                 )
             }
         }
@@ -1086,8 +1090,19 @@ private fun DetailArtTitle(
     maxH: Float = 84f,
 ) {
     val c = Lp.colors
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
     val monoLight = rememberLogoIsMonochromeLight(if (!c.isDark) logoUrl else null)
-    val painter = rememberAsyncImagePainter(model = logoUrl, filterQuality = FilterQuality.High)
+    val logoReq = remember(logoUrl, maxW, maxH, density) {
+        if (logoUrl.isNullOrEmpty()) null
+        else with(density) {
+            coil3.request.ImageRequest.Builder(ctx)
+                .data(logoUrl)
+                .size(maxW.dp.roundToPx().coerceAtLeast(1), maxH.dp.roundToPx().coerceAtLeast(1))
+                .build()
+        }
+    }
+    val painter = rememberAsyncImagePainter(model = logoReq, filterQuality = FilterQuality.High)
     val st by painter.state.collectAsState()
     val sz = painter.intrinsicSize
     if (st is AsyncImagePainter.State.Success) {

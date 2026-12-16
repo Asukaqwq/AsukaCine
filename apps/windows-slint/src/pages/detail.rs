@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -3017,6 +3018,8 @@ fn parse_people(val: Option<&Value>, server: &str) -> (Vec<PersonDto>, Vec<(usiz
 
 fn patch_season_posters(ctx: &AppCtx, urls: Vec<(usize, String)>) {
     let ui_weak = ctx.ui.clone();
+    let pending: Arc<std::sync::Mutex<(Vec<(usize, images::DecodedImage)>, bool)>> =
+        Arc::new(std::sync::Mutex::new((Vec::new(), false)));
     images::batch_load_for_indices_scoped(
         &ctx.core,
         Scope::Detail,
@@ -3024,21 +3027,51 @@ fn patch_season_posters(ctx: &AppCtx, urls: Vec<(usize, String)>) {
         urls,
         240,
         move |idx, decoded| {
-            let ui_weak = ui_weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                let Some(ui) = ui_weak.upgrade() else {
+            let need_schedule = {
+                let Ok(mut g) = pending.lock() else {
                     return;
                 };
-                let model = ui.get_detail_seasons();
-                let Some(vec_model) = model.as_any().downcast_ref::<VecModel<SeasonItemData>>()
-                else {
-                    return;
-                };
-                if let Some(mut row) = vec_model.row_data(idx) {
-                    row.poster = decoded.to_slint();
-                    row.has_poster = true;
-                    vec_model.set_row_data(idx, row);
+                g.0.push((idx, decoded));
+                if !g.1 {
+                    g.1 = true;
+                    true
+                } else {
+                    false
                 }
+            };
+            if !need_schedule {
+                return;
+            }
+            let ui_weak = ui_weak.clone();
+            let pending_flush = Arc::clone(&pending);
+            let _ = slint::invoke_from_event_loop(move || {
+                slint::Timer::single_shot(std::time::Duration::from_millis(16), move || {
+                    let batch = {
+                        let Ok(mut g) = pending_flush.lock() else {
+                            return;
+                        };
+                        g.1 = false;
+                        std::mem::take(&mut g.0)
+                    };
+                    if batch.is_empty() {
+                        return;
+                    }
+                    let Some(ui) = ui_weak.upgrade() else {
+                        return;
+                    };
+                    let model = ui.get_detail_seasons();
+                    let Some(vec_model) = model.as_any().downcast_ref::<VecModel<SeasonItemData>>()
+                    else {
+                        return;
+                    };
+                    for (row_idx, dec) in batch {
+                        if let Some(mut row) = vec_model.row_data(row_idx) {
+                            row.poster = dec.to_slint();
+                            row.has_poster = true;
+                            vec_model.set_row_data(row_idx, row);
+                        }
+                    }
+                });
             });
         },
     );
@@ -3047,6 +3080,8 @@ fn patch_season_posters(ctx: &AppCtx, urls: Vec<(usize, String)>) {
 fn patch_episode_thumbs(ctx: &AppCtx, slice_gen: u64, urls: Vec<(usize, String)>) {
     let ui_weak = ctx.ui.clone();
     let gen_ref = ctx.detail_ep_slice_gen.clone();
+    let pending: Arc<std::sync::Mutex<(Vec<(usize, images::DecodedImage)>, bool)>> =
+        Arc::new(std::sync::Mutex::new((Vec::new(), false)));
     images::batch_load_for_indices_scoped(
         &ctx.core,
         Scope::Detail,
@@ -3057,25 +3092,54 @@ fn patch_episode_thumbs(ctx: &AppCtx, slice_gen: u64, urls: Vec<(usize, String)>
             if gen_ref.load(std::sync::atomic::Ordering::SeqCst) != slice_gen {
                 return;
             }
+            let need_schedule = {
+                let Ok(mut g) = pending.lock() else {
+                    return;
+                };
+                g.0.push((idx, decoded));
+                if !g.1 {
+                    g.1 = true;
+                    true
+                } else {
+                    false
+                }
+            };
+            if !need_schedule {
+                return;
+            }
             let ui_weak = ui_weak.clone();
             let gen_ui = gen_ref.clone();
+            let pending_flush = Arc::clone(&pending);
             let _ = slint::invoke_from_event_loop(move || {
-                if gen_ui.load(std::sync::atomic::Ordering::SeqCst) != slice_gen {
-                    return;
-                }
-                let Some(ui) = ui_weak.upgrade() else {
-                    return;
-                };
-                let model = ui.get_detail_episodes();
-                let Some(vec_model) = model.as_any().downcast_ref::<VecModel<EpisodeItemData>>()
-                else {
-                    return;
-                };
-                if let Some(mut row) = vec_model.row_data(idx) {
-                    row.thumb = decoded.to_slint();
-                    row.has_thumb = true;
-                    vec_model.set_row_data(idx, row);
-                }
+                slint::Timer::single_shot(std::time::Duration::from_millis(16), move || {
+                    let batch = {
+                        let Ok(mut g) = pending_flush.lock() else {
+                            return;
+                        };
+                        g.1 = false;
+                        std::mem::take(&mut g.0)
+                    };
+                    if batch.is_empty()
+                        || gen_ui.load(std::sync::atomic::Ordering::SeqCst) != slice_gen
+                    {
+                        return;
+                    }
+                    let Some(ui) = ui_weak.upgrade() else {
+                        return;
+                    };
+                    let model = ui.get_detail_episodes();
+                    let Some(vec_model) = model.as_any().downcast_ref::<VecModel<EpisodeItemData>>()
+                    else {
+                        return;
+                    };
+                    for (row_idx, dec) in batch {
+                        if let Some(mut row) = vec_model.row_data(row_idx) {
+                            row.thumb = dec.to_slint();
+                            row.has_thumb = true;
+                            vec_model.set_row_data(row_idx, row);
+                        }
+                    }
+                });
             });
         },
     );
@@ -3083,6 +3147,8 @@ fn patch_episode_thumbs(ctx: &AppCtx, slice_gen: u64, urls: Vec<(usize, String)>
 
 fn patch_people_avatars(ctx: &AppCtx, urls: Vec<(usize, String)>) {
     let ui_weak = ctx.ui.clone();
+    let pending: Arc<std::sync::Mutex<(Vec<(usize, images::DecodedImage)>, bool)>> =
+        Arc::new(std::sync::Mutex::new((Vec::new(), false)));
     images::batch_load_for_indices_scoped(
         &ctx.core,
         Scope::Detail,
@@ -3090,21 +3156,51 @@ fn patch_people_avatars(ctx: &AppCtx, urls: Vec<(usize, String)>) {
         urls,
         240,
         move |idx, decoded| {
-            let ui_weak = ui_weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                let Some(ui) = ui_weak.upgrade() else {
+            let need_schedule = {
+                let Ok(mut g) = pending.lock() else {
                     return;
                 };
-                let model = ui.get_detail_cast();
-                let Some(vec_model) = model.as_any().downcast_ref::<VecModel<PersonItemData>>()
-                else {
-                    return;
-                };
-                if let Some(mut row) = vec_model.row_data(idx) {
-                    row.photo = decoded.to_slint();
-                    row.has_photo = true;
-                    vec_model.set_row_data(idx, row);
+                g.0.push((idx, decoded));
+                if !g.1 {
+                    g.1 = true;
+                    true
+                } else {
+                    false
                 }
+            };
+            if !need_schedule {
+                return;
+            }
+            let ui_weak = ui_weak.clone();
+            let pending_flush = Arc::clone(&pending);
+            let _ = slint::invoke_from_event_loop(move || {
+                slint::Timer::single_shot(std::time::Duration::from_millis(16), move || {
+                    let batch = {
+                        let Ok(mut g) = pending_flush.lock() else {
+                            return;
+                        };
+                        g.1 = false;
+                        std::mem::take(&mut g.0)
+                    };
+                    if batch.is_empty() {
+                        return;
+                    }
+                    let Some(ui) = ui_weak.upgrade() else {
+                        return;
+                    };
+                    let model = ui.get_detail_cast();
+                    let Some(vec_model) = model.as_any().downcast_ref::<VecModel<PersonItemData>>()
+                    else {
+                        return;
+                    };
+                    for (row_idx, dec) in batch {
+                        if let Some(mut row) = vec_model.row_data(row_idx) {
+                            row.photo = dec.to_slint();
+                            row.has_photo = true;
+                            vec_model.set_row_data(row_idx, row);
+                        }
+                    }
+                });
             });
         },
     );

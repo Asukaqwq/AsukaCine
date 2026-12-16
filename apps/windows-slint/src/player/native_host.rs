@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -49,6 +50,7 @@ pub struct VideoSurfaceHost {
     parent: isize,
     video_hwnd: isize,
     bound: bool,
+    last_bounds: Cell<(i32, i32, i32, i32)>,
 }
 
 impl VideoSurfaceHost {
@@ -57,6 +59,7 @@ impl VideoSurfaceHost {
             parent: 0,
             video_hwnd: 0,
             bound: false,
+            last_bounds: Cell::new((0, 0, 0, 0)),
         }
     }
 
@@ -135,18 +138,23 @@ impl VideoSurfaceHost {
 
     pub fn sync_bounds(&self, x: i32, y: i32, w: i32, h: i32) {
         if self.video_hwnd != 0 {
+            let next = (x, y, w.max(1), h.max(1));
+            if self.last_bounds.get() == next {
+                return;
+            }
             let hwnd = HWND(self.video_hwnd as *mut std::ffi::c_void);
             unsafe {
                 let _ = SetWindowPos(
                     hwnd,
                     None,
-                    x,
-                    y,
-                    w.max(1),
-                    h.max(1),
+                    next.0,
+                    next.1,
+                    next.2,
+                    next.3,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
+            self.last_bounds.set(next);
         }
     }
 
@@ -201,5 +209,6 @@ impl VideoSurfaceHost {
             }
         }
         self.parent = 0;
+        self.last_bounds.set((0, 0, 0, 0));
     }
 }

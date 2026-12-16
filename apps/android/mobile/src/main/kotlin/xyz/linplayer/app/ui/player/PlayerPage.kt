@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -50,6 +51,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -191,9 +194,9 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         onDispose { xyz.linplayer.app.ui.plugin.WallpaperGate.set(xyz.linplayer.app.ui.plugin.WallpaperGate.PLAYER, false) }
     }
 
-    var position by remember { mutableStateOf(0.0) }
-    var duration by remember { mutableStateOf(0.0) }
-    var bufferedPos by remember { mutableStateOf(0.0) }
+    // 高频播放进度与网速装入 @Stable 时钟持有者，PlayerPage 组合期零读取，彻底消除 4Hz 整页重组风暴
+    val clock = remember { PlaybackClock() }
+    var duration by remember { mutableDoubleStateOf(0.0) }
     var paused by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
     /** ☠ 「时间真的往前走了」才撤黑幕,不是 `position > 0`。 */
@@ -344,7 +347,6 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     val latestNextEp by rememberUpdatedState(nextEp)
     val latestActiveId by rememberUpdatedState(activeItemId)
     val latestActiveSeason by rememberUpdatedState(activeSeasonId)
-    val latestPos by rememberUpdatedState(position)
     val latestDur by rememberUpdatedState(duration)
 
     // 跳过片头 / 片尾状态提前声明，便于切集函数统一重置
@@ -358,7 +360,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
 
     fun switchToEpisode(ep: xyz.linplayer.app.data.Item, markCurrentWatched: Boolean = false, toastMsg: String? = null) {
         if (switchingEpisode || ep.id == activeItemId) return
-        val outgoingPos = position
+        val outgoingPos = clock.position.doubleValue
         val outgoingId = activeItemId
         if (markCurrentWatched) {
             pendingWatchedId = outgoingId
@@ -378,9 +380,9 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         switchingEpisode = true
         everMoved = false
         buffering = true
-        position = 0.0
+        clock.position.doubleValue = 0.0
         duration = 0.0
-        bufferedPos = 0.0
+        clock.bufferedPos.doubleValue = 0.0
         seekPreview = null
         introRange = null
         outroRange = null
@@ -460,7 +462,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     }
     LaunchedEffect(exo, activeTitle, paused) {
         if (exo != null) {
-            PlaybackService.updateExternalState(activeTitle, paused, (position * 1000).toLong())
+            PlaybackService.updateExternalState(activeTitle, paused, (clock.position.doubleValue * 1000).toLong())
         }
     }
     LaunchedEffect(srcAr) {
@@ -494,7 +496,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         }
     }
     LaunchedEffect(activeItemId) {
-        everMoved = false; buffering = true; position = 0.0; duration = 0.0; bufferedPos = 0.0; openFailed = false
+        everMoved = false; buffering = true; clock.position.doubleValue = 0.0; duration = 0.0; clock.bufferedPos.doubleValue = 0.0; openFailed = false
         // ☠ 换片必须连 libass 的事件缓存一起清:留着就是把上一集的字幕画给这一集
         Libass.reset()
         app.wantsPip = true
@@ -544,7 +546,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     }
     /* 数据源播放失败**不自动切线路**,直接弹换源列表让用户选(D263)。
        进度带过去:从别的源接着看同一集。 */
-    if (srcSwitch) route.src?.let { raw -> xyz.linplayer.app.ui.pages.SourcePlayFailed(nav, raw, position) { srcSwitch = false } }
+    if (srcSwitch) route.src?.let { raw -> xyz.linplayer.app.ui.pages.SourcePlayFailed(nav, raw, clock.position.doubleValue) { srcSwitch = false } }
 
     /* ExoPlayer 那条路的状态:**轮询 4 Hz**,和 mpv 的 `player.status` 同频。
        ★ 只能在主线程读 ExoPlayer(它是单线程模型),`LaunchedEffect` 正好跑在
@@ -558,10 +560,10 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 continue
             }
             val p = e.currentPosition / 1000.0
-            if (advancedNaturally(position, p)) everMoved = true
-            position = p
+            if (advancedNaturally(clock.position.doubleValue, p)) everMoved = true
+            clock.position.doubleValue = p
             e.duration.takeIf { it > 0 }?.let { duration = it / 1000.0 }
-            bufferedPos = (e.bufferedPosition.coerceAtLeast(0L) / 1000.0)
+            clock.bufferedPos.doubleValue = (e.bufferedPosition.coerceAtLeast(0L) / 1000.0)
             paused = !e.playWhenReady
             buffering = e.playbackState == androidx.media3.common.Player.STATE_BUFFERING
             // 起播失败要**说出来**,不许静默退回去 —— 和 mpv 那条同一条口径
@@ -604,11 +606,11 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             if (switchingEpisode) return@collect
             val o = ev.data as? JsonObject
             val p = o.dbl("position") ?: 0.0
-            if (advancedNaturally(position, p)) everMoved = true
-            position = p
+            if (advancedNaturally(clock.position.doubleValue, p)) everMoved = true
+            clock.position.doubleValue = p
             duration = o.dbl("duration") ?: duration
             val cacheAhead = o.dbl("cache_secs") ?: 0.0
-            if (cacheAhead > 0.0) bufferedPos = (p + cacheAhead).coerceAtMost(duration.coerceAtLeast(p))
+            if (cacheAhead > 0.0) clock.bufferedPos.doubleValue = (p + cacheAhead).coerceAtMost(duration.coerceAtLeast(p))
             paused = o.bool("paused")
             buffering = o.bool("buffering")
             /* ☠ 判播完必须读 eof —— keep-open 下 END_FILE 永远不发。
@@ -666,8 +668,9 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     LaunchedEffect(activeItemId) {
         while (true) {
             delay(10_000)
-            if (!paused && position > 0) runCatching {
-                app.call("emby.reportProgress", args("pos" to position, "paused" to paused))
+            val curP = clock.position.doubleValue
+            if (!paused && curP > 0) runCatching {
+                app.call("emby.reportProgress", args("pos" to curP, "paused" to paused))
             }
         }
     }
@@ -676,7 +679,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             app.wantsPip = false
             activity?.let { runCatching { PlaybackService.stop(it) } }
             Libass.reset()
-            val finalPos = latestPos
+            val finalPos = clock.position.doubleValue
             val finalDur = latestDur
             val finalId = latestActiveId
             val finalSeason = latestActiveSeason
@@ -826,18 +829,18 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
        不需要打开再统计再显示,跟随状态栏显隐就行了」】。
        原来它长在 [Osd] 里,而 OSD 是 `AnimatedVisibility` —— 收起来整个退出组合,
        协程被取消;每叫出一次顶栏都是从零开始数一秒,先空着再跳出一个数。 */
-    var netSpeed by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { sampleNetSpeed { netSpeed = it } }
+    LaunchedEffect(Unit) { sampleNetSpeed { clock.netSpeed.value = it } }
 
     // 实时播放统计（仅在浮层开启时 1Hz 采样，关闭零开销；同时兼容 mpv 与 ExoPlayer）
     LaunchedEffect(showStats, engine, exo, activeItemId) {
         if (!showStats) return@LaunchedEffect
         while (true) {
+            val spd = clock.netSpeed.value
             statsRows = if (exo != null) {
-                buildExoStatsRows(exo, speed, netSpeed)
+                buildExoStatsRows(exo, speed, spd)
             } else {
                 val opts = runCatching { app.call("player.opts") }.getOrNull().obj()
-                buildMpvStatsRows(opts, speed, netSpeed)
+                buildMpvStatsRows(opts, speed, spd)
             }
             delay(1_000)
         }
@@ -858,44 +861,48 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         skipAuto = c.bool("skip_auto")
     }
 
-    // 跳过片头 / 片尾触发与越界自动清理（12 秒自动消隐独立计时，避免每秒被 position 重建取消）
-    LaunchedEffect(position.toLong(), introRange, outroRange, skipAuto, nextEp) {
-        if (switchingEpisode) return@LaunchedEffect
-        val p = position
-        val intro = introRange
-        val outro = outroRange
-        if (skipWhat == "intro" && (intro == null || p >= intro.endInclusive)) {
-            skipWhat = null
-        }
-        if (skipWhat == "outro" && (outro == null || p < outro.start - 2.0)) {
-            skipWhat = null
-        }
-        when {
-            intro != null && !skippedIntro && p >= intro.start && p < intro.endInclusive - 1.0 -> {
-                skippedIntro = true
-                if (skipAuto) {
-                    doSeek(intro.endInclusive)
-                    app.toast("已跳过片头", ToastKind.Ok)
-                } else {
-                    skipWhat = "intro"
+    // 跳过片头 / 片尾触发与越界自动清理（用 snapshotFlow 监听秒级变化，零每秒协程重启与整页重组）
+    LaunchedEffect(activeItemId, introRange, outroRange, skipAuto, nextEp) {
+        snapshotFlow { clock.position.doubleValue.toLong() }
+            .distinctUntilChanged()
+            .collect {
+                if (switchingEpisode) return@collect
+                val p = clock.position.doubleValue
+                val intro = introRange
+                val outro = outroRange
+                if (skipWhat == "intro" && (intro == null || p >= intro.endInclusive)) {
+                    skipWhat = null
                 }
-            }
-            outro != null && !skippedOutro && p >= outro.start && p < outro.endInclusive - 1.0 -> {
-                skippedOutro = true
-                if (skipAuto) {
-                    val nxt = nextEp
-                    if (nxt != null) {
-                        switchToEpisode(nxt, markCurrentWatched = true, toastMsg = "已跳过片尾 · 播放下一集")
-                    } else {
-                        val targetPos = outro.endInclusive.coerceAtMost((duration - 0.5).coerceAtLeast(0.0))
-                        doSeek(targetPos)
-                        app.toast("已跳过片尾", ToastKind.Ok)
+                if (skipWhat == "outro" && (outro == null || p < outro.start - 2.0)) {
+                    skipWhat = null
+                }
+                when {
+                    intro != null && !skippedIntro && p >= intro.start && p < intro.endInclusive - 1.0 -> {
+                        skippedIntro = true
+                        if (skipAuto) {
+                            doSeek(intro.endInclusive)
+                            app.toast("已跳过片头", ToastKind.Ok)
+                        } else {
+                            skipWhat = "intro"
+                        }
                     }
-                } else {
-                    skipWhat = "outro"
+                    outro != null && !skippedOutro && p >= outro.start && p < outro.endInclusive - 1.0 -> {
+                        skippedOutro = true
+                        if (skipAuto) {
+                            val nxt = nextEp
+                            if (nxt != null) {
+                                switchToEpisode(nxt, markCurrentWatched = true, toastMsg = "已跳过片尾 · 播放下一集")
+                            } else {
+                                val targetPos = outro.endInclusive.coerceAtMost((duration - 0.5).coerceAtLeast(0.0))
+                                doSeek(targetPos)
+                                app.toast("已跳过片尾", ToastKind.Ok)
+                            }
+                        } else {
+                            skipWhat = "outro"
+                        }
+                    }
                 }
             }
-        }
     }
     LaunchedEffect(skipWhat) {
         val current = skipWhat ?: return@LaunchedEffect
@@ -927,7 +934,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         /* 弹幕层。**画在这儿而不是交给 mpv** —— 两个内核下都要有,
            而 mpv 的 osd-overlay 在 Exo 那条路上根本不存在(见 DanmakuLayer 顶上那段)。 */
         if (DanmakuStyle.enabled.value) DanmakuLayer(
-            DanmakuStyle.layout.value, position, paused, speed, Modifier.fillMaxSize())
+            DanmakuStyle.layout.value, { clock.position.doubleValue }, paused, speed, Modifier.fillMaxSize())
 
         /* 插件覆盖层 · 不拦交互的那批。**摆在手势层底下就是穿透**:
            Compose 的命中测试到不了被上层全屏手势盖住的节点,插件里有没有
@@ -962,7 +969,6 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         }
 
         // 手势读取最新状态，避免 duration 变化重建 pointerInput 导致拖拽中断或 seekPreview 卡死
-        val gesturePos by rememberUpdatedState(position)
         val gestureDur by rememberUpdatedState(duration)
         val gesturePaused by rememberUpdatedState(paused)
         val gestureSpeed by rememberUpdatedState(speed)
@@ -998,12 +1004,12 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                         val w = size.width.coerceAtLeast(1)
                         when {
                             offset.x < w * 0.30f && gestureDur > 0 -> {
-                                val target = (gesturePos - 10.0).coerceAtLeast(0.0)
+                                val target = (clock.position.doubleValue - 10.0).coerceAtLeast(0.0)
                                 doSeek(target)
                                 tapFeedback = "« 快退 10 秒"
                             }
                             offset.x > w * 0.70f && gestureDur > 0 -> {
-                                val target = (gesturePos + 10.0).coerceAtMost(gestureDur)
+                                val target = (clock.position.doubleValue + 10.0).coerceAtMost(gestureDur)
                                 doSeek(target)
                                 tapFeedback = "快进 10 秒 »"
                             }
@@ -1040,7 +1046,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                             return@detectDragGestures
                         }
                         startX = p.x
-                        pos0 = gesturePos
+                        pos0 = clock.position.doubleValue
                         vol0 = gestureVol
                         bri0 = if (gestureBri >= 0f) {
                             gestureBri
@@ -1187,7 +1193,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "${if (t >= position) "+" else "−"}${fmtTime(kotlin.math.abs(t - position))}",
+                        "${if (t >= clock.position.doubleValue) "+" else "−"}${fmtTime(kotlin.math.abs(t - clock.position.doubleValue))}",
                         color = Color(0xFF0A84FF),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
@@ -1209,11 +1215,11 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         ) {
             Osd(
                 portrait = portrait,
-                netSpeed = netSpeed,
+                netSpeedProvider = { clock.netSpeed.value },
                 title = activeTitle,
-                position = seekPreview ?: position,
+                positionProvider = { seekPreview ?: clock.position.doubleValue },
                 duration = duration,
-                bufferedPos = bufferedPos,
+                bufferedProvider = { clock.bufferedPos.doubleValue },
                 paused = paused,
                 speed = speed,
                 hasEpisodes = hasEpisodes,
@@ -1345,7 +1351,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             PlayerPanel(
                 it, activeItemId, exo,
                 fit = videoFit,
-                position = position,
+                position = clock.position.doubleValue,
                 duration = duration,
                 speed = speed,
                 episodes = seasonEpisodes,
@@ -1361,7 +1367,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 },
                 onPickVersion = { verId ->
                     activeVersionId = verId
-                    val keepPos = position
+                    val keepPos = clock.position.doubleValue
                     panel = null
                     scope.launch {
                         runCatching {
@@ -1447,9 +1453,16 @@ private fun VidHubIconBtn(
     }
 }
 
+@Stable
+private class PlaybackClock {
+    val position = mutableDoubleStateOf(0.0)
+    val bufferedPos = mutableDoubleStateOf(0.0)
+    val netSpeed = mutableStateOf("")
+}
+
 /** 顶部系统信息栏（左侧实时网速 + 右侧时钟与电池电量，与 VidHub 布局一致）。 */
 @Composable
-private fun PlayerStatusStrip(netSpeed: String) {
+private fun PlayerStatusStrip(netSpeedProvider: () -> String) {
     val ctx = LocalContext.current
     var clock by remember { mutableStateOf("") }
     var batteryPct by remember { mutableStateOf(100) }
@@ -1479,21 +1492,7 @@ private fun PlayerStatusStrip(netSpeed: String) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (netSpeed.isNotBlank()) {
-                Icon(LpIcons.line, null, Modifier.size(14.dp), tint = Color.White.copy(alpha = 0.90f))
-                Text(
-                    netSpeed,
-                    color = Color.White.copy(alpha = 0.92f),
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
-            }
-        }
+        NetSpeedBadge(netSpeedProvider)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1555,13 +1554,33 @@ private fun BatteryGauge(pct: Int, charging: Boolean) {
  * - 底栏：全宽纤细白条进度条（左当前时间 / 右总时长）+ 左选集 · 中央五键播控（上一集/快退/播停/快进/下一集）· 右倍速/字幕/比例。
  */
 @Composable
+private fun NetSpeedBadge(netSpeedProvider: () -> String) {
+    val netSpeed = netSpeedProvider()
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (netSpeed.isNotBlank()) {
+            Icon(LpIcons.line, null, Modifier.size(14.dp), tint = Color.White.copy(alpha = 0.90f))
+            Text(
+                netSpeed,
+                color = Color.White.copy(alpha = 0.92f),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
 private fun Osd(
     portrait: Boolean,
-    netSpeed: String,
+    netSpeedProvider: () -> String,
     title: String,
-    position: Double,
+    positionProvider: () -> Double,
     duration: Double,
-    bufferedPos: Double,
+    bufferedProvider: () -> Double,
     paused: Boolean,
     speed: Double,
     hasEpisodes: Boolean,
@@ -1599,7 +1618,7 @@ private fun Osd(
                 .safeDrawingPadding()
                 .padding(top = 6.dp, bottom = 14.dp),
         ) {
-            PlayerStatusStrip(netSpeed)
+            PlayerStatusStrip(netSpeedProvider)
             Spacer(Modifier.height(4.dp))
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp),
@@ -1659,9 +1678,8 @@ private fun Osd(
                 .safeDrawingPadding()
                 .padding(top = 14.dp, bottom = 8.dp),
         ) {
-            ProgressRow(position, duration, bufferedPos, introRange, outroRange, heat, onSeek, onDraggingChange)
+            ProgressRow(positionProvider, duration, bufferedProvider, introRange, outroRange, heat, onSeek, onDraggingChange)
             Spacer(Modifier.height(4.dp))
-            val seekForwardTarget = if (duration > 0) (position + 10).coerceAtMost(duration) else position + 10
             if (portrait) {
                 // 竖屏第 1 行：居中播控
                 Row(
@@ -1673,11 +1691,12 @@ private fun Osd(
                         VidHubIconBtn(LpIcons.skipPrev, "上一集", size = 38.dp, iconSize = 20.dp, enabled = hasPrevEp, onClick = onPrevEp)
                     }
                     VidHubIconBtn(LpIcons.rewind, "快退 10 秒", size = 40.dp, iconSize = 21.dp) {
-                        onSeek((position - 10).coerceAtLeast(0.0))
+                        onSeek((positionProvider() - 10).coerceAtLeast(0.0))
                     }
                     VidHubIconBtn(if (paused) LpIcons.play else LpIcons.pause, if (paused) "播放" else "暂停", size = 44.dp, iconSize = 28.dp, onClick = onToggle)
                     VidHubIconBtn(LpIcons.forward, "快进 10 秒", size = 40.dp, iconSize = 21.dp) {
-                        onSeek(seekForwardTarget)
+                        val p = positionProvider()
+                        onSeek(if (duration > 0) (p + 10).coerceAtMost(duration) else p + 10)
                     }
                     if (hasEpisodes) {
                         VidHubIconBtn(LpIcons.skipNext, "下一集", size = 38.dp, iconSize = 20.dp, enabled = hasNextEp, onClick = onNextEp)
@@ -1740,7 +1759,7 @@ private fun Osd(
                         VidHubIconBtn(
                             LpIcons.rewind, "快退 10 秒",
                             size = 40.dp, iconSize = 21.dp,
-                            onClick = { onSeek((position - 10).coerceAtLeast(0.0)) },
+                            onClick = { onSeek((positionProvider() - 10).coerceAtLeast(0.0)) },
                         )
                         VidHubIconBtn(
                             if (paused) LpIcons.play else LpIcons.pause,
@@ -1751,7 +1770,10 @@ private fun Osd(
                         VidHubIconBtn(
                             LpIcons.forward, "快进 10 秒",
                             size = 40.dp, iconSize = 21.dp,
-                            onClick = { onSeek(seekForwardTarget) },
+                            onClick = {
+                                val p = positionProvider()
+                                onSeek(if (duration > 0) (p + 10).coerceAtMost(duration) else p + 10)
+                            },
                         )
                         if (hasEpisodes) {
                             VidHubIconBtn(
@@ -1843,9 +1865,9 @@ private fun AdjustHud(brightness: Boolean, value: Float) {
  */
 @Composable
 private fun ProgressRow(
-    position: Double,
+    positionProvider: () -> Double,
     duration: Double,
-    bufferedPos: Double,
+    bufferedProvider: () -> Double,
     introRange: ClosedFloatingPointRange<Double>?,
     outroRange: ClosedFloatingPointRange<Double>?,
     heat: List<Float>,
@@ -1856,6 +1878,8 @@ private fun ProgressRow(
     var dragging by remember { mutableStateOf(false) }
     var dragRatio by remember { mutableFloatStateOf(0f) }
     DisposableEffect(Unit) { onDispose { onDraggingChange(false) } }
+    val position = positionProvider()
+    val bufferedPos = bufferedProvider()
     val shownPos = if (enabled && dragging) dragRatio * duration else position
     val frac = if (enabled) (shownPos / duration).toFloat().coerceIn(0f, 1f) else 0f
     val bufFrac = if (enabled) (bufferedPos / duration).toFloat().coerceIn(frac, 1f) else 0f

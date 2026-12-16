@@ -164,7 +164,7 @@ fun LpTheme(
     val c = if (dark) DarkColors else LightColors
     val ctx = LocalContext.current
     val view = androidx.compose.ui.platform.LocalView.current
-    androidx.compose.runtime.SideEffect {
+    androidx.compose.runtime.LaunchedEffect(dark, c.bg, view) {
         val win = (view.context as? android.app.Activity)?.window
         if (win != null) {
             win.decorView.setBackgroundColor(

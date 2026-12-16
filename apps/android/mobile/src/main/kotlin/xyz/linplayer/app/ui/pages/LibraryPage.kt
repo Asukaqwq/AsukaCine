@@ -37,6 +37,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -80,7 +81,6 @@ import xyz.linplayer.app.ui.theme.Dim
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.Sp
-import xyz.linplayer.app.ui.theme.rememberTone
 
 /**
  * 排序档位。「更新时间」≠「加入时间」—— 前者是这部剧**最近一集**入库的时间,追更要的是它。
@@ -301,9 +301,13 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
         }
     }
 
-    // 库头那张图和整页的底色都取自**这个库里最新的一部**
+    // 库头那张图和整页的底色都取自**这个库里最新的一部**（绘制阶段读取主色，零整页重组）
     val face = items.firstOrNull()
-    val tone = rememberTone(app.imageUrl(face?.id, "Primary", 330), c.acc.copy(alpha = .9f))
+    val toneState = xyz.linplayer.app.ui.theme.rememberToneState(
+        app.imageUrl(face?.id, "Primary", 120),
+        c.acc.copy(alpha = .9f),
+    )
+    val baseBg = c.bg
 
     LpImmersive(bar = {
         GlassIcon(LpIcons.back, "返回") { nav.popBackStack() }
@@ -314,7 +318,9 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
         androidx.compose.material3.pulltorefresh.PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = { refreshing = true; reloadTick++ },
-            modifier = Modifier.fillMaxSize().background(toneScene(tone, c.bg, depth = 0.62f)),
+            modifier = Modifier.fillMaxSize().drawBehind {
+                drawRect(toneScene(toneState.value, baseBg, depth = 0.62f))
+            },
         ) {
             BlockBox(
                 first,

@@ -188,6 +188,20 @@ impl MetaCache {
         );
     }
 
+    /// 轻量级存在性探测（仅查 L1 内存或磁盘文件是否存在，绝不在 UI 线程读盘或反序列化整份 JSON）。
+    pub fn has_hint(&self, key: &str, max_stale: Duration) -> bool {
+        let now_ms = now_unix_ms();
+        let dir = {
+            let st = self.state.lock().unwrap();
+            if let Some(rec) = st.mem.get(key) {
+                let age = Duration::from_millis(now_ms.saturating_sub(rec.updated_ms));
+                return age <= max_stale;
+            }
+            st.dir.clone()
+        };
+        file_for(&dir, key).is_file()
+    }
+
     pub fn get(&self, key: &str, fresh_ttl: Duration, max_stale: Duration) -> Option<CacheHit> {
         let now_ms = now_unix_ms();
         let dir = {
@@ -403,6 +417,12 @@ fn sweep_disk(dir: &Path) {
             total = total.saturating_sub(sz);
         }
     }
+}
+
+pub fn has_hint(key: &str) -> bool {
+    global()
+        .map(|c| c.has_hint(key, DEFAULT_MAX_STALE))
+        .unwrap_or(false)
 }
 
 pub fn get(key: &str, fresh_ttl: Duration) -> Option<CacheHit> {

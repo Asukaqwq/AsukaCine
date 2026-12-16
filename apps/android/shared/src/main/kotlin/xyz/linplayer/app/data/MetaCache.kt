@@ -3,6 +3,7 @@ package xyz.linplayer.app.data
 import android.util.LruCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,7 +36,10 @@ object MetaCache {
     @Volatile
     private var cacheDir: File? = null
 
-    private val mem = LruCache<String, MemEntry>(256)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
+
+    private val mem = LruCache<String, MemEntry>(96)
     private val inflight = ConcurrentHashMap<String, Boolean>()
 
     fun init(appCacheDir: File) {
@@ -43,7 +47,7 @@ object MetaCache {
         runCatching { dir.mkdirs() }
         cacheDir = dir
         // 惰性后台清理超过 14 天的陈旧条目，避免缓存目录无限膨胀
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             runCatching {
                 val cutoff = System.currentTimeMillis() - MAX_AGE_MS
                 dir.listFiles()?.forEach { f ->
@@ -105,7 +109,7 @@ object MetaCache {
         val now = System.currentTimeMillis()
         mem.put(key, MemEntry(value, now))
         val file = fileFor(key) ?: return
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             runCatching {
                 file.parentFile?.mkdirs()
                 val wrapper = JsonObject(
@@ -114,10 +118,11 @@ object MetaCache {
                         "value" to value,
                     )
                 )
-                val tmp = File(file.parentFile, "${file.name}.tmp")
-                tmp.writeText(wrapper.toString(), Charsets.UTF_8)
+                val encoded = wrapper.toString()
+                val tmp = File(file.parentFile, "${file.name}.${System.nanoTime()}.tmp")
+                tmp.writeText(encoded, Charsets.UTF_8)
                 if (!tmp.renameTo(file)) {
-                    file.writeText(wrapper.toString(), Charsets.UTF_8)
+                    file.writeText(encoded, Charsets.UTF_8)
                     tmp.delete()
                 }
             }
@@ -128,7 +133,7 @@ object MetaCache {
     fun invalidate(key: String) {
         mem.remove(key)
         val file = fileFor(key) ?: return
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             runCatching { if (file.exists()) file.delete() }
         }
     }
@@ -137,7 +142,7 @@ object MetaCache {
     fun clearAll() {
         mem.evictAll()
         val dir = cacheDir ?: return
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             runCatching { dir.listFiles()?.forEach { it.delete() } }
         }
     }
@@ -215,7 +220,11 @@ suspend fun AppState.fetchSeasonEpisodesCached(
     if (!forceRefresh && fullKey.isNotEmpty()) {
         val hit = MetaCache.get(fullKey, freshMs)
         if (hit != null) {
-            val cachedList = Item.list(hit.value)
+            val cachedList = if (hit.value is JsonArray && hit.value.size > 50) {
+                withContext(Dispatchers.Default) { Item.list(hit.value) }
+            } else {
+                Item.list(hit.value)
+            }
             if (cachedList.isNotEmpty()) {
                 if (!hit.isFresh) {
                     MetaCache.scheduleBgRefresh(bg, fullKey, delayMs = 450L) {

@@ -591,7 +591,7 @@ fn load_with_mode(ctx: &AppCtx, force_refresh: bool) {
     }
 
     let views_key = format!("{scope_id}|home:views");
-    let has_cached_views = !force_refresh && metacache::get(&views_key, HOME_VIEWS_FRESH).is_some();
+    let has_cached_views = !force_refresh && metacache::has_hint(&views_key);
 
     let ctx = ctx.clone();
     let ui_weak = ctx.ui.clone();

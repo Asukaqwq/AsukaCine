@@ -376,23 +376,12 @@ impl AppCtx {
         images::set_active_route(route);
         let route = route.to_string();
         let ui_weak = self.ui.clone();
-        let ui_weak2 = self.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 if ui.get_current_route().as_str() != route {
                     ui.set_current_route(route.into());
                     // 切页后主动归位主 FocusScope，防止卸载旧页面输入框导致快捷键失焦
                     ui.invoke_focus_root();
-                    // 轻微淡入（0.55 -> 1.0），不闪白/黑，配合顶栏药丸滑块丝滑过渡
-                    ui.set_page_opacity(0.55);
-                    std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_millis(18));
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui2) = ui_weak2.upgrade() {
-                                ui2.set_page_opacity(1.0);
-                            }
-                        });
-                    });
                 }
             }
         });
@@ -1171,31 +1160,33 @@ pub fn patch_model_poster_scoped<F>(
             let getter = Arc::clone(&getter);
             let pending_flush = Arc::clone(&pending);
             let _ = slint::invoke_from_event_loop(move || {
-                let batch = {
-                    let Ok(mut guard) = pending_flush.lock() else {
+                slint::Timer::single_shot(Duration::from_millis(16), move || {
+                    let batch = {
+                        let Ok(mut guard) = pending_flush.lock() else {
+                            return;
+                        };
+                        guard.1 = false;
+                        std::mem::take(&mut guard.0)
+                    };
+                    if batch.is_empty() {
+                        return;
+                    }
+                    let Some(ui) = ui_weak.upgrade() else {
                         return;
                     };
-                    guard.1 = false;
-                    std::mem::take(&mut guard.0)
-                };
-                if batch.is_empty() {
-                    return;
-                }
-                let Some(ui) = ui_weak.upgrade() else {
-                    return;
-                };
-                let model = getter(&ui);
-                let Some(vec_model) = model.as_any().downcast_ref::<VecModel<MediaItemData>>()
-                else {
-                    return;
-                };
-                for (row_idx, dec) in batch {
-                    if let Some(mut row) = vec_model.row_data(row_idx) {
-                        row.poster = dec.to_slint();
-                        row.has_poster = true;
-                        vec_model.set_row_data(row_idx, row);
+                    let model = getter(&ui);
+                    let Some(vec_model) = model.as_any().downcast_ref::<VecModel<MediaItemData>>()
+                    else {
+                        return;
+                    };
+                    for (row_idx, dec) in batch {
+                        if let Some(mut row) = vec_model.row_data(row_idx) {
+                            row.poster = dec.to_slint();
+                            row.has_poster = true;
+                            vec_model.set_row_data(row_idx, row);
+                        }
                     }
-                }
+                });
             });
         },
     );

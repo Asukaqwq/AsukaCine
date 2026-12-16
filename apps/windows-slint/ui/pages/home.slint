@@ -244,13 +244,17 @@ export component HomePage inherits Rectangle {
                     border-width: 1px;
                     border-color: Theme.border-strong;
 
-                    // 过渡期间底层保留旧主图并柔暗，避免出现黑闪；静止态直接展示新主图零额外开销
+                    // 过渡期间底层保留旧主图，用纯色遮罩替代图片 opacity（零 Skia saveLayer 离屏 FBO）
                     if root.hero-animating && root.prev-hero.has-backdrop: Image {
                         source: root.prev-hero.backdrop;
                         width: 100%;
                         height: 100%;
                         image-fit: cover;
-                        opacity: 1.0 - root.hero-e-scale * 0.58;
+                    }
+                    if root.hero-animating && root.prev-hero.has-backdrop: Rectangle {
+                        width: 100%;
+                        height: 100%;
+                        background: #000000.with-alpha(root.hero-e-scale * 0.58);
                     }
 
                     if !root.hero-animating && root.hero.has-backdrop: Image {
@@ -551,13 +555,13 @@ export component HomePage inherits Rectangle {
                     }
                 }
 
-                // ── 切卡飞行过渡层：仅在 580ms 切换期间挂载，从右侧原卡位弧线飞入左侧中央再展开为完整主卡 ──
+                // ── 切卡飞行过渡层：固定圆角 + 渐变色直乘 alpha（消除并发 saveLayer 离屏合成与逐帧裁切重算）──
                 if root.hero-animating: Rectangle {
                     x: hero-stage.fly-cx - hero-stage.fly-w / 2;
                     y: hero-stage.fly-cy - hero-stage.fly-h / 2;
                     width: hero-stage.fly-w;
                     height: hero-stage.fly-h;
-                    border-radius: Theme.radius-md + (Theme.radius-lg - Theme.radius-md) * root.hero-e-scale;
+                    border-radius: Theme.radius-lg;
                     clip: true;
                     background: #111113;
                     border-width: 1px;
@@ -575,8 +579,7 @@ export component HomePage inherits Rectangle {
                         y: 0;
                         width: parent.width * 0.58;
                         height: parent.height;
-                        opacity: root.hero-e-scale;
-                        background: @linear-gradient(90deg, #000000A6 0%, #00000042 56%, #00000000 100%);
+                        background: @linear-gradient(90deg, #000000.with-alpha(0.65 * root.hero-e-scale) 0%, #000000.with-alpha(0.26 * root.hero-e-scale) 56%, #00000000 100%);
                     }
 
                     Rectangle {
@@ -584,8 +587,7 @@ export component HomePage inherits Rectangle {
                         y: parent.height * 0.36;
                         width: parent.width;
                         height: parent.height * 0.64;
-                        opacity: 0.4 + 0.6 * root.hero-e-scale;
-                        background: @linear-gradient(180deg, #00000000 0%, #0000006B 52%, #000000E0 100%);
+                        background: @linear-gradient(180deg, #00000000 0%, #000000.with-alpha(0.17 + 0.25 * root.hero-e-scale) 52%, #000000.with-alpha(0.35 + 0.53 * root.hero-e-scale) 100%);
                     }
 
                     // 卡片展开后半段平滑上浮淡入新片信息（与静止态 VidHub 视觉完全一致）

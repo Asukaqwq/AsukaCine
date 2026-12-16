@@ -970,7 +970,7 @@ export component DetailPage inherits Rectangle {
     background: Theme.bg;
 
     // 滚动视口从顶栏正下方开始，Backdrop 与顶栏彻底分离，绝不被顶栏遮挡
-    SmoothScroll {
+    detail-scroll := SmoothScroll {
         x: 0;
         y: Theme.topbar-h;
         width: root.width;
@@ -1701,6 +1701,9 @@ export component DetailPage inherits Rectangle {
                 }
                 ResponsivePosterGrid {
                     items: root.collection-movies;
+                    viewport-top: detail-scroll.vis-top;
+                    viewport-bottom: detail-scroll.vis-bottom;
+                    scrolling: detail-scroll.is-scrolling;
                     open-item(id) => { root.open-item(id); }
                     play-item(id) => { root.play-episode(id); }
                     context-requested(id, title, mx, my) => {
@@ -1717,6 +1720,9 @@ export component DetailPage inherits Rectangle {
                 }
                 ResponsivePosterGrid {
                     items: root.collection-series;
+                    viewport-top: detail-scroll.vis-top;
+                    viewport-bottom: detail-scroll.vis-bottom;
+                    scrolling: detail-scroll.is-scrolling;
                     open-item(id) => { root.open-item(id); }
                     play-item(id) => { root.play-episode(id); }
                     context-requested(id, title, mx, my) => {

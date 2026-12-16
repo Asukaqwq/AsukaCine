@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -93,7 +94,7 @@ import xyz.linplayer.app.ui.components.rememberExternalRatings
 import xyz.linplayer.app.ui.theme.Dim
 import xyz.linplayer.app.ui.theme.heroHeight
 import xyz.linplayer.app.ui.theme.rememberLogoIsMonochromeLight
-import xyz.linplayer.app.ui.theme.rememberTone
+import xyz.linplayer.app.ui.theme.rememberToneState
 import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.Lp
@@ -269,28 +270,11 @@ fun HomePage(nav: NavController) {
 
     var activeHeroBackdrop by remember { mutableStateOf<String?>(null) }
 
-    // 统一跟随全站深浅主题 + 封面动态主色柔和浸润：
-    // 深色模式 → 深邃影院主色无缝落到 DarkColors.bg；浅色模式 → 明亮通透的浅粉彩封面浸润无缝落到 LightColors.bg
+    // 统一跟随全站深浅主题 + 封面动态主色柔和浸润（主色仅在 drawBehind 绘制阶段读取，零 60-120fps 整页重组）
     val c = Lp.colors
     val appIsDark = c.isDark
-    val heroTone = rememberTone(activeHeroBackdrop, if (appIsDark) Color(0xFF1A2232) else Color(0xFF6B84B0))
-    val topTone = if (appIsDark) {
-        androidx.compose.ui.graphics.lerp(c.bg, heroTone, 0.30f)
-    } else {
-        androidx.compose.ui.graphics.lerp(c.bg, heroTone, 0.20f)
-    }
-    val midTone = if (appIsDark) {
-        androidx.compose.ui.graphics.lerp(c.bg, heroTone, 0.14f)
-    } else {
-        androidx.compose.ui.graphics.lerp(c.bg, heroTone, 0.08f)
-    }
-    val botTone = c.bg
-    val homeBgBrush = Brush.verticalGradient(
-        0.00f to topTone,
-        0.62f to topTone,
-        0.84f to midTone,
-        1.00f to botTone,
-    )
+    val heroToneState = rememberToneState(activeHeroBackdrop, if (appIsDark) Color(0xFF1A2232) else Color(0xFF6B84B0))
+    val baseBg = c.bg
     LpImmersive(topScrim = false, bar = {
         /* ☠ **胶囊必须由 Row 给它定宽**【用户定 2026-09-07】。
            原来它后面跟一个 `Spacer(weight(1f))`,自己不带权重 —— Row 先按
@@ -326,14 +310,26 @@ fun HomePage(nav: NavController) {
                 refreshing = true
                 forceTick++
             },
-            modifier = Modifier.fillMaxSize().background(homeBgBrush),
+            modifier = Modifier.fillMaxSize().drawBehind {
+                val heroTone = heroToneState.value
+                val topTone = androidx.compose.ui.graphics.lerp(baseBg, heroTone, if (appIsDark) 0.30f else 0.20f)
+                val midTone = androidx.compose.ui.graphics.lerp(baseBg, heroTone, if (appIsDark) 0.14f else 0.08f)
+                drawRect(
+                    Brush.verticalGradient(
+                        0.00f to topTone,
+                        0.62f to topTone,
+                        0.84f to midTone,
+                        1.00f to baseBg,
+                    )
+                )
+            },
         ) {
         LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
             item("hero") {
                 Hero(
                     block = hero,
                     list = list,
-                    toneBg = topTone,
+                    heroToneState = heroToneState,
                     onActiveBackdrop = { activeHeroBackdrop = it },
                     open = open,
                 )
@@ -510,7 +506,7 @@ private fun RowBlock(
 private fun Hero(
     block: Block<List<Item>>,
     list: LazyListState,
-    toneBg: Color,
+    heroToneState: androidx.compose.runtime.State<Color>,
     onActiveBackdrop: (String?) -> Unit,
     open: (Item) -> Unit,
 ) {
@@ -537,7 +533,7 @@ private fun Hero(
 
             val currentItem = items.getOrNull(pager.currentPage)
             LaunchedEffect(currentItem?.id) {
-                onActiveBackdrop(currentItem?.let { app.imageUrl(it.id, "Backdrop", 330) })
+                onActiveBackdrop(currentItem?.let { app.imageUrl(it.id, "Backdrop", 120) })
             }
 
             /* 视差:往下滚时整块跟着走一半、并且淡出。
@@ -567,41 +563,57 @@ private fun Hero(
                             app.imageUrl(cur.id, "Backdrop", 720), null,
                             Modifier.fillMaxSize(), corner = 0.dp, scale = ContentScale.Crop,
                         )
-                        // 主题自适应柔和渐变：顶部跟随页面主色轻透衔接状态栏（告别黑顶条），底部平滑融入主色画布
+                        // 主题自适应柔和渐变：在 drawBehind 阶段读取 heroToneState，零整页重组
+                        val baseBg = c.bg
+                        val isDark = c.isDark
                         Box(
-                            Modifier.fillMaxSize().background(
-                                if (c.isDark) {
-                                    Brush.verticalGradient(
-                                        0.00f to toneBg.copy(alpha = 0.44f),
-                                        0.16f to toneBg.copy(alpha = 0.12f),
-                                        0.38f to Color.Transparent,
-                                        0.64f to toneBg.copy(alpha = 0.72f),
-                                        0.85f to toneBg.copy(alpha = 0.94f),
-                                        1.00f to toneBg,
-                                    )
-                                } else {
-                                    Brush.verticalGradient(
-                                        0.00f to toneBg.copy(alpha = 0.80f),
-                                        0.14f to toneBg.copy(alpha = 0.34f),
-                                        0.30f to Color.Transparent,
-                                        0.62f to toneBg.copy(alpha = 0.78f),
-                                        0.84f to toneBg.copy(alpha = 0.96f),
-                                        1.00f to toneBg,
-                                    )
-                                }
-                            )
+                            Modifier.fillMaxSize().drawBehind {
+                                val toneBg = androidx.compose.ui.graphics.lerp(
+                                    baseBg,
+                                    heroToneState.value,
+                                    if (isDark) 0.30f else 0.20f,
+                                )
+                                drawRect(
+                                    if (isDark) {
+                                        Brush.verticalGradient(
+                                            0.00f to toneBg.copy(alpha = 0.44f),
+                                            0.16f to toneBg.copy(alpha = 0.12f),
+                                            0.38f to Color.Transparent,
+                                            0.64f to toneBg.copy(alpha = 0.72f),
+                                            0.85f to toneBg.copy(alpha = 0.94f),
+                                            1.00f to toneBg,
+                                        )
+                                    } else {
+                                        Brush.verticalGradient(
+                                            0.00f to toneBg.copy(alpha = 0.80f),
+                                            0.14f to toneBg.copy(alpha = 0.34f),
+                                            0.30f to Color.Transparent,
+                                            0.62f to toneBg.copy(alpha = 0.78f),
+                                            0.84f to toneBg.copy(alpha = 0.96f),
+                                            1.00f to toneBg,
+                                        )
+                                    }
+                                )
+                            }
                         )
                         // 平板横屏追加左向影院暗角，左侧片名与简介高对比可读，右侧通透呈现剧照主体
                         if (wide) {
                             Box(
-                                Modifier.fillMaxSize().background(
-                                    Brush.horizontalGradient(
-                                        0.00f to toneBg.copy(alpha = 0.88f),
-                                        0.36f to toneBg.copy(alpha = 0.56f),
-                                        0.64f to toneBg.copy(alpha = 0.14f),
-                                        1.00f to Color.Transparent,
+                                Modifier.fillMaxSize().drawBehind {
+                                    val toneBg = androidx.compose.ui.graphics.lerp(
+                                        baseBg,
+                                        heroToneState.value,
+                                        if (isDark) 0.30f else 0.20f,
                                     )
-                                )
+                                    drawRect(
+                                        Brush.horizontalGradient(
+                                            0.00f to toneBg.copy(alpha = 0.88f),
+                                            0.36f to toneBg.copy(alpha = 0.56f),
+                                            0.64f to toneBg.copy(alpha = 0.14f),
+                                            1.00f to Color.Transparent,
+                                        )
+                                    )
+                                }
                             )
                         }
                         Column(
@@ -770,8 +782,19 @@ private fun ArtTitle(
     maxH: Float = ART_MAX_H,
 ) {
     val c = Lp.colors
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
     val monoLight = rememberLogoIsMonochromeLight(if (!c.isDark) logoUrl else null)
-    val painter = rememberAsyncImagePainter(model = logoUrl, filterQuality = FilterQuality.High)
+    val logoReq = remember(logoUrl, maxW, maxH, density) {
+        if (logoUrl.isNullOrEmpty()) null
+        else with(density) {
+            coil3.request.ImageRequest.Builder(ctx)
+                .data(logoUrl)
+                .size(maxW.dp.roundToPx().coerceAtLeast(1), maxH.dp.roundToPx().coerceAtLeast(1))
+                .build()
+        }
+    }
+    val painter = rememberAsyncImagePainter(model = logoReq, filterQuality = FilterQuality.High)
     val st by painter.state.collectAsState()
     val sz = painter.intrinsicSize
     if (st is AsyncImagePainter.State.Success) {

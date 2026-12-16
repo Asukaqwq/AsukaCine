@@ -142,7 +142,6 @@ private fun MainShell() {
     }
 
     val route = entry?.destination?.route.orEmpty()
-    val activeSource by app.activeSource.collectAsState()
     val tab = when {
         route.endsWith(".Home") -> 0
         route.endsWith(".MediaHub") -> 1
@@ -153,8 +152,8 @@ private fun MainShell() {
     // 全站浏览页（含首页与详情页）均随深浅主题统一自适应状态栏与导航条图标色；仅播放页黑底强制亮色图标
     val forceDarkSystemBars = route.contains(".Player") || Lp.colors.isDark
     val view = androidx.compose.ui.platform.LocalView.current
-    androidx.compose.runtime.SideEffect {
-        val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
+    LaunchedEffect(forceDarkSystemBars, view) {
+        val window = (view.context as? android.app.Activity)?.window ?: return@LaunchedEffect
         val ctrl = androidx.core.view.WindowCompat.getInsetsController(window, view)
         ctrl.isAppearanceLightStatusBars = !forceDarkSystemBars
         ctrl.isAppearanceLightNavigationBars = !forceDarkSystemBars

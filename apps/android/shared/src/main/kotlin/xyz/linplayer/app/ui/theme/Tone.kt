@@ -5,6 +5,7 @@ import android.util.LruCache
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -13,6 +14,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import coil3.BitmapImage
 import coil3.SingletonImageLoader
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
@@ -32,18 +34,21 @@ import kotlinx.coroutines.withContext
 // ---------------------------------------------------------------- 纯逻辑(可单测)
 
 /** RGB(0~255) → HSV。h 单位是度(0~360),s/v 是 0~1。 */
-fun rgbToHsv(r: Int, g: Int, b: Int): FloatArray {
+internal fun rgbToHsvInto(r: Int, g: Int, b: Int, out: FloatArray) {
     val rf = r / 255f; val gf = g / 255f; val bf = b / 255f
     val mx = maxOf(rf, gf, bf); val mn = minOf(rf, gf, bf)
     val d = mx - mn
-    val h = when {
+    out[0] = when {
         d < 1e-6f -> 0f
         mx == rf -> (60f * ((gf - bf) / d) + 360f) % 360f
         mx == gf -> 60f * ((bf - rf) / d) + 120f
         else -> 60f * ((rf - gf) / d) + 240f
     }
-    return floatArrayOf(h, if (mx <= 0f) 0f else d / mx, mx)
+    out[1] = if (mx <= 0f) 0f else d / mx
+    out[2] = mx
 }
+
+fun rgbToHsv(r: Int, g: Int, b: Int): FloatArray = FloatArray(3).also { rgbToHsvInto(r, g, b, it) }
 
 /** HSV → 0xRRGGBB。 */
 internal fun hsvToRgb(h: Float, s: Float, v: Float): Int {
@@ -70,9 +75,10 @@ fun pickTone(pixels: IntArray): Int? {
     val bins = 12
     val w = FloatArray(bins); val sinH = FloatArray(bins); val cosH = FloatArray(bins)
     val sumS = FloatArray(bins); val sumV = FloatArray(bins)
+    val hsv = FloatArray(3)
     var used = 0
     for (p in pixels) {
-        val hsv = rgbToHsv((p shr 16) and 0xFF, (p shr 8) and 0xFF, p and 0xFF)
+        rgbToHsvInto((p shr 16) and 0xFF, (p shr 8) and 0xFF, p and 0xFF, hsv)
         val h = hsv[0]; val s = hsv[1]; val v = hsv[2]
         /* 太黑 / 太灰的像素不参与:它们决定不了「这部片是什么颜色」。
 
@@ -108,12 +114,11 @@ fun pickTone(pixels: IntArray): Int? {
 private val toneCache = LruCache<String, Color>(64)
 
 /**
- * 这张封面的主色。取不到就回落 [fallback](调用方一般传 `Lp.colors.acc`)。
- *
- * ★ 颜色是**渐变过去的**,不是跳过去的:图先到、色后到,跳变会在详情页开场闪一下。
+ * 返回封面主色的 [State]，供调用方在 `Modifier.drawBehind` 中读取，
+ * 避免 500ms 渐变期间以 60–120fps 触发整个页面重组。
  */
 @Composable
-fun rememberTone(url: String?, fallback: Color): Color {
+fun rememberToneState(url: String?, fallback: Color): State<Color> {
     val ctx = LocalContext.current
     var raw by remember(url) { mutableStateOf(url?.let { toneCache[it] }) }
 
@@ -123,27 +128,36 @@ fun rememberTone(url: String?, fallback: Color): Color {
             runCatching {
                 val req = ImageRequest.Builder(ctx)
                     .data(url)
-                    // ☠ 硬件位图**读不到像素**(getPixels 直接抛)。这一行漏了的话
-                    //   取色恒失败,而表现只是「底色一直是默认的」,不报错
+                    // ☠ 硬件位图**读不到像素**(getPixels 直接抛)。探测小图禁用内存缓存避免挤出主图
                     .allowHardware(false)
+                    .memoryCachePolicy(CachePolicy.DISABLED)
                     .size(72, 72)
                     .build()
                 val img = (SingletonImageLoader.get(ctx).execute(req) as? SuccessResult)?.image
                 val bmp = (img as? BitmapImage)?.bitmap ?: return@runCatching null
                 val small = if (bmp.width > 72 || bmp.height > 72)
                     Bitmap.createScaledBitmap(bmp, 48, 48, true) else bmp
-                val px = IntArray(small.width * small.height)
-                small.getPixels(px, 0, small.width, 0, 0, small.width, small.height)
-                pickTone(px)?.let { Color(0xFF000000.toInt() or it) }
+                try {
+                    val px = IntArray(small.width * small.height)
+                    small.getPixels(px, 0, small.width, 0, 0, small.width, small.height)
+                    pickTone(px)?.let { Color(0xFF000000.toInt() or it) }
+                } finally {
+                    if (small !== bmp) small.recycle()
+                }
             }.getOrNull()
         }
         if (got != null) { toneCache.put(url, got); raw = got }
     }
 
     val target = raw ?: fallback
-    val animated by animateColorAsState(target, lpTween(T.T10), label = "tone")
-    return animated
+    return animateColorAsState(target, lpTween(T.T10), label = "tone")
 }
+
+/**
+ * 这张封面的主色。取不到就回落 [fallback](调用方一般传 `Lp.colors.acc`)。
+ */
+@Composable
+fun rememberTone(url: String?, fallback: Color): Color = rememberToneState(url, fallback).value
 
 /**
  * 判别 TMDB 艺术字 Logo 是否为纯白/近白单色图（高明度、低饱和）。
@@ -153,10 +167,11 @@ fun isMonochromeLightLogo(pixels: IntArray): Boolean {
     var count = 0
     var sumV = 0f
     var sumS = 0f
+    val hsv = FloatArray(3)
     for (p in pixels) {
         val a = (p ushr 24) and 0xFF
         if (a < 80) continue
-        val hsv = rgbToHsv((p shr 16) and 0xFF, (p shr 8) and 0xFF, p and 0xFF)
+        rgbToHsvInto((p shr 16) and 0xFF, (p shr 8) and 0xFF, p and 0xFF, hsv)
         sumS += hsv[1]
         sumV += hsv[2]
         count++
@@ -179,15 +194,20 @@ fun rememberLogoIsMonochromeLight(url: String?): Boolean {
                 val req = ImageRequest.Builder(ctx)
                     .data(url)
                     .allowHardware(false)
+                    .memoryCachePolicy(CachePolicy.DISABLED)
                     .size(72, 72)
                     .build()
                 val img = (SingletonImageLoader.get(ctx).execute(req) as? SuccessResult)?.image
                 val bmp = (img as? BitmapImage)?.bitmap ?: return@runCatching false
                 val small = if (bmp.width > 72 || bmp.height > 72)
                     Bitmap.createScaledBitmap(bmp, 48, 48, true) else bmp
-                val px = IntArray(small.width * small.height)
-                small.getPixels(px, 0, small.width, 0, 0, small.width, small.height)
-                isMonochromeLightLogo(px)
+                try {
+                    val px = IntArray(small.width * small.height)
+                    small.getPixels(px, 0, small.width, 0, 0, small.width, small.height)
+                    isMonochromeLightLogo(px)
+                } finally {
+                    if (small !== bmp) small.recycle()
+                }
             }.getOrDefault(false)
         }
         logoLightCache.put(url, got)

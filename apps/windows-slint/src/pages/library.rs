@@ -611,10 +611,7 @@ pub fn query_page(
     } else {
         None
     };
-    let has_cached_page0 = page0_key
-        .as_deref()
-        .and_then(|k| metacache::get(k, LIB_PAGE0_FRESH))
-        .is_some();
+    let has_cached_page0 = page0_key.as_deref().map(metacache::has_hint).unwrap_or(false);
     let ui_weak_ld = ctx.ui.clone();
     let reset_scroll = !append && start_index == 0;
     let _ = slint::invoke_from_event_loop(move || {

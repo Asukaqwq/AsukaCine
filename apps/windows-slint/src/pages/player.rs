@@ -13,6 +13,7 @@ use slint::{
     VecModel,
 };
 use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetCursorPos, GetWindowRect, IsIconic, SW_HIDE, SW_SHOWNOACTIVATE,
     SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindow,
@@ -61,6 +62,8 @@ struct PlaybackClock {
     chapters_loaded_dur: f64,
     skip_editing_open: bool,
     resume_prompt_until: Option<Instant>,
+    seek_hud_until: Option<Instant>,
+    volume_osd_until: Option<Instant>,
     eof_handled: bool,
 }
 
@@ -511,6 +514,8 @@ impl PlayerController {
                 chapters_loaded_dur: 0.0,
                 skip_editing_open: false,
                 resume_prompt_until: None,
+                seek_hud_until: None,
+                volume_osd_until: None,
                 eof_handled: false,
             })),
             active_item: Arc::new(RwLock::new(ActivePlayItem::default())),
@@ -601,8 +606,8 @@ impl PlayerController {
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
-            let seek_hud_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let seek_hud_acc = Arc::new(std::sync::Mutex::new((0.0_f64, Instant::now() - Duration::from_secs(10))));
+            let pending_seek: Arc<Mutex<(Option<f64>, bool)>> = Arc::new(Mutex::new((None, false)));
             overlay.on_seek_relative(move |delta| {
                 let (target, dur, cur_paused, cur_speed) = {
                     let mut ck = ctrl_c.clock.lock().unwrap();
@@ -617,6 +622,7 @@ impl PlayerController {
                     let next = (now_pos + delta as f64).clamp(0.0, ck.duration);
                     ck.base_pos = next;
                     ck.updated_at = Instant::now();
+                    ck.seek_hud_until = Some(Instant::now() + Duration::from_millis(950));
                     // 键盘快进/快退不再弹出整块底部控制栏，仅触发底部贴边极简细进度条与时间胶囊
                     (next, ck.duration, ck.paused, ck.speed)
                 };
@@ -647,55 +653,59 @@ impl PlayerController {
                     ov.set_seek_hud_text(hud_text.into());
                     ov.set_seek_hud_visible(true);
                 }
-                let seq = seek_hud_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                let ov_weak = ctrl_c.overlay.clone();
-                let seq_bg = Arc::clone(&seek_hud_seq);
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(950));
-                    if seq_bg.load(std::sync::atomic::Ordering::SeqCst) == seq {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ov) = ov_weak.upgrade() {
-                                ov.set_seek_hud_visible(false);
-                            }
-                        });
-                    }
-                });
                 super::uhd::on_host_control(&ctx, target, cur_paused, cur_speed);
-                let c = ctx.clone();
-                std::thread::spawn(move || {
-                    let _ = c.core.player_seek(json!({ "pos": target }));
-                });
+                // 合并连按快进 IPC：单后台工作线程按序消费最新目标位置，避免每次按键派生 2 个 OS 线程
+                let spawn_worker = {
+                    let mut g = pending_seek.lock().unwrap();
+                    g.0 = Some(target);
+                    if !g.1 {
+                        g.1 = true;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if spawn_worker {
+                    let c = ctx.clone();
+                    let pq = Arc::clone(&pending_seek);
+                    std::thread::spawn(move || loop {
+                        let next_pos = {
+                            let mut g = pq.lock().unwrap();
+                            if let Some(p) = g.0.take() {
+                                Some(p)
+                            } else {
+                                g.1 = false;
+                                None
+                            }
+                        };
+                        let Some(p) = next_pos else {
+                            break;
+                        };
+                        let _ = c.core.player_seek(json!({ "pos": p }));
+                    });
+                }
             });
         }
 
-        // 音量 & 静音
-        let vol_osd_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        // 音量 & 静音（隐藏倒计时并入 20Hz 播放循环，音量拖拽走单线程合批防线程风暴与乱序）
         let trigger_vol_osd = {
             let ctrl_c = Arc::clone(&ctrl);
-            let seq_c = Arc::clone(&vol_osd_seq);
             move || {
+                {
+                    let mut ck = ctrl_c.clock.lock().unwrap();
+                    ck.volume_osd_until = Some(Instant::now() + Duration::from_millis(1100));
+                }
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_volume_osd_visible(true);
                 }
-                let seq = seq_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                let ov_weak = ctrl_c.overlay.clone();
-                let seq_bg = Arc::clone(&seq_c);
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(1100));
-                    if seq_bg.load(std::sync::atomic::Ordering::SeqCst) == seq {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ov) = ov_weak.upgrade() {
-                                ov.set_volume_osd_visible(false);
-                            }
-                        });
-                    }
-                });
             }
         };
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             let trigger = trigger_vol_osd.clone();
+            let pending_vol: Arc<Mutex<(Option<f32>, bool, bool)>> =
+                Arc::new(Mutex::new((None, false, false)));
             overlay.on_set_volume(move |vol| {
                 let clamped = vol.clamp(0.0, 130.0);
                 let unmute = {
@@ -715,13 +725,42 @@ impl PlayerController {
                     }
                 }
                 trigger();
-                let c = ctx.clone();
-                std::thread::spawn(move || {
-                    if unmute {
-                        let _ = c.core.player_set_mute(json!({ "mute": false }));
+                let spawn_worker = {
+                    let mut g = pending_vol.lock().unwrap();
+                    g.0 = Some(clamped);
+                    g.1 = g.1 || unmute;
+                    if !g.2 {
+                        g.2 = true;
+                        true
+                    } else {
+                        false
                     }
-                    let _ = c.core.player_set_volume(json!({ "volume": clamped }));
-                });
+                };
+                if spawn_worker {
+                    let c = ctx.clone();
+                    let pq = Arc::clone(&pending_vol);
+                    std::thread::spawn(move || loop {
+                        let work = {
+                            let mut g = pq.lock().unwrap();
+                            if let Some(v) = g.0.take() {
+                                let um = g.1;
+                                g.1 = false;
+                                Some((v, um))
+                            } else {
+                                g.2 = false;
+                                None
+                            }
+                        };
+                        let Some((v, um)) = work else {
+                            break;
+                        };
+                        if um {
+                            let _ = c.core.player_set_mute(json!({ "mute": false }));
+                        }
+                        let _ = c.core.player_set_volume(json!({ "volume": v }));
+                        std::thread::sleep(Duration::from_millis(35));
+                    });
+                }
             });
         }
         {
@@ -2196,18 +2235,33 @@ impl PlayerController {
                 let ctrl_sync = Arc::clone(&ctrl_c);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ov) = ov_weak.upgrade() {
-                        if !is_seek_dragging {
-                            ov.set_position_secs(pos as f32);
-                            ov.set_time_text(time_text.into());
+                        let show_progress = ov.get_bottom_bar_visible() || ov.get_seek_hud_visible();
+                        if show_progress {
+                            if !is_seek_dragging {
+                                ov.set_position_secs(pos as f32);
+                                ov.set_time_text(time_text.into());
+                            }
+                            if (ov.get_buffered_secs() - buffered as f32).abs() > 0.25 {
+                                ov.set_buffered_secs(buffered as f32);
+                            }
                         }
-                        ov.set_buffered_secs(buffered as f32);
-                        ov.set_duration_secs(dur as f32);
-                        ov.set_paused(paused);
+                        if (ov.get_duration_secs() - dur as f32).abs() > 0.25 {
+                            ov.set_duration_secs(dur as f32);
+                        }
+                        if ov.get_paused() != paused {
+                            ov.set_paused(paused);
+                        }
                         if let Some(v) = sync_vol {
-                            ov.set_volume(v as f32);
+                            if (ov.get_volume() - v as f32).abs() > 0.25 {
+                                ov.set_volume(v as f32);
+                            }
                         }
-                        ov.set_net_speed_text(net_text.into());
-                        ov.set_skip_prompt_text(skip_label.into());
+                        if ov.get_top_bar_visible() && ov.get_net_speed_text().as_str() != net_text {
+                            ov.set_net_speed_text(net_text.into());
+                        }
+                        if ov.get_skip_prompt_text().as_str() != skip_label {
+                            ov.set_skip_prompt_text(skip_label.into());
+                        }
                         if dur_unlocked {
                             ctrl_sync.sync_skip_ui_to_overlay(&ov);
                         }
@@ -3130,6 +3184,7 @@ impl PlayerController {
                 let mut last_bottom: Option<bool> = None;
                 let mut last_dm_empty = true;
                 let mut last_dm_pos: f64 = -1.0;
+                let mut last_geo: Option<(bool, i32, i32, i32, i32)> = None;
 
                 while *ctrl_tick.playing.lock().unwrap() {
                     let tick_start = Instant::now();
@@ -3137,21 +3192,55 @@ impl PlayerController {
                     if frame_idx % 120 == 0 {
                         display_hz = win_chrome::monitor_refresh_hz(parent_hwnd);
                     }
-                    let sync_geo = last_geo_sync.elapsed() >= Duration::from_millis(50);
-                    if sync_geo {
+                    let poll_20hz = last_geo_sync.elapsed() >= Duration::from_millis(50);
+                    if poll_20hz {
                         last_geo_sync = tick_start;
                     }
 
+                    // 后台先检查宿主窗几何是否真有变化，未变时不唤醒 UI 线程也不触碰 SetWindowPos
+                    let geo_dirty = if poll_20hz {
+                        let hwnd = HWND(parent_hwnd as *mut std::ffi::c_void);
+                        let cur_geo = unsafe {
+                            if IsIconic(hwnd).as_bool() {
+                                Some((true, 0, 0, 0, 0))
+                            } else {
+                                let mut rc = RECT::default();
+                                if GetClientRect(hwnd, &mut rc).is_ok() {
+                                    let mut tl = POINT { x: rc.left, y: rc.top };
+                                    let _ = ClientToScreen(hwnd, &mut tl);
+                                    Some((
+                                        false,
+                                        tl.x,
+                                        tl.y,
+                                        (rc.right - rc.left).max(1),
+                                        (rc.bottom - rc.top).max(1),
+                                    ))
+                                } else {
+                                    None
+                                }
+                            }
+                        };
+                        if cur_geo.is_some() && cur_geo != last_geo {
+                            last_geo = cur_geo;
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+
                     // 20Hz 校验光标是否在顶部/底部热区（即使光标移出窗口也能即时收起顶栏/进度条）
-                    let (want_top, want_bottom) = if sync_geo {
+                    let (want_top, want_bottom) = if poll_20hz {
                         ctrl_tick.refresh_cursor_hover_zones()
                     } else {
                         let ck = ctrl_tick.clock.lock().unwrap();
                         compute_osd_visibility(&ck, Instant::now())
                     };
 
-                    let (now_pos, is_paused, vw, vh, expire_resume_pill) = {
+                    let (now_pos, now_dur, is_paused, vw, vh, expire_resume_pill, expire_seek_hud, expire_vol_osd) = {
                         let mut ck = ctrl_tick.clock.lock().unwrap();
+                        let now_t = Instant::now();
                         let pos = if ck.paused {
                             ck.base_pos
                         } else {
@@ -3159,17 +3248,34 @@ impl PlayerController {
                         };
                         let expired = ck
                             .resume_prompt_until
-                            .map(|t| Instant::now() >= t)
+                            .map(|t| now_t >= t)
                             .unwrap_or(false);
                         if expired {
                             ck.resume_prompt_until = None;
                         }
+                        let seek_exp = ck
+                            .seek_hud_until
+                            .map(|t| now_t >= t)
+                            .unwrap_or(false);
+                        if seek_exp {
+                            ck.seek_hud_until = None;
+                        }
+                        let vol_exp = ck
+                            .volume_osd_until
+                            .map(|t| now_t >= t)
+                            .unwrap_or(false);
+                        if vol_exp {
+                            ck.volume_osd_until = None;
+                        }
                         (
                             pos,
+                            ck.duration,
                             ck.paused,
                             ck.viewport_w.max(1.0),
                             ck.viewport_h.max(1.0),
                             expired,
+                            seek_exp,
+                            vol_exp,
                         )
                     };
 
@@ -3218,15 +3324,31 @@ impl PlayerController {
 
                     let osd_changed =
                         last_top != Some(want_top) || last_bottom != Some(want_bottom);
-                    if sync_geo || osd_changed || expire_resume_pill || dm_update.is_some() {
+                    let bottom_revealed = want_bottom && last_bottom != Some(true);
+                    if geo_dirty
+                        || osd_changed
+                        || expire_resume_pill
+                        || expire_seek_hud
+                        || expire_vol_osd
+                        || dm_update.is_some()
+                    {
                         last_top = Some(want_top);
                         last_bottom = Some(want_bottom);
+                        let reveal_time = if bottom_revealed {
+                            Some((now_pos as f32, format!("{} / {}", fmt_time(now_pos), fmt_time(now_dur))))
+                        } else {
+                            None
+                        };
                         let ov_weak = ctrl_tick.overlay.clone();
                         let ctrl_inner = Arc::clone(&ctrl_tick);
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ov) = ov_weak.upgrade() {
-                                if sync_geo {
+                                if geo_dirty {
                                     ctrl_inner.sync_overlay_geometry(parent_hwnd, &ov);
+                                }
+                                if let Some((p_sec, t_str)) = reveal_time {
+                                    ov.set_position_secs(p_sec);
+                                    ov.set_time_text(t_str.into());
                                 }
                                 if ov.get_top_bar_visible() != want_top {
                                     ov.set_top_bar_visible(want_top);
@@ -3237,10 +3359,40 @@ impl PlayerController {
                                 if expire_resume_pill {
                                     ov.set_resume_prompt_text("".into());
                                 }
+                                if expire_seek_hud {
+                                    ov.set_seek_hud_visible(false);
+                                }
+                                if expire_vol_osd {
+                                    ov.set_volume_osd_visible(false);
+                                }
                                 if let Some(dm_lines) = dm_update {
-                                    ov.set_danmaku_lines(ModelRc::from(Rc::new(VecModel::from(
-                                        dm_lines,
-                                    ))));
+                                    let model = ov.get_danmaku_lines();
+                                    if let Some(vm) =
+                                        model.as_any().downcast_ref::<VecModel<DanmakuLineData>>()
+                                    {
+                                        let old_len = vm.row_count();
+                                        let new_len = dm_lines.len();
+                                        let common = old_len.min(new_len);
+                                        let mut iter = dm_lines.into_iter();
+                                        for i in 0..common {
+                                            if let Some(row) = iter.next() {
+                                                vm.set_row_data(i, row);
+                                            }
+                                        }
+                                        if new_len > old_len {
+                                            for row in iter {
+                                                vm.push(row);
+                                            }
+                                        } else if old_len > new_len {
+                                            for i in (new_len..old_len).rev() {
+                                                vm.remove(i);
+                                            }
+                                        }
+                                    } else {
+                                        ov.set_danmaku_lines(ModelRc::from(Rc::new(
+                                            VecModel::from(dm_lines),
+                                        )));
+                                    }
                                 }
                             }
                         });
@@ -3779,6 +3931,8 @@ impl PlayerController {
         if !missing_urls.is_empty() {
             let ov_w = self.overlay.clone();
             let ep_gen_img = Arc::clone(&self.drawer_ep_gen);
+            let pending: Arc<Mutex<(Vec<(usize, images::DecodedImage)>, bool)>> =
+                Arc::new(Mutex::new((Vec::new(), false)));
             images::batch_load_for_indices_scoped(
                 &ctx.core,
                 images::Scope::Global,
@@ -3789,24 +3943,51 @@ impl PlayerController {
                     if ep_gen_img.load(Ordering::SeqCst) != my_gen {
                         return;
                     }
+                    let need_schedule = {
+                        let Ok(mut g) = pending.lock() else {
+                            return;
+                        };
+                        g.0.push((local_idx, dec));
+                        if !g.1 {
+                            g.1 = true;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if !need_schedule {
+                        return;
+                    }
                     let ov_w = ov_w.clone();
                     let ep_gen_inner = Arc::clone(&ep_gen_img);
+                    let pending_flush = Arc::clone(&pending);
                     let _ = slint::invoke_from_event_loop(move || {
-                        if ep_gen_inner.load(Ordering::SeqCst) != my_gen {
-                            return;
-                        }
-                        if let Some(ov) = ov_w.upgrade() {
-                            let model = ov.get_drawer_episodes();
-                            if let Some(vm) =
-                                model.as_any().downcast_ref::<VecModel<EpisodeItemData>>()
-                            {
-                                if let Some(mut row) = vm.row_data(local_idx) {
-                                    row.thumb = dec.to_slint();
-                                    row.has_thumb = true;
-                                    vm.set_row_data(local_idx, row);
+                        slint::Timer::single_shot(Duration::from_millis(16), move || {
+                            let batch = {
+                                let Ok(mut g) = pending_flush.lock() else {
+                                    return;
+                                };
+                                g.1 = false;
+                                std::mem::take(&mut g.0)
+                            };
+                            if batch.is_empty() || ep_gen_inner.load(Ordering::SeqCst) != my_gen {
+                                return;
+                            }
+                            if let Some(ov) = ov_w.upgrade() {
+                                let model = ov.get_drawer_episodes();
+                                if let Some(vm) =
+                                    model.as_any().downcast_ref::<VecModel<EpisodeItemData>>()
+                                {
+                                    for (idx, d) in batch {
+                                        if let Some(mut row) = vm.row_data(idx) {
+                                            row.thumb = d.to_slint();
+                                            row.has_thumb = true;
+                                            vm.set_row_data(idx, row);
+                                        }
+                                    }
                                 }
                             }
-                        }
+                        });
                     });
                 },
             );

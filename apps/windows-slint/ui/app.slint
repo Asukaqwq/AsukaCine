@@ -818,13 +818,11 @@ export component MainWindow inherits Window {
             reject
         }
 
-        // ── 主内容容器(切页只淡入不位移, 严格遵守 UI_PC.md §2.3) ────
+        // ── 主内容容器（移除全窗 opacity saveLayer 离屏合成，切换路由 0 离屏开销秒切） ────
         Rectangle {
             width: 100%;
             height: 100%;
             background: Theme.bg;
-            opacity: root.page-opacity;
-            animate opacity { duration: Theme.dur-med; easing: cubic-bezier(0.22, 0.61, 0.36, 1); }
 
             // 首页常驻挂载（visible 控制显隐），切去其他页面再回到首页 0ms 秒显，保留 GPU 纹理与滚动位置，绝不重复加载
             HomePage {
@@ -1663,7 +1661,7 @@ export component MainWindow inherits Window {
                 drop-shadow-blur: 10px;
                 drop-shadow-color: Theme.shadow-card;
 
-                // 主滑动高亮胶囊（320ms 平滑过渡）
+                // 主滑动高亮胶囊（去掉移动中每帧重算的 drop-shadow-blur，保持 320ms 丝滑过渡）
                 Rectangle {
                     x: 4px + max(0, nav-dock.nav-idx) * nav-dock.tab-w;
                     y: 4px;
@@ -1672,8 +1670,6 @@ export component MainWindow inherits Window {
                     border-radius: Theme.radius-pill;
                     background: Theme.primary-bg;
                     opacity: nav-dock.nav-idx >= 0 ? 1.0 : 0.0;
-                    drop-shadow-blur: 6px;
-                    drop-shadow-color: Theme.shadow-card;
                     animate x { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                     animate opacity { duration: 180ms; }
                 }

@@ -45,16 +45,26 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.withTransform
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.graphics.Color
@@ -91,13 +101,13 @@ import xyz.linplayer.app.ui.theme.lpTween
 fun Modifier.pressable(onClick: () -> Unit, enabled: Boolean = true): Modifier {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
-    val scale by animateFloatAsState(
+    val scale = animateFloatAsState(
         if (pressed) 0.96f else 1f,
         if (pressed) tween(0) else spring(dampingRatio = 0.42f, stiffness = 520f),
         label = "press",
     )
     return this
-        .graphicsLayer { scaleX = scale; scaleY = scale }
+        .graphicsLayer { val s = scale.value; scaleX = s; scaleY = s }
         .clickable(interactionSource = src, indication = null, enabled = enabled, onClick = onClick)
 }
 
@@ -116,13 +126,13 @@ fun Modifier.pressable(
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val haptic = LocalHapticFeedback.current
-    val scale by animateFloatAsState(
+    val scale = animateFloatAsState(
         if (pressed) 0.96f else 1f,
         if (pressed) tween(0) else spring(dampingRatio = 0.42f, stiffness = 520f),
         label = "press",
     )
     return this
-        .graphicsLayer { scaleX = scale; scaleY = scale }
+        .graphicsLayer { val s = scale.value; scaleX = s; scaleY = s }
         .combinedClickable(
             interactionSource = src, indication = null, enabled = enabled,
             onLongClick = onLongClick?.let {
@@ -203,12 +213,12 @@ fun LpIconButton(
 @Composable
 fun Halo(color: Color, m: Modifier = Modifier) {
     val t = rememberInfiniteTransition(label = "halo")
-    val a by t.animateFloat(
+    val a = t.animateFloat(
         0.30f, 0.72f,
         infiniteRepeatable(tween(1500, easing = LpEasing.standard), RepeatMode.Reverse),
         label = "haloA",
     )
-    Box(m.graphicsLayer { alpha = a }.background(
+    Box(m.graphicsLayer { alpha = a.value }.background(
         Brush.radialGradient(listOf(color.copy(alpha = .55f), Color.Transparent)),
         RoundedCornerShape(R.pill),
     ))
@@ -561,25 +571,67 @@ fun LpTag(text: String, m: Modifier = Modifier, danger: Boolean = false) {
 
 // ---------------------------------------------------------------- 骨架
 
+/** 全局共享骨架微光时钟：屏幕上有骨架时才跑单条 VSync 协程，全灭即自动停表，零 per-item InfiniteTransition 开销。 */
+private object SharedShimmer {
+    val phase = mutableFloatStateOf(0f)
+    private var refs = 0
+    private var job: Job? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    fun acquire(motionScale: Float) {
+        refs++
+        if (refs == 1 && motionScale > 0f) {
+            job = scope.launch {
+                var startNs = 0L
+                val durNs = (1_200_000_000f * motionScale).toLong().coerceAtLeast(1L)
+                while (true) {
+                    withFrameNanos { now ->
+                        if (startNs == 0L) startNs = now
+                        phase.floatValue = ((now - startNs) % durNs).toFloat() / durNs.toFloat()
+                    }
+                }
+            }
+        }
+    }
+
+    fun release() {
+        refs = (refs - 1).coerceAtLeast(0)
+        if (refs == 0) {
+            job?.cancel()
+            job = null
+            phase.floatValue = 0f
+        }
+    }
+}
+
 /**
  * 骨架。**形状必须和真实内容一致**(海报骨架就是 2:3 的块)。
- * 25 行自己写,不引 shimmer 库(UI_MOBILE.md §12)。
+ * 绘制阶段平移单一预建 Brush（0 重组、0 每帧 Brush 分配，多骨架共享同一时钟）。
  */
 @Composable
 fun Skeleton(m: Modifier = Modifier, corner: androidx.compose.ui.unit.Dp = R.md) {
     val c = Lp.colors
-    val t = rememberInfiniteTransition(label = "skel")
-    val x by t.animateFloat(
-        0f, 1f,
-        infiniteRepeatable(tween(1200, easing = LpEasing.standard), RepeatMode.Restart),
-        label = "skelX",
-    )
+    val motion = xyz.linplayer.app.ui.theme.LocalMotionScale.current
+    DisposableEffect(motion) {
+        SharedShimmer.acquire(motion)
+        onDispose { SharedShimmer.release() }
+    }
     Box(
-        m.clip(RoundedCornerShape(corner)).background(
-            Brush.linearGradient(
-                0f to c.s3, (x * 0.6f + 0.2f).coerceIn(0f, 1f) to c.s2, 1f to c.s3,
+        m.clip(RoundedCornerShape(corner)).drawWithCache {
+            val w = size.width.coerceAtLeast(1f)
+            val brush = Brush.linearGradient(
+                colors = listOf(c.s3, c.s2, c.s3),
+                start = Offset(0f, 0f),
+                end = Offset(w, 0f),
             )
-        )
+            onDrawBehind {
+                drawRect(c.s3)
+                val shift = (SharedShimmer.phase.floatValue * 2f - 1f) * w
+                withTransform({ translate(left = shift) }) {
+                    drawRect(brush)
+                }
+            }
+        }
     )
 }
 

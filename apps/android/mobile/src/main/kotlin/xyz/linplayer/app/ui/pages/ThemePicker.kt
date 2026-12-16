@@ -37,6 +37,7 @@ private fun platform(): String =
 @Composable
 fun ThemePickerCell() {
     val app = LocalApp.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     val plat = platform()
     var list by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var current by remember { mutableStateOf("") }
@@ -52,20 +53,24 @@ fun ThemePickerCell() {
     if (!open) return
     LpDialog({ open = false }, "界面主题") {
         Column {
-            OptRow(OFFICIAL, selected = current.isEmpty(), onClick = { pick(app, "") { current = "" }; open = false })
+            OptRow(OFFICIAL, selected = current.isEmpty(), onClick = { pick(app, ctx, "") { current = "" }; open = false })
             list.forEach { t ->
                 val id = t.str("plugin_id").orEmpty()
                 OptRow(t.str("name") ?: id, selected = id == current,
-                    onClick = { pick(app, id) { current = id }; open = false })
+                    onClick = { pick(app, ctx, id) { current = id }; open = false })
             }
         }
     }
 }
 
-private fun pick(app: xyz.linplayer.app.data.AppState, id: String, onOk: () -> Unit) {
+private fun pick(app: xyz.linplayer.app.data.AppState, ctx: android.content.Context, id: String, onOk: () -> Unit) {
     app.bg.launch {
         runCatching { app.call("plugin.setActiveTheme", args("id" to id)) }
-            .onSuccess { onOk(); app.toast("重启后生效", ToastKind.Ok) }
+            .onSuccess {
+                UiPrefs.setHasPluginThemeHint(ctx, id.isNotEmpty())
+                onOk()
+                app.toast("重启后生效", ToastKind.Ok)
+            }
             .onFailure { app.report(it) }
     }
 }

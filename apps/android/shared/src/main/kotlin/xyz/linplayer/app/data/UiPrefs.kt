@@ -25,6 +25,15 @@ object UiPrefs {
     const val K_SHOT_TIME_POS = "shot_time_pos"
     const val K_SHOT_LOGO_POS = "shot_logo_pos"
     private const val K_LONG_SHOT = "long_shot"
+    private const val K_HAS_PLUGIN_THEME = "has_plugin_theme"
+
+    /**
+     * 冷启动插件主题存在性提示缓存：
+     * - `null`（首次记录前）或 `true`：在 `setContent` 前同步向核心层拉取主题，确保首帧一致；
+     * - `false`：已确认当前为官方主题，冷启动跳过主线程阻塞 IPC，首帧后异步校对。
+     */
+    @Volatile
+    var hasPluginThemeHint: Boolean? = null; private set
 
     /** `system` / `dark` / `light`。 */
     val theme = mutableStateOf("system")
@@ -121,6 +130,13 @@ object UiPrefs {
         tvEpisodeView.value = sp.getString("tv_episode_view", "compact") ?: "compact"
         wallBlur.value = sp.getFloat("wall_blur", 0f)
         wallDim.value = sp.getFloat("wall_dim", 0f)
+        hasPluginThemeHint = if (sp.contains(K_HAS_PLUGIN_THEME)) sp.getBoolean(K_HAS_PLUGIN_THEME, false) else null
+    }
+
+    fun setHasPluginThemeHint(ctx: Context, active: Boolean) {
+        hasPluginThemeHint = active
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+            .putBoolean(K_HAS_PLUGIN_THEME, active).apply()
     }
 
     fun setShotFlag(ctx: Context, key: String, v: Boolean) {

@@ -935,17 +935,16 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 自适应高刷硬件弹幕叠加层（归一化纵向比例，高分屏底部弹幕不再堆叠，并响应缩放与粗体设置）──
+        // ── 自适应高刷硬件弹幕叠加层（透明度直作用于叶 Text 颜色，消除全屏 Skia saveLayer 离屏合成）──
         if root.danmaku-enabled: Rectangle {
             width: 100%;
             height: 100%;
             background: transparent;
-            opacity: root.danmaku-opacity;
             for dm in root.danmaku-lines: Text {
                 x: dm.x-frac * parent.width;
                 y: dm.y-frac * parent.height;
                 text: dm.text;
-                color: dm.color;
+                color: dm.color.with-alpha(root.danmaku-opacity);
                 font-size: Math.round(21 * root.danmaku-scale) * 1px;
                 font-weight: root.danmaku-bold ? 700 : 400;
             }
@@ -2663,7 +2662,7 @@ export component PlayerOverlayWindow inherits Window {
                 height: 100%;
                 background: #F59E0BAA;
             }
-            Rectangle {
+            if parent.visible: Rectangle {
                 x: 0px;
                 y: 0px;
                 width: root.duration-secs > 0 ? parent.width * clamp(root.position-secs / root.duration-secs, 0, 1) : 0px;

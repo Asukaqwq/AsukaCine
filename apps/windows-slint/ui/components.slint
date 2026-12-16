@@ -2377,10 +2377,10 @@ export component SmoothScroll inherits Rectangle {
     in property <length> content-height: 0px;
     in-out property <length> content-y: 0px;
     in property <bool> show-scrollbar: true;
-    // 供虚拟列表与卡片悬停抑制使用的实时视口范围与滚动态
+    // 供虚拟列表与卡片悬停抑制使用的实时视口范围（仅跟踪当前可视 content-box.y，避免快滚跨跳把中间整段全挂载）
     out property <length> visual-y: content-box.y;
-    out property <length> vis-top: min(-content-box.y, -root.clamped-y);
-    out property <length> vis-bottom: max(-content-box.y, -root.clamped-y) + root.height;
+    out property <length> vis-top: -content-box.y;
+    out property <length> vis-bottom: -content-box.y + root.height;
     out property <bool> is-scrolling: (content-box.y - root.clamped-y) > 1px
         || (root.clamped-y - content-box.y) > 1px
         || root.bar-dragging;

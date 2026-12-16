@@ -300,7 +300,7 @@ private fun RailTab(
     val activeTint = if (useDark) Color.White else c.acc
     val inactiveTint = if (useDark) Color.White.copy(alpha = 0.56f) else c.fg3
     val pillBg = if (useDark) Color.White.copy(alpha = 0.14f) else c.accDim
-    val z by animateFloatAsState(if (on) 1f else 0f, LpSpring.bouncy(), label = "railTabOn")
+    val z = animateFloatAsState(if (on) 1f else 0f, LpSpring.bouncy(), label = "railTabOn")
     val shape = RoundedCornerShape(14.dp)
     Box(
         Modifier
@@ -318,7 +318,7 @@ private fun RailTab(
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     icon, label,
-                    Modifier.size(21.dp).graphicsLayer { val s = 1f + z * .06f; scaleX = s; scaleY = s },
+                    Modifier.size(21.dp).graphicsLayer { val s = 1f + z.value * .06f; scaleX = s; scaleY = s },
                     tint = if (on) activeTint else inactiveTint,
                 )
                 if (badge != null) Text(
@@ -358,7 +358,7 @@ private fun Tab(
     val activeTint = if (useDark) Color.White else c.acc
     val inactiveTint = if (useDark) Color.White.copy(alpha = 0.56f) else c.fg3
     val pillBg = if (useDark) Color.White.copy(alpha = 0.15f) else c.accDim
-    val z by animateFloatAsState(if (on) 1f else 0f, LpSpring.bouncy(), label = "tabOn")
+    val z = animateFloatAsState(if (on) 1f else 0f, LpSpring.bouncy(), label = "tabOn")
     Column(
         m.fillMaxSize().pressable(onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -366,12 +366,12 @@ private fun Tab(
     ) {
         Box(contentAlignment = Alignment.Center) {
             Box(
-                Modifier.graphicsLayer { scaleX = z; alpha = z }
+                Modifier.graphicsLayer { val v = z.value; scaleX = v; alpha = v }
                     .size(42.dp, 24.dp).clip(RoundedCornerShape(R.pill)).background(pillBg)
             )
             Icon(
                 icon, label,
-                Modifier.size(19.dp).graphicsLayer { val s = 1f + z * .06f; scaleX = s; scaleY = s },
+                Modifier.size(19.dp).graphicsLayer { val s = 1f + z.value * .06f; scaleX = s; scaleY = s },
                 tint = if (on) activeTint else inactiveTint,
             )
             if (badge != null) Text(

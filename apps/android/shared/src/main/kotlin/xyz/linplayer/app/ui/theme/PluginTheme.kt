@@ -57,24 +57,38 @@ object PluginTheme {
     /**
      * 启动时加载一次,**必须在第一次组合之前**:组合完再改 token,
      * 已经画出来的那一屏拿的还是官方值,表现是「换了主题要重启两次」。
+     *
+     * 返回是否实际启用了插件主题；核心层超时/失败返回 `null`（不覆盖本地提示缓存）。
      */
-    fun loadAtStartup(core: CorePort, platform: String) {
-        val t = ask(core, "plugin.activeTheme", args("platform" to platform)).obj() ?: return
+    fun loadAtStartup(core: CorePort, platform: String): Boolean? {
+        val raw = ask(core, "plugin.activeTheme", args("platform" to platform)) ?: return null
+        val t = raw.obj() ?: return false
         val id = t.str("plugin_id").orEmpty()
         val dir = t.str("dir").orEmpty()
         val rel = t.str("json").orEmpty()
-        if (id.isEmpty() || dir.isEmpty()) return
-        runCatching {
+        if (id.isEmpty() || dir.isEmpty()) return false
+        return runCatching {
             if (rel.isEmpty()) error("这个主题没给手机 / TV 用的 theme.json")
             apply(json(java.io.File(dir, rel).readText()), platform, id)
             activeName = t.str("name") ?: id
             Logs.w(TAG, "已换上插件主题 $id")
-        }.onFailure { e ->
+            true
+        }.getOrElse { e ->
             failedName = t.str("name") ?: id
             Logs.w(TAG, "$id 加载失败,已改用官方主题:$e")
             // 报一次核心层就记住了,下次启动不再自动用它(D372)
             ask(core, "plugin.themeFailed", args("id" to id, "detail" to e.toString()))
+            false
         }
+    }
+
+    /** 非阻塞后台校对当前是否启用了插件主题，用于刷新本地启动快路径缓存。 */
+    suspend fun queryHasActiveTheme(core: CorePort, platform: String): Boolean? {
+        val raw = withTimeoutOrNull(1500) {
+            runCatching { core.callJson("plugin.activeTheme", args("platform" to platform)) }.getOrNull()
+        } ?: return null
+        val t = raw.obj() ?: return false
+        return t.str("plugin_id").orEmpty().isNotEmpty() && t.str("dir").orEmpty().isNotEmpty()
     }
 
     /** 核心层卡住了宁可用官方主题开画,不把第一帧拖住。 */

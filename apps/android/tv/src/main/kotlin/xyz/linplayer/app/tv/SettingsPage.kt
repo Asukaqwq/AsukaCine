@@ -219,6 +219,7 @@ private fun GeneralGroup(overlay: Overlay) {
 @Composable
 private fun AppearanceRows(overlay: Overlay) {
     val app = LocalApp.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var themes by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var theme by remember { mutableStateOf("") }
@@ -240,7 +241,11 @@ private fun AppearanceRows(overlay: Overlay) {
                 themes.map { (it.str("name") ?: it.str("plugin_id").orEmpty()) to it.str("plugin_id").orEmpty() }, theme) { v ->
                 scope.launch {
                     runCatching { app.call("plugin.setActiveTheme", args("id" to v)) }
-                        .onSuccess { theme = v; app.toast("重启后生效", ToastKind.Ok) }.onFailure { app.report(it) }
+                        .onSuccess {
+                            xyz.linplayer.app.data.UiPrefs.setHasPluginThemeHint(ctx, v.isNotEmpty())
+                            theme = v
+                            app.toast("重启后生效", ToastKind.Ok)
+                        }.onFailure { app.report(it) }
                 }
             }
         })

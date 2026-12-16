@@ -6,7 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -122,8 +122,43 @@ fun dmFirstAtOrAfter(items: List<DmItem>, from: Double): Int {
 }
 
 /**
- * @param position 播放位置(秒)。4Hz~10Hz 来一次就够 —— 两次之间用帧时钟往前推。
+ * @param positionProvider 播放位置提供器(秒)。仅在帧回调或暂停态 snapshotFlow 内读取，彻底消除 4Hz 组合期重组与协程重建。
  */
+@Composable
+fun DanmakuLayer(
+    layout: DmLayout?,
+    positionProvider: () -> Double,
+    paused: Boolean,
+    speed: Double,
+    modifier: Modifier = Modifier,
+) {
+    if (layout == null || layout.items.isEmpty()) return
+
+    val clock = remember { mutableDoubleStateOf(positionProvider()) }
+    LaunchedEffect(paused, speed) {
+        if (paused) {
+            // 暂停时时钟停走，仅当用户拖动进度条使 positionProvider() 变化时硬对表
+            snapshotFlow { positionProvider() }.collect { clock.doubleValue = it }
+            return@LaunchedEffect
+        }
+        var last = withFrameNanos { it }
+        while (true) {
+            withFrameNanos { n ->
+                clock.doubleValue = dmTick(
+                    clock.doubleValue, positionProvider(), (n - last) / 1_000_000_000.0, speed)
+                last = n
+            }
+        }
+    }
+
+    // 两支笔跨帧复用:每帧新建 Paint 会把 GC 拖进渲染帧里
+    val fill = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val shadow = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+
+    Canvas(modifier) { drawDanmaku(layout, clock.doubleValue, fill, shadow) }
+}
+
+/** 兼容按值传参的调用方（如 TV 端）。 */
 @Composable
 fun DanmakuLayer(
     layout: DmLayout?,
@@ -132,36 +167,8 @@ fun DanmakuLayer(
     speed: Double,
     modifier: Modifier = Modifier,
 ) {
-    if (layout == null || layout.items.isEmpty()) return
-
-    /* ★ 每收到一次 position 就**对表**,两次之间自己按帧往前推。
-       直接拿 position 画的表现是弹幕每秒只动 4 下(或者 Exo 那边 10 下)—— 一格一格地跳。
-
-       ☠ **position 不能进 LaunchedEffect 的 key。** 进了的话每来一拍轮询就
-       重启一次帧循环:硬对一次表 + 起手那句 `withFrameNanos` 白丢一帧,
-       一秒 4~10 次,看上去正是用户说的「弹幕滚动像抽帧」(2026-09-12)。
-       改成一条长命的循环 + 每帧软对表,见 [dmTick]。 */
-    val clock = remember { mutableDoubleStateOf(position) }
-    val target = rememberUpdatedState(position)
-    LaunchedEffect(paused, speed) {
-        if (paused) return@LaunchedEffect
-        var last = withFrameNanos { it }
-        while (true) {
-            withFrameNanos { n ->
-                clock.doubleValue = dmTick(
-                    clock.doubleValue, target.value, (n - last) / 1_000_000_000.0, speed)
-                last = n
-            }
-        }
-    }
-    // 暂停时钟停了,而这期间用户可能拖了进度条 —— 那时只能硬对
-    LaunchedEffect(position, paused) { if (paused) clock.doubleValue = position }
-
-    // 两支笔跨帧复用:每帧新建 Paint 会把 GC 拖进渲染帧里
-    val fill = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
-    val shadow = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
-
-    Canvas(modifier) { drawDanmaku(layout, clock.doubleValue, fill, shadow) }
+    val latestPos = androidx.compose.runtime.rememberUpdatedState(position)
+    DanmakuLayer(layout, { latestPos.value }, paused, speed, modifier)
 }
 
 /**

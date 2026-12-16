@@ -344,7 +344,7 @@ fn load_favorites_with_sort(ctx: &AppCtx, sort: String) {
 
     let fav_gen = images::begin_scope(Scope::Favorites);
     let fav_key = format!("{}|fav:{sort}", sess.cache_scope());
-    let has_cached = metacache::get(&fav_key, FAV_LIST_FRESH).is_some();
+    let has_cached = metacache::has_hint(&fav_key);
     let ctx = ctx.clone();
     let ui_weak = ctx.ui.clone();
     let _ = slint::invoke_from_event_loop(move || {

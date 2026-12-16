@@ -355,14 +355,56 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
                     // 分集**单独一栏横版**;剧和影走网格
                     val eps = items.filter { it.isEpisode }
                     val rest = items.filterNot { it.isEpisode }
+                    val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+                    val cols = when {
+                        screenW >= 1120 -> 7
+                        screenW >= 900 -> 6
+                        screenW >= 700 -> 5
+                        screenW >= 540 -> 4
+                        else -> 3
+                    }
+                    val gapX = if (screenW >= 840) 14.dp else Sp.x10
+                    val rowCount = (rest.size + cols - 1) / cols
+                    val onOpenRest: (Item) -> Unit = { picked ->
+                        dismissKeyboard()
+                        val t = q.trim()
+                        if (t.isNotEmpty()) history = (listOf(t) + history).distinct().take(8)
+                        nav.navigate(Route.Detail(picked.id, picked.type))
+                    }
                     LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
-                        if (rest.isNotEmpty()) item("grid") {
-                            Spacer(Modifier.height(Sp.x6))
-                            LazyVerticalGridInline(rest) { picked ->
-                                dismissKeyboard()
-                                val t = q.trim()
-                                if (t.isNotEmpty()) history = (listOf(t) + history).distinct().take(8)
-                                nav.navigate(Route.Detail(picked.id, picked.type))
+                        if (rest.isNotEmpty()) {
+                            item("grid_top_sp") { Spacer(Modifier.height(Sp.x6)) }
+                            items(
+                                count = rowCount,
+                                key = { r -> "row_${r}_${rest[r * cols].id}" },
+                                contentType = { "grid_row" },
+                            ) { r ->
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(
+                                            start = hPad,
+                                            end = hPad,
+                                            bottom = if (r + 1 < rowCount) Sp.x16 else 0.dp,
+                                        ),
+                                    horizontalArrangement = Arrangement.spacedBy(gapX),
+                                ) {
+                                    for (cIdx in 0 until cols) {
+                                        val i = r * cols + cIdx
+                                        if (i < rest.size) {
+                                            val it2 = rest[i]
+                                            MediaCard(
+                                                it2,
+                                                app.imageUrl(it2.id, "Primary", 480),
+                                                { onOpenRest(it2) },
+                                                Modifier.weight(1f),
+                                                menu = null,
+                                            )
+                                        } else {
+                                            Spacer(Modifier.weight(1f))
+                                        }
+                                    }
+                                }
                             }
                         }
                         if (eps.isNotEmpty()) item("eps") {
@@ -376,37 +418,6 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
                                 menu = { cardActions(app, scope, it) })
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LazyVerticalGridInline(items: List<Item>, onOpen: (Item) -> Unit) {
-    val app = LocalApp.current
-    val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
-    val cols = when {
-        screenW >= 1120 -> 7
-        screenW >= 900 -> 6
-        screenW >= 700 -> 5
-        screenW >= 540 -> 4
-        else -> 3
-    }
-    val hPad = if (screenW >= 840) 24.dp else Sp.x16
-    val gapX = if (screenW >= 840) 14.dp else Sp.x10
-    val rows = (items.size + cols - 1) / cols
-    Column(Modifier.fillMaxWidth().padding(horizontal = hPad),
-        verticalArrangement = Arrangement.spacedBy(Sp.x16)) {
-        repeat(rows) { r ->
-            Row(horizontalArrangement = Arrangement.spacedBy(gapX)) {
-                (0 until cols).forEach { cIdx ->
-                    val i = r * cols + cIdx
-                    if (i < items.size) {
-                        val it2 = items[i]
-                        MediaCard(it2, app.imageUrl(it2.id, "Primary", 480), { onOpen(it2) },
-                            Modifier.weight(1f), menu = null)
-                    } else Spacer(Modifier.weight(1f))
                 }
             }
         }
