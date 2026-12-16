@@ -46,12 +46,13 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +65,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -578,14 +581,21 @@ private object SharedShimmer {
     private var job: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    fun acquire(motionScale: Float) {
+    fun acquire(motionScale: Float, frameClock: MonotonicFrameClock?) {
         refs++
-        if (refs == 1 && motionScale > 0f) {
+        if (job == null && motionScale > 0f) {
             job = scope.launch {
                 var startNs = 0L
                 val durNs = (1_200_000_000f * motionScale).toLong().coerceAtLeast(1L)
-                while (true) {
-                    withFrameNanos { now ->
+                while (isActive) {
+                    if (frameClock != null) {
+                        frameClock.withFrameNanos { now ->
+                            if (startNs == 0L) startNs = now
+                            phase.floatValue = ((now - startNs) % durNs).toFloat() / durNs.toFloat()
+                        }
+                    } else {
+                        delay(16L)
+                        val now = System.nanoTime()
                         if (startNs == 0L) startNs = now
                         phase.floatValue = ((now - startNs) % durNs).toFloat() / durNs.toFloat()
                     }
@@ -612,8 +622,10 @@ private object SharedShimmer {
 fun Skeleton(m: Modifier = Modifier, corner: androidx.compose.ui.unit.Dp = R.md) {
     val c = Lp.colors
     val motion = xyz.linplayer.app.ui.theme.LocalMotionScale.current
-    DisposableEffect(motion) {
-        SharedShimmer.acquire(motion)
+    val composeScope = rememberCoroutineScope()
+    val frameClock = remember(composeScope) { composeScope.coroutineContext[MonotonicFrameClock] }
+    DisposableEffect(motion, frameClock) {
+        SharedShimmer.acquire(motion, frameClock)
         onDispose { SharedShimmer.release() }
     }
     Box(
