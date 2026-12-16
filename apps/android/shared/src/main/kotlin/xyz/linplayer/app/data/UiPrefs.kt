@@ -26,6 +26,29 @@ object UiPrefs {
     const val K_SHOT_LOGO_POS = "shot_logo_pos"
     private const val K_LONG_SHOT = "long_shot"
     private const val K_HAS_PLUGIN_THEME = "has_plugin_theme"
+    private const val K_BG_PLAY = "bg_play"
+    private const val K_AUTO_PIP = "auto_pip"
+    private const val K_MOBILE_SEEK_STEP = "mobile_seek_step"
+    private const val K_MOBILE_HOLD_SPEED = "mobile_hold_speed"
+    private const val K_MOBILE_AUTO_NEXT = "mobile_auto_next"
+
+    /**
+     * 熄屏 / 切后台继续播放音频（非画中画小窗）。
+     * 开启后按电源键熄屏或退后台不会自动暂停，由 PlaybackService 持有唤醒锁并提供锁屏/通知栏控制。
+     */
+    val backgroundPlay = mutableStateOf(false)
+
+    /** 播放中按 Home / 切其他应用时是否自动进入画中画小窗。 */
+    val autoPip = mutableStateOf(true)
+
+    /** 手机 / 平板双击画面左右快退/快进步长（秒）。 */
+    val mobileSeekStep = mutableStateOf(10)
+
+    /** 手机 / 平板长按画面临时倍速。 */
+    val mobileHoldSpeed = mutableStateOf(2.0)
+
+    /** 手机 / 平板播完当前集后是否自动连播下一集。 */
+    val mobileAutoNext = mutableStateOf(true)
 
     /**
      * 冷启动插件主题存在性提示缓存：
@@ -130,7 +153,39 @@ object UiPrefs {
         tvEpisodeView.value = sp.getString("tv_episode_view", "compact") ?: "compact"
         wallBlur.value = sp.getFloat("wall_blur", 0f)
         wallDim.value = sp.getFloat("wall_dim", 0f)
+        backgroundPlay.value = sp.getBoolean(K_BG_PLAY, false)
+        autoPip.value = sp.getBoolean(K_AUTO_PIP, true)
+        mobileSeekStep.value = sp.getInt(K_MOBILE_SEEK_STEP, 10).coerceIn(5, 60)
+        mobileHoldSpeed.value = sp.getFloat(K_MOBILE_HOLD_SPEED, 2f).toDouble().coerceIn(1.25, 4.0)
+        mobileAutoNext.value = sp.getBoolean(K_MOBILE_AUTO_NEXT, true)
         hasPluginThemeHint = if (sp.contains(K_HAS_PLUGIN_THEME)) sp.getBoolean(K_HAS_PLUGIN_THEME, false) else null
+    }
+
+    fun setBackgroundPlay(ctx: Context, v: Boolean) {
+        backgroundPlay.value = v
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(K_BG_PLAY, v).apply()
+    }
+
+    fun setAutoPip(ctx: Context, v: Boolean) {
+        autoPip.value = v
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(K_AUTO_PIP, v).apply()
+    }
+
+    fun setMobileSeekStep(ctx: Context, secs: Int) {
+        val clamped = secs.coerceIn(5, 60)
+        mobileSeekStep.value = clamped
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putInt(K_MOBILE_SEEK_STEP, clamped).apply()
+    }
+
+    fun setMobileHoldSpeed(ctx: Context, speed: Double) {
+        val clamped = speed.coerceIn(1.25, 4.0)
+        mobileHoldSpeed.value = clamped
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putFloat(K_MOBILE_HOLD_SPEED, clamped.toFloat()).apply()
+    }
+
+    fun setMobileAutoNext(ctx: Context, v: Boolean) {
+        mobileAutoNext.value = v
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(K_MOBILE_AUTO_NEXT, v).apply()
     }
 
     fun setHasPluginThemeHint(ctx: Context, active: Boolean) {

@@ -199,9 +199,12 @@ func play(ctx context.Context, s *emby.Session, itemID string, resumeSecs float6
 	setShaderScope(seriesScope(s.Server, whCtx))
 	if useMpv {
 		// 先等视频表面绑定完成（Windows 侧 SetSurface 内部会携 wid 调用 ensureMpv，
-		// 这样网络 ResolveStream 可与 D3D11/mpv 初始化完全并行，不会抢先以空 wid 初始化 mpv）
-		if !waitRenderCtx(5 * time.Second) {
-			return nil, fmt.Errorf("视频通道未就绪:UI 还没调 lp_gl_init 或 lp_set_surface(SPEC §7.2 约束 6)")
+		// 这样网络 ResolveStream 可与 D3D11/mpv 初始化完全并行，不会抢先以空 wid 初始化 mpv）。
+		// 若已在后台熄屏播放中（Current()!=nil 且 vo=null），允许直接以纯音频切集起播。
+		if !videoOutReady() && Current() == nil {
+			if !waitRenderCtx(5 * time.Second) {
+				return nil, fmt.Errorf("视频通道未就绪:UI 还没调 lp_gl_init 或 lp_set_surface(SPEC §7.2 约束 6)")
+			}
 		}
 		if r := ensureMpv(); r != 0 {
 			return nil, errors.New(mpvDownMsg)

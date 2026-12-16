@@ -52,6 +52,7 @@ import xyz.linplayer.app.data.ToastKind
 import xyz.linplayer.app.data.arr
 import xyz.linplayer.app.data.strList
 import xyz.linplayer.app.data.bool
+import xyz.linplayer.app.data.dbl
 import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
@@ -167,6 +168,8 @@ fun SettingsPage(nav: NavController) {
                         Hairline(indent = 52.dp)
                         TabletSettingsRow("播放器", LpIcons.play, androidx.compose.ui.graphics.Color(0xFF0A84FF), selectedGroup == "player") { openGroup("player") }
                         Hairline(indent = 52.dp)
+                        TabletSettingsRow("字幕与音轨", LpIcons.sub, androidx.compose.ui.graphics.Color(0xFF5AC8FA), selectedGroup == "subaudio") { openGroup("subaudio") }
+                        Hairline(indent = 52.dp)
                         TabletSettingsRow("弹幕", LpIcons.danmaku, androidx.compose.ui.graphics.Color(0xFF32ADE6), selectedGroup == "danmaku") { openGroup("danmaku") }
                         Hairline(indent = 52.dp)
                         TabletSettingsRow("mpv 配置", LpIcons.file, androidx.compose.ui.graphics.Color(0xFF5856D6), selectedGroup == "mpvconf") { openGroup("mpvconf") }
@@ -177,7 +180,9 @@ fun SettingsPage(nav: NavController) {
                 item("g2") { GroupLabel("网络与存储") }
                 item("p2") {
                     Panel(Modifier.padding(horizontal = Sp.x12)) {
-                        TabletSettingsRow("多线程加载", LpIcons.cloud, androidx.compose.ui.graphics.Color(0xFF30B0C7), selectedGroup == "prefetch") { openGroup("prefetch") }
+                        TabletSettingsRow("网络代理", LpIcons.line, androidx.compose.ui.graphics.Color(0xFF007AFF), selectedGroup == "proxy") { openGroup("proxy") }
+                        Hairline(indent = 52.dp)
+                        TabletSettingsRow("多线程与预加载", LpIcons.cloud, androidx.compose.ui.graphics.Color(0xFF30B0C7), selectedGroup == "prefetch") { openGroup("prefetch") }
                         Hairline(indent = 52.dp)
                         TabletSettingsRow("存储与缓存", LpIcons.folder, androidx.compose.ui.graphics.Color(0xFFFF6B35), selectedGroup == "storage") { openGroup("storage") }
                     }
@@ -185,6 +190,8 @@ fun SettingsPage(nav: NavController) {
                 item("g3") { GroupLabel("数据与账号") }
                 item("p3") {
                     Panel(Modifier.padding(horizontal = Sp.x12)) {
+                        TabletSettingsRow("跨服同步与偏好", LpIcons.sparkle, androidx.compose.ui.graphics.Color(0xFF64D2FF), selectedGroup == "crossserver") { openGroup("crossserver") }
+                        Hairline(indent = 52.dp)
                         TabletSettingsRow("备份与还原", LpIcons.sync, androidx.compose.ui.graphics.Color(0xFF34C759), selectedGroup == "backup") { openGroup("backup") }
                         Hairline(indent = 52.dp)
                         TabletSettingsRow("Trakt / Bangumi 账号", LpIcons.version, androidx.compose.ui.graphics.Color(0xFFFF2D55), selectedGroup == "sync") { openGroup("sync") }
@@ -195,6 +202,8 @@ fun SettingsPage(nav: NavController) {
                 item("g4") { GroupLabel("系统") }
                 item("p4") {
                     Panel(Modifier.padding(horizontal = Sp.x12)) {
+                        TabletSettingsRow("更新设置", LpIcons.download, androidx.compose.ui.graphics.Color(0xFF30D158), selectedGroup == "update") { openGroup("update") }
+                        Hairline(indent = 52.dp)
                         TabletSettingsRow("关于", LpIcons.info, androidx.compose.ui.graphics.Color(0xFF8E8E93), selectedGroup == "about") { openGroup("about") }
                     }
                 }
@@ -269,17 +278,22 @@ fun SettingsPage(nav: NavController) {
             item("g1") { GroupLabel("媒体与播放") }
             item("p1") {
                 Panel(Modifier.padding(horizontal = Sp.x16)) {
-                    LpCell("外观与主题", sub = "深色 / 浅色与界面字体", icon = LpIcons.image,
+                    LpCell("外观与主题", sub = "深色 / 浅色、界面字体、主题与壁纸", icon = LpIcons.image,
                         iconBg = androidx.compose.ui.graphics.Color(0xFFAF52DE)) {
                         nav.navigate(Route.SettingsSub("appearance"))
                     }
                     Hairline(indent = 60.dp)
-                    LpCell("播放器", sub = "内核、硬解、跳过片头片尾", icon = LpIcons.play,
+                    LpCell("播放器", sub = "内核、熄屏后台播放、硬解、手势与跳过", icon = LpIcons.play,
                         iconBg = androidx.compose.ui.graphics.Color(0xFF0A84FF)) {
                         nav.navigate(Route.SettingsSub("player"))
                     }
                     Hairline(indent = 60.dp)
-                    LpCell("弹幕", sub = "自建弹幕源与屏蔽词", icon = LpIcons.danmaku,
+                    LpCell("字幕与音轨", sub = "默认语言、字幕样式、选轨正则与 AI 翻译", icon = LpIcons.sub,
+                        iconBg = androidx.compose.ui.graphics.Color(0xFF5AC8FA)) {
+                        nav.navigate(Route.SettingsSub("subaudio"))
+                    }
+                    Hairline(indent = 60.dp)
+                    LpCell("弹幕", sub = "默认样式、弹幕源与屏蔽词", icon = LpIcons.danmaku,
                         iconBg = androidx.compose.ui.graphics.Color(0xFF32ADE6)) {
                         nav.navigate(Route.SettingsSub("danmaku"))
                     }
@@ -299,7 +313,12 @@ fun SettingsPage(nav: NavController) {
             item("g2") { GroupLabel("网络与存储") }
             item("p2") {
                 Panel(Modifier.padding(horizontal = Sp.x16)) {
-                    LpCell("多线程加载", sub = "提升高码率视频缓冲速度", icon = LpIcons.cloud,
+                    LpCell("网络代理", sub = "HTTP / SOCKS 代理与媒体流分流", icon = LpIcons.line,
+                        iconBg = androidx.compose.ui.graphics.Color(0xFF007AFF)) {
+                        nav.navigate(Route.SettingsSub("proxy"))
+                    }
+                    Hairline(indent = 60.dp)
+                    LpCell("多线程与预加载", sub = "多线路并发缓冲、缓存上限与详情页预热", icon = LpIcons.cloud,
                         iconBg = androidx.compose.ui.graphics.Color(0xFF30B0C7)) {
                         nav.navigate(Route.SettingsSub("prefetch"))
                     }
@@ -314,6 +333,11 @@ fun SettingsPage(nav: NavController) {
             item("g3") { GroupLabel("数据与账号") }
             item("p3") {
                 Panel(Modifier.padding(horizontal = Sp.x16)) {
+                    LpCell("跨服同步与偏好", sub = "跨服观影回传、首页合集栏目与通知", icon = LpIcons.sparkle,
+                        iconBg = androidx.compose.ui.graphics.Color(0xFF64D2FF)) {
+                        nav.navigate(Route.SettingsSub("crossserver"))
+                    }
+                    Hairline(indent = 60.dp)
                     LpCell("备份与还原", sub = "导出账号、弹幕源与片头片尾标注", icon = LpIcons.sync,
                         iconBg = androidx.compose.ui.graphics.Color(0xFF34C759)) {
                         nav.navigate(Route.SettingsSub("backup"))
@@ -334,6 +358,11 @@ fun SettingsPage(nav: NavController) {
             item("g4") { GroupLabel("系统") }
             item("p4") {
                 Panel(Modifier.padding(horizontal = Sp.x16)) {
+                    LpCell("更新设置", sub = "更新渠道、自动检查与 GitHub 代理", icon = LpIcons.download,
+                        iconBg = androidx.compose.ui.graphics.Color(0xFF30D158)) {
+                        nav.navigate(Route.SettingsSub("update"))
+                    }
+                    Hairline(indent = 60.dp)
                     LpCell("关于", icon = LpIcons.info,
                         iconBg = androidx.compose.ui.graphics.Color(0xFF8E8E93)) {
                         nav.navigate(Route.SettingsSub("about"))
@@ -345,7 +374,7 @@ fun SettingsPage(nav: NavController) {
 }
 
 @Composable
-private fun GroupLabel(t: String) =
+internal fun GroupLabel(t: String) =
     Text(
         t,
         Modifier.padding(start = Sp.x20, top = 22.dp, bottom = Sp.x8),
@@ -380,13 +409,13 @@ private fun TabletSettingsRow(
 }
 
 private fun settingsGroupTitle(group: String): String = when (group) {
-    "appearance" -> "外观与主题"; "player" -> "播放器"; "shot" -> "截屏"
+    "appearance" -> "外观与主题"; "player" -> "播放器"; "subaudio" -> "字幕与音轨"; "shot" -> "截屏"
     "mpvconf" -> "mpv 配置"; "danmaku" -> "弹幕"
-    "backup" -> "备份与还原"
-    "prefetch" -> "多线程加载"
+    "proxy" -> "网络代理"; "prefetch" -> "多线程与预加载"
+    "crossserver" -> "跨服同步与偏好"; "backup" -> "备份与还原"
     "blocked" -> "已屏蔽的内容"; "storage" -> "存储与缓存"
     "sync" -> "Trakt / Bangumi 账号"
-    "update" -> "更新"; else -> "关于"
+    "update" -> "更新设置"; else -> "关于"
 }
 
 private fun settingsGroupAnchor(group: String): String? = when (group) {
@@ -400,11 +429,14 @@ private fun SettingsGroupBody(group: String) {
     when (group) {
         "appearance" -> AppearancePanel()
         "player" -> PlayerPrefsPanel()
+        "subaudio" -> SubAudioPanel()
         "shot" -> ShotPanel()
         "mpvconf" -> MpvConfPanel()
         "danmaku" -> DanmakuSettingsPanel()
-        "backup" -> BackupPanel()
+        "proxy" -> NetworkProxyPanel()
         "prefetch" -> PrefetchPanel()
+        "crossserver" -> CrossServerPanel()
+        "backup" -> BackupPanel()
         "blocked" -> BlockedPanel()
         "storage" -> StoragePanel()
         "sync" -> SyncAccountsPanel()
@@ -532,13 +564,15 @@ private fun PlayerPrefsPanel() {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     var prefs by remember { mutableStateOf<JsonObject?>(null) }
+    var shaders by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var pickSpeed by remember { mutableStateOf(false) }
+    var pickShader by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
-        prefs = runCatching { app.call("player.getPlaybackPrefs") }.getOrNull().obj()
+        launch { prefs = runCatching { app.call("player.getPlaybackPrefs") }.getOrNull().obj() }
+        launch { shaders = runCatching { app.call("player.shaderLevels") }.getOrNull().arr().mapNotNull { it.obj() } }
     }
-    /* ☠☠ **改完必须把新值写回本地这份 `prefs`。** 开关是**受控**控件 ——
-       它显示的永远是 `prefs` 里的那个值。上一版只发命令不回填,于是每个开关
-       拨过去又弹回来,用户看到的就是「三个按钮点不开」(2026-09-07 原话)。
-       乐观更新 + 失败回滚,和多线程加载那一页同一套写法。 */
+
     fun flip(key: String, v: Boolean) {
         val before = prefs
         prefs = patch(before, key, JsonPrimitive(v))
@@ -557,41 +591,177 @@ private fun PlayerPrefsPanel() {
                 .onFailure { prefs = before; app.report(it) }
         }
     }
+    fun setNum(key: String, v: Double) {
+        val before = prefs
+        prefs = patch(before, key, JsonPrimitive(v))
+        scope.launch {
+            runCatching { app.call("player.setPlaybackPrefs", args(key to v)) }
+                .onSuccess { r -> r.obj()?.let { prefs = it } }
+                .onFailure { prefs = before; app.report(it) }
+        }
+    }
 
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    val short = if (xyz.linplayer.app.data.UiPrefs.engine.value == "exo") "ExoPlayer" else "mpv"
+    val uiPrefs = xyz.linplayer.app.data.UiPrefs
+    val short = if (uiPrefs.engine.value == "exo") "ExoPlayer" else "mpv"
     val long = if (short == "mpv") "ExoPlayer" else "mpv"
-    Panel(Modifier.padding(Sp.x16)) {
-        /* 播放键【用户定 2026-09-08:「短按 MPV、长按 EXO,允许调换位置」】。
-           ★ 只给**短按**一个开关,长按恒是另一个 —— 两个各自能选的话会出现
-             「短按长按都是 mpv」,那时长按就是坏的,而界面上看不出来。
-           ★ 内核跟着**这一次起播**走,不改全局:长按试一次不该把设置也改掉。
-           ★ 播放中不换内核 —— 当场换等于拆掉解码器再重建,seek 位置、上报会话、
-             Surface 三样全要重来,为一个一年按一次的开关背这套复杂度不值。 */
-        SegRow("播放键短按", listOf("mpv", "ExoPlayer"), short, { v ->
-            xyz.linplayer.app.data.UiPrefs.setEngine(ctx, if (v == "ExoPlayer") "exo" else "mpv")
-        }, sub = "长按播放键用另一个内核(现在是 " + long + ")。" +
-            "mpv 认的格式多、字幕全;ExoPlayer 走安卓自带解码,更省电也更稳")
-        Hairline()
-        /* ★ 这一栏只放**核心层真的读**的那几项。上一版的「后台播放」「播完自动下一集」
-           在核心层里连字段都没有:拨了返回成功、配置一个字没变,而且下次进来还是关着。
-           不生效的选项直接删,不摆在界面上(用户 2026-09-04 的口径)。 */
-        SegRow("硬件解码", listOf("自动", "关闭"),
-            if (prefs.str("hwdec") == "no") "关闭" else "自动",
-            { v -> pick("hwdec", if (v == "关闭") "no" else "auto-safe") },
-            sub = "关掉更费电,但少数机型的花屏、绿屏只能靠它")
-        Hairline()
-        LpCell("杜比视界自动软解", sub = "DoVi 片源走硬解常见偏色,自动切软解画面才是对的",
-            switch = prefs.bool("dolby_auto_sw"), onSwitch = { v -> flip("dolby_auto_sw", v) })
-        Hairline()
-        LpCell("跳过片头", switch = prefs.bool("skip_intro"),
-            onSwitch = { v -> flip("skip_intro", v) })
-        Hairline()
-        LpCell("跳过片尾", switch = prefs.bool("skip_outro"),
-            onSwitch = { v -> flip("skip_outro", v) })
-        Hairline()
-        LpCell("到了就自己跳", sub = "关着的话只弹一个「跳过」按钮,由你点",
-            switch = prefs.bool("skip_auto"), onSwitch = { v -> flip("skip_auto", v) })
+    val defSpeed = prefs.dbl("default_speed") ?: 1.0
+    val watchedPct = (prefs.long("watched_threshold_percent") ?: 90L).toDouble().coerceIn(50.0, 100.0)
+    val shaderLevels = shaders.filter { it.str("id") == "off" || it.bool("will_run") || !it.containsKey("will_run") }
+    val curShader = shaderLevels.firstOrNull { it.bool("selected") }
+
+    Column {
+        GroupLabel("内核与后台播放")
+        Panel(Modifier.padding(horizontal = Sp.x16)) {
+            SegRow("播放键短按", listOf("mpv", "ExoPlayer"), short, { v ->
+                uiPrefs.setEngine(ctx, if (v == "ExoPlayer") "exo" else "mpv")
+            }, sub = "长按播放键用另一个内核(现在是 $long)。mpv 认的格式多、字幕全;ExoPlayer 走安卓自带解码,更省电也更稳")
+            Hairline()
+            LpCell(
+                "后台 / 熄屏播放",
+                sub = "按电源键熄屏或切到后台时继续播放音频，支持锁屏与通知栏暂停/切集；若不想切桌面弹小窗，请关闭下方「自动画中画」",
+                switch = uiPrefs.backgroundPlay.value,
+                onSwitch = { uiPrefs.setBackgroundPlay(ctx, it) },
+            )
+            Hairline()
+            LpCell(
+                "切回桌面自动画中画",
+                sub = "关闭后按 Home 键直接退入后台（不弹悬浮小窗），仍可在播放页手动开启画中画",
+                switch = uiPrefs.autoPip.value,
+                onSwitch = { uiPrefs.setAutoPip(ctx, it) },
+            )
+        }
+
+        GroupLabel("解码与画质")
+        Panel(Modifier.padding(horizontal = Sp.x16)) {
+            SegRow("硬件解码", listOf("自动", "关闭"),
+                if (prefs.str("hwdec") == "no") "关闭" else "自动",
+                { v -> pick("hwdec", if (v == "关闭") "no" else "auto-safe") },
+                sub = "关掉更费电,但少数机型的花屏、绿屏只能靠它（mpv 内核生效）")
+            Hairline()
+            LpCell("杜比视界自动软解", sub = "DoVi 片源走硬解常见偏色,自动切软解画面才是对的（mpv 内核生效）",
+                switch = prefs.bool("dolby_auto_sw"), onSwitch = { v -> flip("dolby_auto_sw", v) })
+            if (shaderLevels.isNotEmpty()) {
+                Hairline()
+                LpCell(
+                    "画面增强 (Anime4K)",
+                    value = curShader.str("name") ?: "关闭",
+                    sub = "仅 mpv 内核生效，重负载档位耗电较高",
+                    onClick = { pickShader = true },
+                )
+            }
+        }
+
+        GroupLabel("播放行为与手势")
+        Panel(Modifier.padding(horizontal = Sp.x16)) {
+            LpCell(
+                "默认倍速",
+                value = "${defSpeed}×",
+                sub = "每次起播自动套用（mpv 与 ExoPlayer 均生效）",
+                onClick = { pickSpeed = true },
+            )
+            Hairline()
+            StepperRow(
+                "已观看判定阈值",
+                watchedPct,
+                50.0,
+                100.0,
+                5.0,
+                { v -> setNum("watched_threshold_percent", v) },
+                sub = "播放进度超过此比例即标记为已看并清掉续播断点",
+                fmt = { "${it.toInt()}%" },
+            )
+            Hairline()
+            LpCell(
+                "播完自动连播下一集",
+                sub = "关闭后播完当前集自动返回详情页",
+                switch = uiPrefs.mobileAutoNext.value,
+                onSwitch = { uiPrefs.setMobileAutoNext(ctx, it) },
+            )
+            Hairline()
+            LpCell(
+                "进度条预览缩略图",
+                sub = "拖动进度条时请求章节 / 帧缩略图预览",
+                switch = prefs?.let { if (it.containsKey("preview_thumbs")) it.bool("preview_thumbs") else true } ?: true,
+                onSwitch = { v -> flip("preview_thumbs", v) },
+            )
+            Hairline()
+            SegRow(
+                "双击快进 / 快退步长",
+                listOf("5秒", "10秒", "15秒", "30秒"),
+                "${uiPrefs.mobileSeekStep.value}秒",
+                { l -> uiPrefs.setMobileSeekStep(ctx, l.removeSuffix("秒").toIntOrNull() ?: 10) },
+            )
+            Hairline()
+            SegRow(
+                "长按画面临时倍速",
+                listOf("1.5×", "2.0×", "3.0×", "4.0×"),
+                "${uiPrefs.mobileHoldSpeed.value}×",
+                { l -> uiPrefs.setMobileHoldSpeed(ctx, l.removeSuffix("×").toDoubleOrNull() ?: 2.0) },
+            )
+        }
+
+        GroupLabel("跳过片头片尾")
+        Panel(Modifier.padding(horizontal = Sp.x16)) {
+            LpCell("跳过片头", switch = prefs.bool("skip_intro"),
+                onSwitch = { v -> flip("skip_intro", v) })
+            Hairline()
+            LpCell("跳过片尾", switch = prefs.bool("skip_outro"),
+                onSwitch = { v -> flip("skip_outro", v) })
+            Hairline()
+            LpCell("到了就自己跳", sub = "关着的话只弹一个「跳过」按钮,由你点",
+                switch = prefs.bool("skip_auto"), onSwitch = { v -> flip("skip_auto", v) })
+            Hairline()
+            LpCell(
+                "服务端无章节时联网查询",
+                sub = "自动向 AniSkip（动漫优先）与 IntroDB 查询片头片尾时间段，不修改 NAS 文件",
+                switch = prefs.bool("skip_use_online"),
+                onSwitch = { v -> flip("skip_use_online", v) },
+            )
+        }
+        Spacer(Modifier.height(Sp.x20))
+    }
+
+    if (pickSpeed) {
+        val speeds = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
+        LpDialog({ pickSpeed = false }, "默认倍速") {
+            Column {
+                speeds.forEach { s ->
+                    xyz.linplayer.app.ui.components.OptRow(
+                        "${s}×",
+                        selected = kotlin.math.abs(defSpeed - s) < 0.01,
+                        onClick = { setNum("default_speed", s); pickSpeed = false },
+                    )
+                }
+            }
+        }
+    }
+
+    if (pickShader) {
+        val curId = curShader.str("id") ?: "off"
+        LpDialog({ pickShader = false }, "画面增强 (Anime4K)") {
+            Column {
+                shaderLevels.forEach { lv ->
+                    val id = lv.str("id").orEmpty()
+                    val name = lv.str("name") ?: id
+                    xyz.linplayer.app.ui.components.OptRow(
+                        name,
+                        selected = id == curId,
+                        onClick = {
+                            pickShader = false
+                            scope.launch {
+                                val r = runCatching { app.call("player.setShaderLevel", args("level" to id)) }
+                                    .onFailure { app.report(it) }.getOrNull().obj()
+                                if (r.bool("reverted")) {
+                                    app.toast(r.str("note") ?: "这档在这台设备上跑不起来，已退回关闭", ToastKind.Error)
+                                }
+                                shaders = runCatching { app.call("player.shaderLevels") }.getOrNull().arr().mapNotNull { it.obj() }
+                            }
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -782,7 +952,9 @@ private fun DanmakuSettingsPanel() {
     }
 
     Column {
-        Panel(Modifier.padding(Sp.x16)) {
+        DanmakuStyleSection()
+        GroupLabel("官方源")
+        Panel(Modifier.padding(horizontal = Sp.x16)) {
             // 「没有」和「坏了」是两件事:不可用时才把核心层给的原因摊开
             LpCell("弹弹Play 官方源", arrow = false,
                 value = if (official.bool("enabled")) "可用" else "不可用",
@@ -1040,48 +1212,196 @@ private fun PrefetchPanel() {
     val scope = rememberCoroutineScope()
     val session by app.session.collectAsStateWithLifecycle()
     var servers by remember { mutableStateOf<List<String>>(emptyList()) }
+    var lines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var allLines by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var threads by remember { mutableStateOf(2.0) }
-    var cacheBytes by remember { mutableStateOf(0L) }
+    var cacheBytes by remember { mutableStateOf(256L shl 20) }
+    var preloadOn by remember { mutableStateOf(true) }
+    var preloadHeadMB by remember { mutableStateOf(16.0) }
+    var pickCache by remember { mutableStateOf(false) }
 
-    suspend fun push(newServers: List<String>, newThreads: Int) {
-        val payload = JsonObject(mapOf("settings" to JsonObject(mapOf(
-            "servers" to kotlinx.serialization.json.JsonArray(
-                newServers.map { kotlinx.serialization.json.JsonPrimitive(it) }),
-            "threads" to kotlinx.serialization.json.JsonPrimitive(newThreads),
-            "cache_bytes" to kotlinx.serialization.json.JsonPrimitive(cacheBytes),
-        ))))
-        app.call("prefs.setPrefetchSettings", payload)
+    suspend fun pushPrefetch(
+        newServers: List<String>? = null,
+        newLines: List<String>? = null,
+        newThreads: Int = threads.toInt(),
+        newCacheBytes: Long = cacheBytes,
+    ) {
+        val m = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
+            "threads" to JsonPrimitive(newThreads),
+            "cache_bytes" to JsonPrimitive(newCacheBytes),
+        )
+        if (newServers != null) {
+            m["servers"] = kotlinx.serialization.json.JsonArray(newServers.map { JsonPrimitive(it) })
+        }
+        if (newLines != null) {
+            m["lines"] = kotlinx.serialization.json.JsonArray(newLines.map { JsonPrimitive(it) })
+        }
+        app.call("prefs.setPrefetchSettings", JsonObject(mapOf("settings" to JsonObject(m))))
+    }
+
+    suspend fun pushPreload(enabled: Boolean, headMB: Int) {
+        app.call(
+            "prefs.setPreloadSettings",
+            JsonObject(
+                mapOf(
+                    "settings" to JsonObject(
+                        mapOf(
+                            "enabled" to JsonPrimitive(enabled),
+                            "head_mb" to JsonPrimitive(headMB),
+                        )
+                    )
+                )
+            ),
+        )
     }
 
     LaunchedEffect(Unit) {
-        val o = runCatching { app.call("prefs.getPrefetchSettings") }.getOrNull().obj()
-        servers = o.strList("servers")
-        threads = (o.long("threads") ?: 2L).toDouble()
-        cacheBytes = o.long("cache_bytes") ?: 0L
+        launch {
+            val o = runCatching { app.call("prefs.getPrefetchSettings") }.getOrNull().obj()
+            servers = o.strList("servers")
+            lines = o.strList("lines")
+            allLines = o?.get("all_lines").arr().mapNotNull { it.obj() }
+            threads = (o.long("threads") ?: 2L).toDouble()
+            cacheBytes = (o.long("cache_bytes") ?: (256L shl 20)).coerceAtLeast(64L shl 20)
+        }
+        launch {
+            val pl = runCatching { app.call("prefs.getPreloadSettings") }.getOrNull().obj()
+            if (pl != null) {
+                preloadOn = pl.bool("enabled")
+                preloadHeadMB = (pl.long("head_mb") ?: 16L).toDouble()
+            }
+        }
+    }
+
+    fun fmtBytes(b: Long): String = if (b >= (1L shl 30)) {
+        val gb = b.toDouble() / (1L shl 30).toDouble()
+        if (gb == gb.toLong().toDouble()) "${gb.toLong()} GB" else "%.1f GB".format(gb)
+    } else {
+        "${b shr 20} MB"
     }
 
     val cur = session?.server
-    val on = cur != null && cur in servers
-    Panel(Modifier.padding(Sp.x16)) {
-        LpCell("对这台服务器开启", sub = "开着不一定更快 —— 收益看服务端给不给多连接",
-            switch = on, onSwitch = { v ->
-                val srv = cur ?: return@LpCell
-                val before = servers
-                servers = if (v) servers + srv else servers - srv   // 乐观更新
-                scope.launch {
-                    runCatching { push(servers, threads.toInt()) }
-                        .onFailure { servers = before; app.report(it) }   // ☠ 失败必须回滚
+    Column {
+        GroupLabel("多线程并发加载")
+        Panel(Modifier.padding(horizontal = Sp.x16)) {
+            if (allLines.isNotEmpty()) {
+                allLines.forEachIndexed { idx, lineObj ->
+                    if (idx > 0) Hairline()
+                    val lineUrl = lineObj.str("line_url").orEmpty()
+                    val display = lineObj.str("display_name").orEmpty().ifBlank { lineUrl }
+                    val isActive = lineObj.bool("active")
+                    val enabled = lineUrl in lines || lineObj.str("server").orEmpty() in servers
+                    LpCell(
+                        display,
+                        sub = if (isActive) "当前活跃线路 · 局域网 NAS 建议关闭，远程弱网开启收益更大" else lineUrl,
+                        switch = enabled,
+                        onSwitch = { v ->
+                            val beforeLines = lines
+                            val beforeServers = servers
+                            val nextLines = if (v) (lines + lineUrl).distinct() else lines.filterNot { it == lineUrl }
+                            lines = nextLines
+                            if (!v) {
+                                val srv = lineObj.str("server").orEmpty()
+                                servers = servers.filterNot { it == srv }
+                            }
+                            scope.launch {
+                                runCatching { pushPrefetch(newLines = nextLines) }
+                                    .onFailure { lines = beforeLines; servers = beforeServers; app.report(it) }
+                            }
+                        },
+                    )
                 }
-            })
-        Hairline()
-        StepperRow("并发连接数", threads, 2.0, 4.0, 1.0, { v ->
-            val before = threads
-            threads = v
-            scope.launch {
-                runCatching { push(servers, v.toInt()) }
-                    .onFailure { threads = before; app.report(it) }
+            } else {
+                val on = cur != null && cur in servers
+                LpCell("对这台服务器开启", sub = "开着不一定更快 —— 收益看服务端给不给多连接",
+                    switch = on, onSwitch = { v ->
+                        val srv = cur ?: return@LpCell
+                        val before = servers
+                        servers = if (v) servers + srv else servers - srv
+                        scope.launch {
+                            runCatching { pushPrefetch(newServers = servers) }
+                                .onFailure { servers = before; app.report(it) }
+                        }
+                    })
             }
-        }, sub = "只支持 2~4;超出核心层会拒绝并回滚", fmt = { it.toInt().toString() })
+            Hairline()
+            StepperRow("并发连接数", threads, 2.0, 4.0, 1.0, { v ->
+                val before = threads
+                threads = v
+                scope.launch {
+                    runCatching { pushPrefetch(newThreads = v.toInt()) }
+                        .onFailure { threads = before; app.report(it) }
+                }
+            }, sub = "只支持 2~4;超出核心层会拒绝并回滚", fmt = { it.toInt().toString() })
+            Hairline()
+            LpCell(
+                "落盘环形缓存上限",
+                value = fmtBytes(cacheBytes),
+                sub = "支持 64 MB ~ 4 GB，决定播放流缓冲与进度条缩略图缓存体积",
+                onClick = { pickCache = true },
+            )
+        }
+
+        GroupLabel("详情页预加载")
+        Panel(Modifier.padding(horizontal = Sp.x16)) {
+            LpCell(
+                "进入详情页时预热片头",
+                sub = "提前缓存前几 MB 媒体头，点播放时更快出画",
+                switch = preloadOn,
+                onSwitch = { v ->
+                    val before = preloadOn
+                    preloadOn = v
+                    scope.launch {
+                        runCatching { pushPreload(v, preloadHeadMB.toInt()) }
+                            .onFailure { preloadOn = before; app.report(it) }
+                    }
+                },
+            )
+            if (preloadOn) {
+                Hairline()
+                StepperRow(
+                    "预热头部大小",
+                    preloadHeadMB,
+                    0.0,
+                    128.0,
+                    8.0,
+                    { v ->
+                        val before = preloadHeadMB
+                        preloadHeadMB = v
+                        scope.launch {
+                            runCatching { pushPreload(preloadOn, v.toInt()) }
+                                .onFailure { preloadHeadMB = before; app.report(it) }
+                        }
+                    },
+                    sub = "0~128 MB，移动端建议 8~32 MB 节省流量",
+                    fmt = { "${it.toInt()} MB" },
+                )
+            }
+        }
+        Spacer(Modifier.height(Sp.x20))
+    }
+
+    if (pickCache) {
+        val opts = listOf(64L, 128L, 256L, 512L, 1024L, 2048L, 4096L).map { it shl 20 }
+        LpDialog({ pickCache = false }, "环形缓存上限") {
+            Column {
+                opts.forEach { bytes ->
+                    xyz.linplayer.app.ui.components.OptRow(
+                        fmtBytes(bytes),
+                        selected = cacheBytes == bytes,
+                        onClick = {
+                            val before = cacheBytes
+                            cacheBytes = bytes
+                            pickCache = false
+                            scope.launch {
+                                runCatching { pushPrefetch(newCacheBytes = bytes) }
+                                    .onFailure { cacheBytes = before; app.report(it) }
+                            }
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

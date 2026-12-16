@@ -452,7 +452,9 @@ func pumpStatus() {
 	defer t.Stop()
 	for !drainStop.Load() {
 		<-t.C
-		if !videoOutReady() {
+		// 熄屏后台音频播放时 Surface 会解绑（videoOutReady=false, vo=null），
+		// 但 Current()!=nil 表示仍在播，必须继续推送状态以维持锁屏控制、进度上报与播完连播。
+		if !videoOutReady() && Current() == nil {
 			continue
 		}
 		f := statusFields(prop, propF, renderCalls.Load())

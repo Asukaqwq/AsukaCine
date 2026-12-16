@@ -14,6 +14,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import xyz.linplayer.app.core.Logs
 import xyz.linplayer.app.data.arr
+import xyz.linplayer.app.data.bool
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
 import java.util.concurrent.TimeUnit
@@ -25,6 +26,10 @@ import java.util.concurrent.TimeUnit
 class CalendarWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         val core = (applicationContext as LinPlayerApp).core
+        val prefsObj = runCatching { core.callJson("prefs.getPrefs") }.getOrNull().obj()
+        if (prefsObj != null && prefsObj.containsKey("calendar_notify") && !prefsObj.bool("calendar_notify")) {
+            return Result.success()
+        }
         val due = runCatching { core.callJson("sync.calendarDue") }.getOrElse {
             // 付费门没过(D551,核心层一处堵死):没解锁就没有提醒,这不是失败,别排重试。
             if ((it as? xyz.linplayer.app.core.CoreException)?.code == "E_PERMISSION") return Result.success()

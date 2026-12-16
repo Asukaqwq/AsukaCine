@@ -421,8 +421,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
                     val nowPip = activity?.isInPictureInPictureMode == true
                     app.inPip.value = nowPip
-                    // 关掉画中画或切入后台非 PiP 时自动暂停，避免后台继续发声停不下来
-                    if (!nowPip) {
+                    // 仅在非画中画且未开启「熄屏 / 后台播放」时自动暂停；开启后台播放则保持纯音频继续播放
+                    if (!nowPip && !xyz.linplayer.app.data.UiPrefs.backgroundPlay.value) {
                         if (exo != null) exo.playWhenReady = false
                         else app.bg.launch { runCatching { app.call("player.setPause", args("paused" to true)) } }
                     }
@@ -460,10 +460,35 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             if (exo != null) PlaybackService.activeBridge = null
         }
     }
-    LaunchedEffect(exo, activeTitle, paused) {
+    val latestPrevEp by rememberUpdatedState(prevEp)
+    DisposableEffect(prevEp != null, nextEp != null) {
+        PlaybackService.setEpisodeNav(
+            hasPrev = prevEp != null,
+            hasNext = nextEp != null,
+            onPrev = {
+                latestPrevEp?.let { switchToEpisode(it, toastMsg = "上一集 · S${it.seasonNo ?: 1}E${it.episodeNo ?: 1}") }
+            },
+            onNext = {
+                latestNextEp?.let { switchToEpisode(it, toastMsg = "下一集 · S${it.seasonNo ?: 1}E${it.episodeNo ?: 1}") }
+            },
+            onStop = { leave() },
+        )
+        onDispose { }
+    }
+    LaunchedEffect(exo, activeTitle, paused, duration) {
         if (exo != null) {
-            PlaybackService.updateExternalState(activeTitle, paused, (clock.position.doubleValue * 1000).toLong())
+            PlaybackService.updateExternalState(
+                activeTitle,
+                paused,
+                (clock.position.doubleValue * 1000).toLong(),
+                (duration * 1000).toLong(),
+            )
+        } else {
+            PlaybackService.updateMpvMeta(activeTitle, (duration * 1000).toLong())
         }
+    }
+    LaunchedEffect(paused, xyz.linplayer.app.data.UiPrefs.autoPip.value) {
+        app.wantsPip = !paused && xyz.linplayer.app.data.UiPrefs.autoPip.value
     }
     LaunchedEffect(srcAr) {
         app.pipAspectRatio = srcAr
@@ -499,7 +524,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         everMoved = false; buffering = true; clock.position.doubleValue = 0.0; duration = 0.0; clock.bufferedPos.doubleValue = 0.0; openFailed = false
         // ☠ 换片必须连 libass 的事件缓存一起清:留着就是把上一集的字幕画给这一集
         Libass.reset()
-        app.wantsPip = true
+        app.wantsPip = xyz.linplayer.app.data.UiPrefs.autoPip.value
         try {
             // 若是从上一集片尾/播完连播切过来的，先把上一集标记为已看再起播下一集（杜绝 stopPlayback 竞态）
             val prevId = pendingWatchedId
@@ -566,6 +591,12 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             clock.bufferedPos.doubleValue = (e.bufferedPosition.coerceAtLeast(0L) / 1000.0)
             paused = !e.playWhenReady
             buffering = e.playbackState == androidx.media3.common.Player.STATE_BUFFERING
+            PlaybackService.updateExternalState(
+                activeTitle,
+                paused,
+                (p * 1000).toLong(),
+                (duration * 1000).toLong(),
+            )
             // 起播失败要**说出来**,不许静默退回去 —— 和 mpv 那条同一条口径
             e.playerError?.let { err ->
                 failReason = "ExoPlayer:" + (err.errorCodeName) + " " + (err.message ?: "")
@@ -574,7 +605,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             }
             if (e.playbackState == androidx.media3.common.Player.STATE_ENDED && !switchingEpisode) {
                 if (everMoved) {
-                    val nxt = latestNextEp
+                    val nxt = if (xyz.linplayer.app.data.UiPrefs.mobileAutoNext.value) latestNextEp else null
                     if (nxt != null) {
                         switchToEpisode(nxt, markCurrentWatched = true, toastMsg = "即将播放下一集 · S${nxt.seasonNo ?: 1}E${nxt.episodeNo ?: 1}")
                     } else {
@@ -617,7 +648,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                ★ 播完一集优先无缝连播下一集；只有没有下一集（电影或季终）才退出返回详情页。 */
             if (o.bool("eof")) {
                 if (everMoved) {
-                    val nxt = latestNextEp
+                    val nxt = if (xyz.linplayer.app.data.UiPrefs.mobileAutoNext.value) latestNextEp else null
                     if (nxt != null) {
                         switchToEpisode(nxt, markCurrentWatched = true, toastMsg = "即将播放下一集 · S${nxt.seasonNo ?: 1}E${nxt.episodeNo ?: 1}")
                     } else {
@@ -993,7 +1024,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                         if (!gesturePaused) {
                             boostSavedSpeed = gestureSpeed
                             longPressBoost = true
-                            doSpeed(2.0)
+                            doSpeed(xyz.linplayer.app.data.UiPrefs.mobileHoldSpeed.value)
                         }
                     },
                     onTap = {
@@ -1002,16 +1033,17 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                     },
                     onDoubleTap = { offset ->
                         val w = size.width.coerceAtLeast(1)
+                        val stepSecs = xyz.linplayer.app.data.UiPrefs.mobileSeekStep.value
                         when {
                             offset.x < w * 0.30f && gestureDur > 0 -> {
-                                val target = (clock.position.doubleValue - 10.0).coerceAtLeast(0.0)
+                                val target = (clock.position.doubleValue - stepSecs).coerceAtLeast(0.0)
                                 doSeek(target)
-                                tapFeedback = "« 快退 10 秒"
+                                tapFeedback = "« 快退 $stepSecs 秒"
                             }
                             offset.x > w * 0.70f && gestureDur > 0 -> {
-                                val target = (clock.position.doubleValue + 10.0).coerceAtMost(gestureDur)
+                                val target = (clock.position.doubleValue + stepSecs).coerceAtMost(gestureDur)
                                 doSeek(target)
-                                tapFeedback = "快进 10 秒 »"
+                                tapFeedback = "快进 $stepSecs 秒 »"
                             }
                             else -> doPause(!gesturePaused)
                         }
@@ -1155,7 +1187,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(LpIcons.forward, null, Modifier.size(15.dp), tint = Color(0xFF30D158))
-                Text("2.0× 倍速播放中", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                val holdSpd = xyz.linplayer.app.data.UiPrefs.mobileHoldSpeed.value
+                Text("${holdSpd}× 倍速播放中", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
             }
         }
 

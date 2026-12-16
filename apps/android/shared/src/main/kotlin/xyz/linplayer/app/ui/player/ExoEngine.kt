@@ -116,6 +116,7 @@ fun rememberExoPlayer(enabled: Boolean, preferredSubLang: String?): ExoPlayer? {
             .setMediaSourceFactory(sources)
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
     }
     /* ☠☠ **不设这两项 = 一条字幕都不会被选中。**

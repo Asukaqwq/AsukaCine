@@ -383,7 +383,14 @@ private fun VideoTabContent(
 
         item("div1") { DrawerLine() }
 
-        // 2) 自动跳过片头片尾开关
+        // 2) 后台 / 熄屏播放 & 自动跳过片头片尾
+        item("bg_play") {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            VidHubSwitchRow("后台 / 熄屏播放", xyz.linplayer.app.data.UiPrefs.backgroundPlay.value) {
+                xyz.linplayer.app.data.UiPrefs.setBackgroundPlay(ctx, it)
+                app.toast(if (it) "已开启熄屏后台播放" else "已关闭后台播放", ToastKind.Ok)
+            }
+        }
         item("skip_auto") {
             val allOn = skipIntro && skipOutro && skipAuto
             VidHubSwitchRow("自动跳过片头片尾", allOn) { saveSkipAuto(it) }

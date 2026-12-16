@@ -228,7 +228,7 @@ open class MainActivity : ComponentActivity() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         if (isInMultiWindowMode) return
-        if (!app.wantsPip) return
+        if (!app.wantsPip || !xyz.linplayer.app.data.UiPrefs.autoPip.value) return
         enterPipWithAspect(app.pipAspectRatio)
     }
 

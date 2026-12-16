@@ -12,9 +12,12 @@ import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
+import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
@@ -31,14 +34,11 @@ import xyz.linplayer.app.data.dbl
 import xyz.linplayer.app.data.str
 
 /**
- * 前台服务 + MediaSession + 音频焦点(U1.21 / U1.22 / U1.23)。
+ * 前台服务 + MediaSession + 音频焦点 + 熄屏后台播放控制(U1.21 / U1.22 / U1.23)。
  *
- * ★ **播放器不在 Java 侧** —— 解码渲染全在核心层的 libmpv 里。所以:
- *   · 不用 `media3-exoplayer`,也不实现 `androidx.media3.common.Player`;
- *   · 用平台的 `MediaSessionCompat` + `MediaStyle` 通知,控制指令一律转成
- *     `player.*` 命令发给核心层。
- *   接一个 `SimpleBasePlayer` 适配器只是为了让 media3 的通知帮我们画一遍,
- *   代价是要把 mpv 的状态映射成 Player 的 20 多个方法 —— 那是一层纯翻译的债。
+ * ★ **播放器不在 Java 侧** —— mpv 解码在核心层，ExoPlayer 通过 [ControlBridge] 桥接。
+ *   统一使用 `MediaSessionCompat` + `MediaStyle` 锁屏/通知栏控制，支持暂停/继续、进度拖动、
+ *   上一集/下一集、耳机拔出自动暂停及熄屏期间 CPU + Wi-Fi 唤醒锁。
  *
  * ★ Android 14 起 `foregroundServiceType` 必填(清单里写了 `mediaPlayback`),
  *   且 `startForeground` 必须在 5 秒内调,否则 ANR。所以它在 `onStartCommand` 的第一行。
@@ -57,7 +57,16 @@ class PlaybackService : Service() {
     private var focusRequest: AudioFocusRequest? = null
     private var legacyFocusListener: AudioManager.OnAudioFocusChangeListener? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var foregroundStarted: Boolean = false
+    private var curTitle: String = "LinPlayer"
+    private var curDurationMs: Long = 0L
+    private var curPosMs: Long = 0L
     private var lastPaused: Boolean = false
+    private var lastMetaTitle: String = ""
+    private var lastMetaDurMs: Long = -1L
+    private var lastNotiKey: String = ""
+    private var lastStateSyncMs: Long = 0L
     private var resumeOnGain: Boolean = false
     private var noisyRegistered: Boolean = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -99,8 +108,14 @@ class PlaybackService : Service() {
                 override fun onSeekTo(pos: Long) {
                     activeBridge?.onSeekTo(pos / 1000.0) ?: send("player.seek", "pos" to pos / 1000.0)
                 }
+                override fun onSkipToPrevious() {
+                    episodePrev?.invoke()
+                }
+                override fun onSkipToNext() {
+                    episodeNext?.invoke()
+                }
                 override fun onStop() {
-                    activeBridge?.onStop() ?: send("player.stopPlayback")
+                    triggerStop()
                 }
             })
             isActive = true
@@ -112,38 +127,113 @@ class PlaybackService : Service() {
                 if (ev.name != "player.status" || activeBridge != null) return@collect
                 val o = ev.data as? JsonObject
                 val paused = o.bool("paused")
-                val pos = ((o.dbl("position") ?: 0.0) * 1000).toLong()
-                updateSessionAndNoti(o.str("title") ?: "LinPlayer", paused, pos)
+                val pos = ((o.dbl("position") ?: 0.0) * 1000).toLong().coerceAtLeast(0L)
+                val dur = ((o.dbl("duration") ?: 0.0) * 1000).toLong().coerceAtLeast(0L)
+                val title = mpvTitleOverride.ifBlank { o.str("title") ?: curTitle }
+                updateSessionAndNoti(title, paused, pos, if (dur > 0L) dur else curDurationMs)
             }
         }
     }
 
-    private fun updateSessionAndNoti(title: String, paused: Boolean, posMs: Long) {
+    private fun triggerStop() {
+        val bridge = activeBridge
+        val stopCb = onStopCallback
+        when {
+            bridge != null -> bridge.onStop()
+            stopCb != null -> stopCb()
+            else -> send("player.stopPlayback")
+        }
+    }
+
+    private fun updateSessionAndNoti(
+        title: String,
+        paused: Boolean,
+        posMs: Long,
+        durationMs: Long = curDurationMs,
+        forceNotify: Boolean = false,
+    ) {
+        val resolvedTitle = title.ifBlank { "LinPlayer" }
+        val pausedChanged = paused != lastPaused
+        val nowMs = SystemClock.elapsedRealtime()
+        curTitle = resolvedTitle
+        curPosMs = posMs.coerceAtLeast(0L)
+        if (durationMs > 0L) curDurationMs = durationMs
         lastPaused = paused
-        session.setPlaybackState(
-            PlaybackStateCompat.Builder()
-                .setActions(
-                    PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or
-                        PlaybackStateCompat.ACTION_SEEK_TO or PlaybackStateCompat.ACTION_STOP
-                )
-                .setState(
-                    if (paused) PlaybackStateCompat.STATE_PAUSED else PlaybackStateCompat.STATE_PLAYING,
-                    posMs, if (paused) 0f else 1f,
-                ).build()
-        )
-        notify(title, paused)
+
+        // 播放中持有 CPU + Wi-Fi 锁保障熄屏不断流；暂停时释放省电
+        if (!paused) acquireLocks() else releaseLocks()
+
+        if (resolvedTitle != lastMetaTitle || curDurationMs != lastMetaDurMs) {
+            lastMetaTitle = resolvedTitle
+            lastMetaDurMs = curDurationMs
+            val meta = MediaMetadataCompat.Builder()
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, resolvedTitle)
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "LinPlayer")
+            if (curDurationMs > 0L) {
+                meta.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, curDurationMs)
+            }
+            session.setMetadata(meta.build())
+        }
+
+        // MediaSession 进度每秒最多推一次（系统自动按倍速插值），暂停状态切换或强刷立即推
+        if (forceNotify || pausedChanged || nowMs - lastStateSyncMs >= 1000L) {
+            lastStateSyncMs = nowMs
+            var actions = PlaybackStateCompat.ACTION_PLAY or
+                PlaybackStateCompat.ACTION_PAUSE or
+                PlaybackStateCompat.ACTION_PLAY_PAUSE or
+                PlaybackStateCompat.ACTION_SEEK_TO or
+                PlaybackStateCompat.ACTION_STOP
+            if (hasPrevEpisode) actions = actions or PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
+            if (hasNextEpisode) actions = actions or PlaybackStateCompat.ACTION_SKIP_TO_NEXT
+            session.setPlaybackState(
+                PlaybackStateCompat.Builder()
+                    .setActions(actions)
+                    .setState(
+                        if (paused) PlaybackStateCompat.STATE_PAUSED else PlaybackStateCompat.STATE_PLAYING,
+                        curPosMs,
+                        if (paused) 0f else 1f,
+                    ).build()
+            )
+        }
+
+        // 仅标题 / 暂停态 / 上下集按钮变化时更新系统通知，避免 4Hz 刷通知触发系统限流
+        val notiKey = "$resolvedTitle|$paused|$hasPrevEpisode|$hasNextEpisode"
+        if (forceNotify || notiKey != lastNotiKey) {
+            lastNotiKey = notiKey
+            notify(resolvedTitle, paused)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // ★ 5 秒内必须调,否则 ANR。放在第一行,别排在任何 IO 后面
-        startForeground(NOTI_ID, buildNotification("LinPlayer", false))
+        if (!foregroundStarted) {
+            startForeground(NOTI_ID, buildNotification(curTitle, lastPaused))
+            foregroundStarted = true
+        }
+        when (intent?.action) {
+            ACTION_TOGGLE -> {
+                if (lastPaused) activeBridge?.onPlay() ?: send("player.setPause", "paused" to false)
+                else activeBridge?.onPause() ?: send("player.setPause", "paused" to true)
+                return START_NOT_STICKY
+            }
+            ACTION_PREV -> {
+                episodePrev?.invoke()
+                return START_NOT_STICKY
+            }
+            ACTION_NEXT -> {
+                episodeNext?.invoke()
+                return START_NOT_STICKY
+            }
+            ACTION_STOP -> {
+                triggerStop()
+                return START_NOT_STICKY
+            }
+        }
         // ExoPlayer 自身已启用 handleAudioFocus，仅 mpv 路径由本服务申请音频焦点，避免两套焦点打架或切集重复泄漏
         if (activeBridge == null && focusRequest == null && legacyFocusListener == null) {
             requestFocus()
         }
-        if (wakeLock?.isHeld != true) {
-            acquireWake()
-        }
+        if (!lastPaused) acquireLocks()
         return START_NOT_STICKY
     }
 
@@ -153,7 +243,7 @@ class PlaybackService : Service() {
             runCatching { unregisterReceiver(noisyReceiver) }
             noisyRegistered = false
         }
-        releaseWake()
+        releaseLocks()
         abandonFocus()
         session.isActive = false
         session.release()
@@ -219,18 +309,39 @@ class PlaybackService : Service() {
         legacyFocusListener = null
     }
 
-    /** 后台播放期间保住 CPU。**屏幕常亮是 Activity 的事**(FLAG_KEEP_SCREEN_ON),不在这。 */
-    private fun acquireWake() {
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LinPlayer::playback").apply {
-            setReferenceCounted(false)
-            acquire(4 * 60 * 60 * 1000L)
+    /** 熄屏后台播放期间保住 CPU 与 Wi-Fi 网络流。**屏幕常亮是 Activity 的事**(FLAG_KEEP_SCREEN_ON),不在这。 */
+    private fun acquireLocks() {
+        if (wakeLock?.isHeld != true) {
+            runCatching {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LinPlayer::playback").apply {
+                    setReferenceCounted(false)
+                    acquire(4 * 60 * 60 * 1000L)
+                }
+            }
+        }
+        if (wifiLock?.isHeld != true) {
+            runCatching {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm?.createWifiLock(mode, "LinPlayer::wifi")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
         }
     }
 
-    private fun releaseWake() {
-        wakeLock?.takeIf { it.isHeld }?.release()
+    private fun releaseLocks() {
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
         wakeLock = null
+        runCatching { wifiLock?.takeIf { it.isHeld }?.release() }
+        wifiLock = null
     }
 
     private fun send(cmd: String, vararg pairs: Pair<String, Any>) {
@@ -247,24 +358,61 @@ class PlaybackService : Service() {
         }
     }
 
+    private fun actionIntent(action: String, reqCode: Int): PendingIntent {
+        val intent = Intent(this, PlaybackService::class.java).setAction(action)
+        return PendingIntent.getService(
+            this, reqCode, intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+    }
+
     private fun notify(title: String, paused: Boolean) =
-        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
-            .notify(NOTI_ID, buildNotification(title, paused))
+        runCatching {
+            (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
+                .notify(NOTI_ID, buildNotification(title, paused))
+        }
 
     private fun buildNotification(title: String, paused: Boolean): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        return NotificationCompat.Builder(this, CHANNEL)
-            .setContentTitle(title)
-            .setContentText(if (paused) "已暂停" else "正在播放")
-            .setSmallIcon(android.R.drawable.ic_media_play)
+        val b = NotificationCompat.Builder(this, CHANNEL)
+            .setContentTitle(title.ifBlank { "LinPlayer" })
+            .setContentText(if (paused) "已暂停" else "后台播放中")
+            .setSmallIcon(if (paused) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
             .setContentIntent(open)
             .setOngoing(!paused)
-            .setStyle(androidx.media.app.NotificationCompat.MediaStyle()
-                .setMediaSession(session.sessionToken))
-            .build()
+            .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+
+        val compactIndices = mutableListOf<Int>()
+        var idx = 0
+        if (hasPrevEpisode) {
+            b.addAction(android.R.drawable.ic_media_previous, "上一集", actionIntent(ACTION_PREV, 11))
+            compactIndices.add(idx++)
+        }
+        b.addAction(
+            if (paused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause,
+            if (paused) "播放" else "暂停",
+            actionIntent(ACTION_TOGGLE, 12),
+        )
+        compactIndices.add(idx++)
+        if (hasNextEpisode) {
+            b.addAction(android.R.drawable.ic_media_next, "下一集", actionIntent(ACTION_NEXT, 13))
+            compactIndices.add(idx++)
+        }
+        b.addAction(android.R.drawable.ic_menu_close_clear_cancel, "关闭", actionIntent(ACTION_STOP, 14))
+        if (compactIndices.size < 3) {
+            compactIndices.add(idx)
+        }
+
+        b.setStyle(
+            androidx.media.app.NotificationCompat.MediaStyle()
+                .setMediaSession(session.sessionToken)
+                .setShowActionsInCompactView(*compactIndices.take(3).toIntArray())
+        )
+        return b.build()
     }
 
     private fun createChannel() {
@@ -277,12 +425,56 @@ class PlaybackService : Service() {
     companion object {
         private const val CHANNEL = "playback"
         private const val NOTI_ID = 1001
+        private const val ACTION_PREV = "xyz.linplayer.action.PREV"
+        private const val ACTION_TOGGLE = "xyz.linplayer.action.TOGGLE"
+        private const val ACTION_NEXT = "xyz.linplayer.action.NEXT"
+        private const val ACTION_STOP = "xyz.linplayer.action.STOP"
+
         @Volatile private var instance: PlaybackService? = null
         @Volatile var activeBridge: ControlBridge? = null
+        @Volatile private var mpvTitleOverride: String = ""
+        @Volatile private var hasPrevEpisode: Boolean = false
+        @Volatile private var hasNextEpisode: Boolean = false
+        @Volatile private var episodePrev: (() -> Unit)? = null
+        @Volatile private var episodeNext: (() -> Unit)? = null
+        @Volatile private var onStopCallback: (() -> Unit)? = null
 
-        fun updateExternalState(title: String, paused: Boolean, posMs: Long) {
+        fun updateExternalState(title: String, paused: Boolean, posMs: Long, durationMs: Long = 0L) {
             instance?.let { svc ->
-                svc.scope.launch { svc.updateSessionAndNoti(title, paused, posMs) }
+                svc.scope.launch { svc.updateSessionAndNoti(title, paused, posMs, durationMs) }
+            }
+        }
+
+        fun updateMpvMeta(title: String, durationMs: Long) {
+            mpvTitleOverride = title
+            instance?.let { svc ->
+                svc.scope.launch {
+                    svc.updateSessionAndNoti(
+                        title.ifBlank { svc.curTitle },
+                        svc.lastPaused,
+                        svc.curPosMs,
+                        durationMs,
+                    )
+                }
+            }
+        }
+
+        fun setEpisodeNav(
+            hasPrev: Boolean,
+            hasNext: Boolean,
+            onPrev: (() -> Unit)?,
+            onNext: (() -> Unit)?,
+            onStop: (() -> Unit)? = null,
+        ) {
+            hasPrevEpisode = hasPrev
+            hasNextEpisode = hasNext
+            episodePrev = onPrev
+            episodeNext = onNext
+            onStopCallback = onStop
+            instance?.let { svc ->
+                svc.scope.launch {
+                    svc.updateSessionAndNoti(svc.curTitle, svc.lastPaused, svc.curPosMs, svc.curDurationMs, forceNotify = true)
+                }
             }
         }
 
@@ -294,8 +486,15 @@ class PlaybackService : Service() {
                 ctx.startService(intent)
             }
         }
+
         fun stop(ctx: Context) {
             activeBridge = null
+            mpvTitleOverride = ""
+            hasPrevEpisode = false
+            hasNextEpisode = false
+            episodePrev = null
+            episodeNext = null
+            onStopCallback = null
             ctx.stopService(Intent(ctx, PlaybackService::class.java))
         }
     }
