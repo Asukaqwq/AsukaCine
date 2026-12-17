@@ -26,7 +26,6 @@ import java.util.concurrent.ConcurrentHashMap
  * - 所有缓存仅存于 App 私有 `cacheDir/meta-cache/`，绝不触碰 NAS 文件。
  */
 object MetaCache {
-    private const val MAX_AGE_MS = 14L * 24L * 3600L * 1000L
     private val json = Json { ignoreUnknownKeys = true }
 
     data class Hit(val value: JsonElement, val isFresh: Boolean)
@@ -39,20 +38,34 @@ object MetaCache {
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
 
-    private val mem = LruCache<String, MemEntry>(96)
+    private val mem = LruCache<String, MemEntry>(128)
     private val inflight = ConcurrentHashMap<String, Boolean>()
 
-    fun init(appCacheDir: File) {
-        val dir = File(appCacheDir, "meta-cache")
+    fun init(persistentDir: File, legacyCacheDir: File? = null) {
+        val dir = File(persistentDir, "meta-cache")
         runCatching { dir.mkdirs() }
         cacheDir = dir
-        // 惰性后台清理超过 14 天的陈旧条目，避免缓存目录无限膨胀
+        // 仅清理残留 .tmp 文件并一次性迁移旧 cacheDir 数据；不按天数自动删除已落盘缓存（仅用户手动清理时清除）
         ioScope.launch {
             runCatching {
-                val cutoff = System.currentTimeMillis() - MAX_AGE_MS
                 dir.listFiles()?.forEach { f ->
-                    if (f.isFile && (f.name.endsWith(".tmp") || f.lastModified() < cutoff)) {
-                        f.delete()
+                    if (f.isFile && f.name.endsWith(".tmp")) f.delete()
+                }
+                val oldDir = legacyCacheDir?.let { File(it, "meta-cache") }
+                if (oldDir != null && oldDir.isDirectory && oldDir.absolutePath != dir.absolutePath) {
+                    oldDir.listFiles()?.forEach { f ->
+                        if (f.isFile && f.name.endsWith(".json")) {
+                            val dst = File(dir, f.name)
+                            if (!dst.exists()) {
+                                if (!f.renameTo(dst)) {
+                                    runCatching { f.copyTo(dst, overwrite = false); f.delete() }
+                                }
+                            } else {
+                                f.delete()
+                            }
+                        } else if (f.isFile && f.name.endsWith(".tmp")) {
+                            f.delete()
+                        }
                     }
                 }
             }
@@ -92,10 +105,6 @@ object MetaCache {
                 val obj = json.parseToJsonElement(raw) as? JsonObject ?: return@runCatching null
                 val savedAt = (obj["saved_at"] as? JsonPrimitive)?.content?.toLongOrNull() ?: return@runCatching null
                 val value = obj["value"] ?: return@runCatching null
-                if (System.currentTimeMillis() - savedAt > MAX_AGE_MS) {
-                    file.delete()
-                    return@runCatching null
-                }
                 MemEntry(value, savedAt)
             }.getOrNull()
         } ?: return null
@@ -126,6 +135,76 @@ object MetaCache {
                     tmp.delete()
                 }
             }
+        }
+    }
+
+    /**
+     * 退出播放时 0ms 原地乐观更新单集进度与已看状态（同时落盘），绝不删整季 291 集缓存。
+     * 仅标记 savedAtMs = 0L 供后续按 SWR 静默校验，避免退播回来闪烁骨架屏或全量重拉。
+     */
+    fun patchPlaybackProgress(
+        scopeKey: String,
+        itemId: String,
+        seasonId: String?,
+        posSecs: Double,
+        durSecs: Double,
+    ) {
+        if (scopeKey.isEmpty() || itemId.isEmpty()) return
+        val played = durSecs > 0.0 && posSecs >= durSecs * 0.90
+        val effectivePos = if (played) 0.0 else posSecs.coerceAtLeast(0.0)
+
+        fun patchItemObj(o: JsonObject): JsonObject {
+            val m = o.toMutableMap()
+            m["resume_secs"] = JsonPrimitive(effectivePos)
+            if (durSecs > 0.0 && !m.containsKey("runtime_secs")) {
+                m["runtime_secs"] = JsonPrimitive(durSecs)
+            }
+            if (played) m["played"] = JsonPrimitive(true)
+            return JsonObject(m)
+        }
+
+        // 1) 原地更新单集详情缓存（并回写磁盘）
+        val detailKey = "$scopeKey|detail_v1:$itemId"
+        mem.get(detailKey)?.let { ent ->
+            (ent.value as? JsonObject)?.let { o ->
+                put(detailKey, patchItemObj(o))
+            }
+        } ?: ioScope.launch {
+            val hit = get(detailKey, Long.MAX_VALUE) ?: return@launch
+            (hit.value as? JsonObject)?.let { o -> put(detailKey, patchItemObj(o)) }
+        }
+
+        // 2) 原地更新整季分集缓存里的那一集（保留其余几百集，0 删缓存）
+        if (!seasonId.isNullOrBlank()) {
+            val epsKey = "$scopeKey|season_eps_v1:$seasonId"
+            fun applyToSeasonArr(arr: JsonArray): JsonArray? {
+                var changed = false
+                val updated = arr.map { el ->
+                    val o = el as? JsonObject
+                    if (o != null && o.str("id") == itemId) {
+                        changed = true
+                        patchItemObj(o)
+                    } else el
+                }
+                return if (changed) JsonArray(updated) else null
+            }
+            mem.get(epsKey)?.let { ent ->
+                (ent.value as? JsonArray)?.let { arr ->
+                    applyToSeasonArr(arr)?.let { put(epsKey, it) }
+                }
+            } ?: ioScope.launch {
+                val hit = get(epsKey, Long.MAX_VALUE) ?: return@launch
+                (hit.value as? JsonArray)?.let { arr ->
+                    applyToSeasonArr(arr)?.let { put(epsKey, it) }
+                }
+            }
+        }
+    }
+
+    /** 仅标记某缓存键为过期（保留旧数据秒显，下次进入走后台 SWR 静默刷新），不删除磁盘缓存。 */
+    fun markStale(key: String) {
+        mem.get(key)?.let { ent ->
+            mem.put(key, ent.copy(savedAtMs = 0L))
         }
     }
 

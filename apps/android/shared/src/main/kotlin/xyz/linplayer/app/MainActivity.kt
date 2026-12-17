@@ -71,7 +71,8 @@ open class MainActivity : ComponentActivity() {
         )
 
         app = AppState((application as LinPlayerApp).core, lifecycleScope)
-        xyz.linplayer.app.data.MetaCache.init(cacheDir)
+        // 元数据缓存放 filesDir（与图片缓存同级，不被手机管家/系统缓存清理回收），自动迁移旧 cacheDir 数据
+        xyz.linplayer.app.data.MetaCache.init(filesDir, cacheDir)
         // 设备 id 必须**持久**:每次换一个会把服务器的设备列表刷满,续播会话也对不上
         runCatching {
             Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)

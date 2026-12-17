@@ -21,7 +21,7 @@ import (
 var armBase = "https://arm.haglund.dev/api/v2"
 
 const (
-	malCacheTTL    = 14 * 24 * time.Hour
+	malCacheTTL    = 180 * 24 * time.Hour
 	malNegCacheTTL = 24 * time.Hour
 	malReqTimeout  = 4 * time.Second
 )

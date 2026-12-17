@@ -366,10 +366,10 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             pendingWatchedId = outgoingId
             pendingWatchedDur = duration
         } else if (outgoingPos > 2.0) {
-            // 手动切集时也上报上一集当前进度，不丢断点
+            // 手动切集时先 0ms 原地更新本地缓存进度，再后台上报上一集断点
+            app.updatePlaybackProgressLocal(outgoingId, activeSeasonId, outgoingPos, duration)
             app.bg.launch {
                 runCatching { app.call("emby.reportProgress", args("pos" to outgoingPos, "paused" to true)) }
-                app.invalidateItemMeta(outgoingId, activeSeasonId)
             }
         }
         // ExoPlayer 切集前先停掉旧流，避免新集加载期间继续播旧集声音并污染 everMoved/duration
@@ -726,14 +726,19 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             val finalDur = latestDur
             val finalId = latestActiveId
             val finalSeason = latestActiveSeason
+            val finalReported = if (finalDur > 0 && finalPos >= finalDur - 2) finalDur else finalPos
+            // 0ms 原地乐观更新本地缓存里的单集进度与已看状态（不删整季 291 集缓存），退回详情页瞬间即显示最新进度
+            if (finalReported > 0.5) {
+                app.updatePlaybackProgressLocal(finalId, finalSeason, finalReported, finalDur)
+                app.notifyInvalidate("library")
+            }
             // ★ 走 app.bg 不走 scope:后者正在被取消,launch 出去的活一件都不跑
             app.bg.launch {
                 runCatching {
-                    val p = if (finalDur > 0 && finalPos >= finalDur - 2) finalDur else finalPos
-                    app.call("player.stopPlayback", args("pos" to p))
+                    app.call("player.stopPlayback", args("pos" to finalReported))
                 }
-                // 退出播放并上报进度后，精准失效该集与首页续播缓存并通知界面静默更新
-                app.invalidateItemMeta(finalId, finalSeason)
+                // 上报完成后仅标记首页续播待后台静默校对，不删整季分集本地缓存
+                app.invalidateItemMeta(finalId, null)
                 app.notifyInvalidate("library")
             }
         }

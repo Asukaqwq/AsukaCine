@@ -26,7 +26,7 @@ var (
 )
 
 const (
-	tmdbEpCacheTTL    = 14 * 24 * time.Hour
+	tmdbEpCacheTTL    = 180 * 24 * time.Hour
 	tmdbEpNegCacheTTL = 5 * time.Minute
 	tmdbEpReqTimeout  = 5 * time.Second
 	tmdbEpMaxConc     = 3
@@ -451,8 +451,21 @@ func (c *Client) enrichEpisodesWithTMDB(ctx context.Context, s *Session, seriesI
 	}
 	tmdbID := *tmdbPtr
 
+	// 限制同步等待 TMDB 的时间预算为 1.5s：本地命中或网络快时直接补全；
+	// 5G/慢网下绝不长时间卡住集数列表，超时季转后台继续预热落盘供下次 0ms 命中。
+	enrichCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+
 	// 拉取剧集常规季结构（有内存+磁盘缓存，几乎零延迟）
-	meta := getTMDBSeriesMeta(ctx, tmdbID)
+	meta := getTMDBSeriesMeta(enrichCtx, tmdbID)
+	if meta == nil && enrichCtx.Err() != nil {
+		go func(id string) {
+			bgCtx, bgCancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer bgCancel()
+			_ = getTMDBSeriesMeta(bgCtx, id)
+		}(tmdbID)
+		return
+	}
 
 	type target struct {
 		idx       int
@@ -497,11 +510,18 @@ func (c *Client) enrichEpisodesWithTMDB(ctx context.Context, s *Session, seriesI
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			sc := getTMDBSeasonEpisodes(ctx, tmdbID, sn)
+			sc := getTMDBSeasonEpisodes(enrichCtx, tmdbID, sn)
 			if sc != nil {
 				mu.Lock()
 				seasonData[sn] = sc
 				mu.Unlock()
+			} else if enrichCtx.Err() != nil {
+				// 本次 1.5s 内未返回，转后台落盘预热，下次进页 0ms 命中
+				go func(id string, snum int) {
+					bgCtx, bgCancel := context.WithTimeout(context.Background(), 12*time.Second)
+					defer bgCancel()
+					_ = getTMDBSeasonEpisodes(bgCtx, id, snum)
+				}(tmdbID, sn)
 			}
 		}()
 	}

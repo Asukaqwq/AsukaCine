@@ -116,8 +116,8 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         _caps.value = Capabilities.from(runCatching { core.callJson("system.capabilities") }.getOrNull())
         val s = runCatching { Session.from(core.callJson("emby.currentSession")) }.getOrNull()
         val accounts = runCatching { Account.list(core.callJson("account.listAccounts")) }.getOrDefault(emptyList())
-        // ☠ 换账号 / 退登必须清页面留存,否则上一个账号的内容会画给下一个人看
-        if (_session.value?.server != s?.server || _session.value?.userId != s?.userId) {
+        // ☠ 换账号 / 退登必须清页面留存；同账号切内外网线路（accountServer 相同）不清空页面与缓存！
+        if (_session.value?.accountServer != s?.accountServer || _session.value?.userId != s?.userId) {
             PageCache.clear()
             _libraryVersion.value += 1L
         }
@@ -274,10 +274,10 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
     /** 当前是否处于画中画小窗模式（用于在 PiP 内隐藏全部控制栏/浮层）。 */
     val inPip = MutableStateFlow(false)
 
-    /** 当前账号的缓存命名空间（`server|userId`），切服/换号自动隔离。 */
+    /** 当前账号的缓存命名空间（`account_server|userId`），同一账号切内外网/多线路共享同一份持久化缓存。 */
     fun cacheScope(): String {
         val s = _session.value ?: return ""
-        return "${s.server.trimEnd('/')}|${s.userId}"
+        return "${s.accountServer.trimEnd('/')}|${s.userId}"
     }
 
     /** 同步读取内存层元数据缓存（零 IO、零首帧骨架闪烁）。 */
@@ -287,15 +287,27 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         return MetaCache.peekMem("$sc|$subKey", freshMs)?.value
     }
 
-    /** 精准失效单个条目关联的持久化缓存（播放结束/收藏/已看变更后调用）。 */
+    /**
+     * 退出播放后 0ms 原地乐观更新单集与整季分集进度，并将首页续播标记为待静默刷新；
+     * 绝不删除已缓存的整季几百集数据。
+     */
+    fun updatePlaybackProgressLocal(itemId: String, seasonId: String?, posSecs: Double, durSecs: Double) {
+        val sc = cacheScope()
+        if (sc.isEmpty()) return
+        MetaCache.patchPlaybackProgress(sc, itemId, seasonId, posSecs, durSecs)
+        MetaCache.markStale("$sc|home:resume")
+        MetaCache.markStale("$sc|home:nextup")
+    }
+
+    /** 仅标记为陈旧（保留本地缓存秒显，后台静默刷新），不再删掉本地已缓存数据。 */
     fun invalidateItemMeta(itemId: String, seasonId: String? = null) {
         val sc = cacheScope()
         if (sc.isEmpty()) return
-        MetaCache.invalidate("$sc|detail_v1:$itemId")
-        MetaCache.invalidate("$sc|home:resume")
-        MetaCache.invalidate("$sc|home:nextup")
+        MetaCache.markStale("$sc|detail_v1:$itemId")
+        MetaCache.markStale("$sc|home:resume")
+        MetaCache.markStale("$sc|home:nextup")
         if (!seasonId.isNullOrBlank()) {
-            MetaCache.invalidate("$sc|season_eps_v1:$seasonId")
+            MetaCache.markStale("$sc|season_eps_v1:$seasonId")
         }
     }
 

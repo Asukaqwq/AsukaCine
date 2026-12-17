@@ -224,16 +224,45 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     }
 
     // 详情 / 季 / 整季分集 / 媒体源 / 相似推荐全部走本地磁盘持久化 MetaCache + SWR：
-    // 再次进入或杀后台重开 0ms 秒显，新鲜期内不发请求给极空间；播放返回后自动刷新最新续播与已看状态。
+    // 再次进入、切内外网线路或退播返回均 0ms 秒显本地缓存（不删整季缓存、不强行穿透重拉），后台静默刷新变动。
     LaunchedEffect(route.itemId, reloadTick) {
-        val force = reloadTick > 0
+        val knownSeriesId = route.itemId.takeIf { route.type == "Series" } ?: preSeriesId
+        var episodesStartedForSeries: String? = null
+
+        fun loadSeasonsAndEpisodes(sid: String, wantSeasonHint: String?) {
+            if (episodesStartedForSeries == sid) return
+            episodesStartedForSeries = sid
+            launch {
+                val wantSeason = curSeason?.id ?: wantSeasonHint ?: route.itemId
+                seasons = Item.list(
+                    app.cachedBlock(
+                        "seasons:$sid", 3_600_000L,
+                        "emby.seriesSeasons", args("series_id" to sid), forceRefresh = false,
+                    ) { fresh -> seasons = Item.list(fresh) }.valueOrNull
+                )
+                // 刷新时优先保留用户当前已选的季，避免播完第 2 季返回后被弹回第 1 季
+                val s = seasons.firstOrNull { it.id == wantSeason } ?: seasons.firstOrNull()
+                curSeason = s
+                if (s != null) {
+                    episodes = app.fetchSeasonEpisodesCached(s.id, freshMs = 1_800_000L, forceRefresh = false) { partial ->
+                        if (curSeason?.id == s.id) episodes = partial
+                    }
+                }
+            }
+        }
+
+        // 若已知道 seriesId（如从首页/媒体库进剧集，或内存有预热），与 itemDetail 完全并发启动，省掉一整个 RTT
+        if (knownSeriesId != null && (route.type == "Series" || route.type == "Season" || route.type == "Episode")) {
+            loadSeasonsAndEpisodes(knownSeriesId, preDetailObj.str("season_id"))
+        }
+
         launch {
             val d = app.cachedBlock(
                 "detail_v1:${route.itemId}",
                 300_000L,
                 "emby.itemDetail",
                 args("item_id" to route.itemId),
-                forceRefresh = force,
+                forceRefresh = false,
                 onFresh = { fresh ->
                     val fo = fresh.obj()
                     if (fo != null) {
@@ -257,40 +286,24 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             }.distinctBy { it.id }
 
             val seriesId = o.str("series_id") ?: route.itemId.takeIf { route.type == "Series" }
-            val wantSeason = curSeason?.id ?: o.str("season_id") ?: route.itemId
             if (seriesId != null &&
                 (route.type == "Series" || route.type == "Season" || route.type == "Episode")) {
-                launch {
-                    seasons = Item.list(
-                        app.cachedBlock(
-                            "seasons:$seriesId", 600_000L,
-                            "emby.seriesSeasons", args("series_id" to seriesId), forceRefresh = force,
-                        ) { fresh -> seasons = Item.list(fresh) }.valueOrNull
-                    )
-                    // 刷新时优先保留用户当前已选的季，避免播完第 2 季返回后被弹回第 1 季
-                    val s = seasons.firstOrNull { it.id == wantSeason } ?: seasons.firstOrNull()
-                    curSeason = s
-                    if (s != null) {
-                        episodes = app.fetchSeasonEpisodesCached(s.id, forceRefresh = force) { partial ->
-                            if (curSeason?.id == s.id) episodes = partial
-                        }
-                    }
-                }
+                loadSeasonsAndEpisodes(seriesId, o.str("season_id"))
             }
         }
         launch {
             versions = Version.list(
                 app.cachedBlock(
-                    "media:${route.itemId}", 600_000L,
-                    "emby.itemMedia", args("item_id" to route.itemId), forceRefresh = force,
+                    "media:${route.itemId}", 1_800_000L,
+                    "emby.itemMedia", args("item_id" to route.itemId), forceRefresh = false,
                 ) { fresh -> versions = Version.list(fresh) }.valueOrNull
             )
         }
         launch {
             similar = Item.list(
                 app.cachedBlock(
-                    "similar:${route.itemId}", 1_200_000L,
-                    "emby.similarItems", args("item_id" to route.itemId), forceRefresh = force,
+                    "similar:${route.itemId}", 3_600_000L,
+                    "emby.similarItems", args("item_id" to route.itemId), forceRefresh = false,
                 ) { fresh -> similar = Item.list(fresh) }.valueOrNull
             )
         }
@@ -316,8 +329,6 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                 ?: if (lines.isEmpty()) "主线路" else "线路 ${idx + 1}"
             lineLabel = active?.name?.let { "$it · $lineName" } ?: lineName
         }
-        // 进详情页就开始预热「▶ 会播的那个条目」。fire-and-forget,失败全吞
-        launch { runCatching { app.call("prefs.preloadItem", args("item_id" to route.itemId)) } }
     }
 
     // 离页取消预热:留着不取消 = 用户翻十个详情就有十条流在偷偷拉
@@ -362,7 +373,7 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     val activeEpId = if (isEpisodic) (selectedEpId ?: activeEp?.id) else null
     val switchingToOtherEp = isEpisodic && activeEpId != null && activeEpId != route.itemId
 
-    // 原地切到另一集时，按本地持久化 MetaCache 异步刷新该集的详细简介、媒体源与预热流（不重刷剧集背景/海报/评分）
+    // 原地切到另一集时，按本地持久化 MetaCache 异步刷新该集的详细简介与媒体源（不重刷剧集背景/海报/评分）
     LaunchedEffect(activeEpId, reloadTick) {
         val epId = activeEpId ?: return@LaunchedEffect
         if (epId == route.itemId) {
@@ -370,14 +381,13 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             epVersions = emptyList()
             return@LaunchedEffect
         }
-        val force = reloadTick > 0
         launch {
             val r = app.cachedBlock(
                 "detail_v1:$epId",
                 300_000L,
                 "emby.itemDetail",
                 args("item_id" to epId),
-                forceRefresh = force,
+                forceRefresh = false,
                 onFresh = { fresh ->
                     val fo = fresh.obj()
                     if (fo != null && (selectedEpId ?: activeEp?.id) == epId) {
@@ -395,10 +405,10 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
         launch {
             val r = app.cachedBlock(
                 "media:$epId",
-                600_000L,
+                1_800_000L,
                 "emby.itemMedia",
                 args("item_id" to epId),
-                forceRefresh = force,
+                forceRefresh = false,
                 onFresh = { fresh ->
                     if ((selectedEpId ?: activeEp?.id) == epId) {
                         epVersions = Version.list(fresh)
@@ -409,10 +419,16 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                 epVersions = Version.list(r.valueOrNull)
             }
         }
-        launch {
-            runCatching { app.call("prefs.preloadCancel") }
-            runCatching { app.call("prefs.preloadItem", args("item_id" to epId)) }
-        }
+    }
+
+    // 延迟启动片头预热：必须等详情与分集列表均上屏且用户停留 1.2s 后再预热，绝不在 5G 下与元数据/集数抢带宽
+    val preloadTargetId = if (isEpisodic) activeEpId else route.itemId
+    val preloadReady = detail is Block.Ok && (!isEpisodic || episodes.isNotEmpty())
+    LaunchedEffect(preloadTargetId, preloadReady) {
+        if (!preloadReady || preloadTargetId.isNullOrBlank()) return@LaunchedEffect
+        kotlinx.coroutines.delay(1200L)
+        runCatching { app.call("prefs.preloadCancel") }
+        runCatching { app.call("prefs.preloadItem", args("item_id" to preloadTargetId)) }
     }
 
     val activeDetail = if (switchingToOtherEp) epDetail else d

@@ -523,7 +523,7 @@ func (c *Client) SeasonEpisodes(ctx context.Context, s *Session, parentID string
 
 	if isSeason {
 		stdURL := fmt.Sprintf("%s/Shows/%s/Episodes?UserId=%s&SeasonId=%s"+
-			"&Fields=PrimaryImageAspectRatio,MediaSources,Overview,PremiereDate"+
+			"&Fields=PrimaryImageAspectRatio,Overview,PremiereDate"+
 			"&StartIndex=%d&Limit=%d",
 			s.Server, url.PathEscape(seriesID), url.QueryEscape(s.UserID),
 			url.QueryEscape(parentID), startIndex, limit)
@@ -533,7 +533,7 @@ func (c *Client) SeasonEpisodes(ctx context.Context, s *Session, parentID string
 		}
 	} else {
 		stdURL := fmt.Sprintf("%s/Shows/%s/Episodes?UserId=%s"+
-			"&Fields=PrimaryImageAspectRatio,MediaSources,Overview,PremiereDate"+
+			"&Fields=PrimaryImageAspectRatio,Overview,PremiereDate"+
 			"&StartIndex=%d&Limit=%d",
 			s.Server, url.PathEscape(parentID), url.QueryEscape(s.UserID), startIndex, limit)
 		if page, err := c.fetchPage(ctx, s, stdURL); err == nil && len(page.Items) > 0 {
@@ -544,7 +544,7 @@ func (c *Client) SeasonEpisodes(ctx context.Context, s *Session, parentID string
 
 	u := fmt.Sprintf("%s/Users/%s/Items?ParentId=%s&IncludeItemTypes=Episode&Recursive=true"+
 		"&SortBy=ParentIndexNumber,IndexNumber&SortOrder=Ascending"+
-		"&Fields=PrimaryImageAspectRatio,MediaSources,Overview,PremiereDate"+
+		"&Fields=PrimaryImageAspectRatio,Overview,PremiereDate"+
 		"&StartIndex=%d&Limit=%d",
 		s.Server, url.PathEscape(s.UserID), url.QueryEscape(parentID), startIndex, limit)
 	page, err := c.fetchPage(ctx, s, u)

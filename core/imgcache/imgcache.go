@@ -28,12 +28,12 @@ import (
 )
 
 const (
-	// MaxBytes 磁盘层总容量上限。
-	MaxBytes int64 = 2 * 1024 * 1024 * 1024
+	// MaxBytes 磁盘层总容量上限（4 GB，非必要不主动淘汰已缓存封面）。
+	MaxBytes int64 = 4 * 1024 * 1024 * 1024
 	// MemMaxBytes 内存层上限。
 	MemMaxBytes int64 = 128 * 1024 * 1024
-	// TTL 过期时间。超过就当没有,重新回源。
-	TTL = 30 * 24 * time.Hour
+	// TTL 过期时间（365 天，媒体库封面变化由 primary_tag 或 refresh=1 穿透，不靠短 TTL 误清全盘缓存）。
+	TTL = 365 * 24 * time.Hour
 	// maxOne 单张上限。防「图片地址被填成一部电影的直链」把盘吃穿。
 	maxOne int64 = 32 * 1024 * 1024
 	// sweepEvery 攒够这么多新字节才做一次淘汰扫描。

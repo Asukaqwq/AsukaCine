@@ -262,6 +262,8 @@ data class Session(
     val userId: String,
     val userName: String,
     val sourceKind: String = "emby",
+    /** 账号主键（不随内外网线路切换变化），用于多线路共享同一份本地元数据缓存。 */
+    val accountServer: String = server,
 ) {
     val isUhd: Boolean get() = sourceKind == "uhd"
 
@@ -269,8 +271,9 @@ data class Session(
         fun from(e: JsonElement?): Session? {
             val o = e.obj() ?: return null
             val s = o.str("server") ?: return null
+            val accSrv = o.str("account_server")?.takeIf { it.isNotBlank() } ?: s
             val kind = o.str("source_kind")?.takeIf { it.isNotBlank() } ?: "emby"
-            return Session(s, o.str("token") ?: "", o.str("user_id") ?: "", o.str("user_name") ?: "", kind)
+            return Session(s, o.str("token") ?: "", o.str("user_id") ?: "", o.str("user_name") ?: "", kind, accSrv)
         }
     }
 }

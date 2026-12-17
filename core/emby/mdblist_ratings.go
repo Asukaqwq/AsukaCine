@@ -28,7 +28,7 @@ type ExternalRating struct {
 }
 
 const (
-	mdblistCacheTTL    = 14 * 24 * time.Hour
+	mdblistCacheTTL    = 180 * 24 * time.Hour
 	mdblistNegativeTTL = 24 * time.Hour
 )
 
