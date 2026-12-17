@@ -89,7 +89,6 @@ fun HomePage() {
     var nextUp by keepState<Block<List<Item>>>("$ck.next") { Block.Loading }
     var views by keepState<Block<List<View>>>("$ck.views") { Block.Loading }
     var latest by keepState<Map<String, Block<List<Item>>>>("$ck.latest") { emptyMap() }
-    var collections by keepState<Block<List<Item>>>("$ck.coll") { Block.Loading }
     var reload by remember { mutableIntStateOf(0) }
     /* 插件声明的首页栏目(SPEC 6.1,D303)。桌面和手机 2026-09-21 接通,TV 这一端当时没做
        —— 官方那几行是按 Emby 的 Item 写的,插件给的是数据源形状的 JSON,得另走一条。 */
@@ -105,7 +104,6 @@ fun HomePage() {
         if (hero !is Block.Ok || reload > 0) launch { hero = keep(hero, app.block("emby.listRandom", args("limit" to 7)).map { Item.list(it) }) }
         launch { resume = keep(resume, app.block("emby.listResume", args("limit" to 20)).map { Item.list(it) }) }
         launch { nextUp = keep(nextUp, app.block("emby.listNextUp", args("limit" to 20)).map { Item.list(it) }) }
-        launch { collections = keep(collections, app.block("emby.listCollections").map { Item.list(it) }) }
         launch {
             val v = app.block("emby.views").map { View.list(it) }
             views = keep(views, v)
@@ -119,7 +117,7 @@ fun HomePage() {
     }
 
     val menu: (Item) -> Unit = { item -> overlay.openCardMenu(app, nav, scope, item) { if (it == "blocked") reload++ } }
-    val allEmpty = listOf(hero, resume, nextUp, collections).all { it is Block.Ok && it.value.isEmpty() } &&
+    val allEmpty = listOf(hero, resume, nextUp).all { it is Block.Ok && it.value.isEmpty() } &&
         views.let { it is Block.Ok && it.value.isEmpty() } &&
         // 官方内容全空但插件有栏目时**不能**换成空状态页:那一屏正是插件栏目最该出现的时候
         pluginSections.isEmpty()
@@ -170,9 +168,6 @@ fun HomePage() {
                         }) { it ->
                             items(it, key = { i -> i.id }) { i -> ItemPoster(i, "home.v.${v.id}.${i.id}", menu) }
                         }
-                    }
-                    itemRow("coll", "合集", collections) { it ->
-                        items(it, key = { i -> i.id }) { i -> ItemPoster(i, "home.coll.${i.id}", menu) }
                     }
                     // 插件栏目排在官方栏目**后面**(D156:新装的追加到末尾)
                     pluginSections.forEach { pluginRow(it) }

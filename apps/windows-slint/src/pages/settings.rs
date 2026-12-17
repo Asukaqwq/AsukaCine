@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::{
-    BlockedItemRow, CfSpeedResultRow, DanmakuSourceRow, HomeServerToggleRow, InterpLevelData,
+    BlockedItemRow, CfSpeedResultRow, DanmakuSourceRow, InterpLevelData,
     NetworkLineRow, ShaderLevelData, ShortcutRowData, Theme, WatchHistoryRow, win_chrome,
 };
 
@@ -54,7 +54,7 @@ pub fn tab_matches(tab_id: i32, query: &str) -> bool {
         return true;
     }
     let hay = match tab_id {
-        0 => "外观 首页 主题 深色 浅色 纯黑 纯白 vidhub 蓝灰 详情页 背景 模糊 合集 日历 提醒 通知 theme dark light blur calendar",
+        0 => "外观 首页 主题 深色 浅色 纯黑 纯白 vidhub 蓝灰 详情页 背景 模糊 日历 提醒 通知 theme dark light blur calendar",
         1 => "播放 解码 硬解 软解 渲染 后端 d3d11va gpu gpu-next libplacebo 倍速 速度 跳过 片头 片尾 在线 杜比 缩略图 阈值 已看 字幕 音轨 语言 正则 缩放 位置 黑边 描边 粗体 窗口 截图 外部 mpv.conf hwdec renderer vo speed skip dolby subtitle audio regex screenshot",
         8 => "ai 字幕 翻译 听译 语音 识别 asr whisper sensevoice kotoba cpu gpu vulkan cuda deepseek openai ollama 硅基流动 样式 排布 术语 导出 模型 引擎 translate",
         2 => "画质 增强 超分 着色器 anime4k 清晰 补帧 帧率 显卡 gpu 插帧 shader upscale interp",
@@ -182,25 +182,6 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
         let version_rx = str_field(&prefs, "version_regex");
         let audio_rx = str_field(&prefs, "audio_regex");
         let sub_rx = str_field(&prefs, "sub_regex");
-
-        // 首页各服合集开关
-        let home_servers: Vec<HomeServerToggleRow> = ctx
-            .core
-            .prefs_get_home_settings(json!({}))
-            .ok()
-            .and_then(|v| {
-                v.get("servers").and_then(Value::as_array).map(|arr| {
-                    arr.iter()
-                        .map(|s| HomeServerToggleRow {
-                            server: SharedString::from(str_field(s, "server")),
-                            name: SharedString::from(str_field(s, "name")),
-                            enabled: s.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-                            active: s.get("active").and_then(Value::as_bool).unwrap_or(false),
-                        })
-                        .collect()
-                })
-            })
-            .unwrap_or_default();
 
         // 播放器偏好 + 快捷键表
         let pb = ctx
@@ -402,7 +383,6 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
                 ui.set_settings_core_status(status.into());
                 ui.set_pref_detail_blur(detail_blur);
                 ui.set_pref_calendar_notify(calendar_notify);
-                ui.set_pref_home_servers(ModelRc::from(Rc::new(VecModel::from(home_servers))));
 
                 ui.set_pref_hwdec_mode(hwdec.into());
                 ui.set_pref_video_renderer(video_renderer.into());
@@ -483,19 +463,6 @@ pub fn set_calendar_notify(ctx: &AppCtx, enabled: bool) {
             ctx.toast(e.advice(), true);
             load(&ctx, &ctx.app_version);
         }
-    });
-}
-
-pub fn toggle_home_server_collections(ctx: &AppCtx, server: String, enabled: bool) {
-    let ctx = ctx.clone();
-    std::thread::spawn(move || match ctx.core.prefs_set_home_settings(json!({
-        "settings": { "server": server, "collections_enabled": enabled }
-    })) {
-        Ok(_) => {
-            ctx.toast("首页合集栏设置已更新", false);
-            load(&ctx, &ctx.app_version);
-        }
-        Err(e) => ctx.toast(e.advice(), true),
     });
 }
 

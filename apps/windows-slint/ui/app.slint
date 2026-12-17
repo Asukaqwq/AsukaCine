@@ -5,7 +5,7 @@ import {
     AggregateSearchGroup, RankingCategoryData, CalendarDayTabData, CalendarEntryData,
     CalendarTimelineGroup, AggregateOverviewCard,
     DownloadItemData, DownloadGroupData, DownloadPickEpisodeData, ShaderLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
-    DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow, HomeServerToggleRow,
+    DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow,
     PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
     PluginSettingField, PluginSurfaceNode, TrackItemData, DanmakuLineData,
     ChapterMarkData, DanmakuSearchHit, DanmakuEpisodeHit, ContextMenuAction,
@@ -36,7 +36,7 @@ export {
     AggregateSearchGroup, RankingCategoryData, CalendarDayTabData, CalendarEntryData,
     CalendarTimelineGroup, AggregateOverviewCard,
     DownloadItemData, DownloadGroupData, DownloadPickEpisodeData, ShaderLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
-    DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow, HomeServerToggleRow,
+    DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow,
     PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
     PluginSettingField, PluginSurfaceNode, TrackItemData, DanmakuLineData,
     ChapterMarkData, DanmakuSearchHit, DanmakuEpisodeHit, ContextMenuAction,
@@ -129,7 +129,6 @@ export component MainWindow inherits Window {
     in-out property <[LibraryViewData]> home-libraries;
     in-out property <[HomeShelfData]> home-library-shelves;
     in-out property <[MediaItemData]> home-latest;
-    in-out property <[MediaItemData]> home-collections;
     // #55: 记住主浏览页滚动位置，进详情页返回后原位还原不跳顶
     in-out property <length> home-scroll-y: 0px;
     in-out property <length> library-scroll-y: 0px;
@@ -311,7 +310,6 @@ export component MainWindow inherits Window {
     in-out property <string> settings-core-status: "Go 核心层 + libmpv D3D11 零拷贝就绪";
     in-out property <int> pref-detail-blur: 20;
     in-out property <bool> pref-calendar-notify: true;
-    in-out property <[HomeServerToggleRow]> pref-home-servers;
     in-out property <bool> pref-cross-server-resume: true;
     in-out property <string> pref-hwdec-mode: "auto-safe";
     in-out property <string> pref-video-renderer: "gpu-next";
@@ -687,7 +685,6 @@ export component MainWindow inherits Window {
     pure callback settings-tab-matches(int, string) -> bool;
     callback set-detail-blur(int);
     callback set-calendar-notify(bool);
-    callback toggle-home-collections(string, bool);
     callback toggle-cross-server-resume-pref(bool);
     callback select-hwdec-pref(string);
     callback select-video-renderer-pref(string);
@@ -848,7 +845,6 @@ export component MainWindow inherits Window {
                 libraries: root.home-libraries;
                 library-shelves: root.home-library-shelves;
                 latest-items: root.home-latest;
-                collection-items: root.home-collections;
                 scroll-y <=> root.home-scroll-y;
                 open-item(id) => { root.open-item(id); }
                 play-item(id) => { root.play-item(id); }
@@ -1299,7 +1295,6 @@ export component MainWindow inherits Window {
                 theme-preset: root.theme-preset;
                 detail-blur: root.pref-detail-blur;
                 calendar-notify: root.pref-calendar-notify;
-                home-servers: root.pref-home-servers;
                 cross-server-resume: root.pref-cross-server-resume;
                 hwdec-mode: root.pref-hwdec-mode;
                 video-renderer: root.pref-video-renderer;
@@ -1449,7 +1444,6 @@ export component MainWindow inherits Window {
                 set-theme-preset(v) => { root.set-theme-preset(v); }
                 set-detail-blur(v) => { root.set-detail-blur(v); }
                 set-calendar-notify(v) => { root.set-calendar-notify(v); }
-                toggle-home-collections(s, v) => { root.toggle-home-collections(s, v); }
                 toggle-cross-server-resume(v) => { root.toggle-cross-server-resume-pref(v); }
                 select-hwdec(m) => { root.select-hwdec-pref(m); }
                 select-video-renderer(v) => { root.select-video-renderer-pref(v); }

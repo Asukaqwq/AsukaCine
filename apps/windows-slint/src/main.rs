@@ -1673,12 +1673,6 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
-        main_ui.on_toggle_home_collections(move |s, v| {
-            settings::toggle_home_server_collections(&c, s.into(), v);
-        });
-    }
-    {
-        let c = ctx.clone();
         main_ui.on_toggle_danmaku_pref(move |v| settings::set_danmaku_enabled(&c, v));
     }
     {

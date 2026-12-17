@@ -20,7 +20,6 @@ const HOME_RESUME_FRESH: Duration = Duration::from_secs(45);
 const HOME_VIEWS_FRESH: Duration = Duration::from_secs(300);
 const HOME_SHELF_FRESH: Duration = Duration::from_secs(300);
 const HOME_HERO_FRESH: Duration = Duration::from_secs(600);
-const HOME_COLLECTIONS_FRESH: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Default)]
 pub struct HeroSlideDto {
@@ -997,105 +996,6 @@ fn load_with_mode(ctx: &AppCtx, force_refresh: bool) {
                         ui.set_home_latest(to_slint_model(Vec::new()));
                     }
                 });
-            }
-        });
-    }
-
-    // 4. 精选合集(缓存秒开 + 后台慢拉更新)
-    {
-        let ctx = ctx.clone();
-        let sess = sess.clone();
-        let col_key = format!("{scope_id}|home:collections");
-        std::thread::spawn(move || {
-            let show_collections = ctx
-                .core
-                .prefs_get_home_settings(json!({}))
-                .ok()
-                .and_then(|v| v.get("collections_enabled").and_then(Value::as_bool))
-                .unwrap_or(true);
-            if !show_collections {
-                let ui_weak = ctx.ui.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_weak.upgrade() {
-                        ui.set_home_collections(to_slint_model(Vec::new()));
-                    }
-                });
-                return;
-            }
-            if images::current_generation(Scope::Home) != home_gen {
-                return;
-            }
-            let render_cols = |c: &AppCtx, s: &Session, res: &Value| {
-                let (items, urls) = json_array_to_media_items(res, &s.server, false);
-                let (prefilled, missing_urls) = split_prefilled_posters(items, urls, 330);
-                let ui_weak = c.ui.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_weak.upgrade() {
-                        ui.set_home_collections(build_prefilled_model(prefilled));
-                    }
-                });
-                if !missing_urls.is_empty() {
-                    patch_model_poster_scoped(
-                        c.ui.clone(),
-                        Scope::Home,
-                        Priority::Low,
-                        missing_urls,
-                        &c.core,
-                        330,
-                        |ui| ui.get_home_collections(),
-                    );
-                }
-            };
-
-            if !force_refresh {
-                if let Some(hit) = metacache::get(&col_key, HOME_COLLECTIONS_FRESH) {
-                    render_cols(&ctx, &sess, &hit.value);
-                    if !hit.is_fresh {
-                        let c_bg = ctx.clone();
-                        let s_bg = sess.clone();
-                        let ck = col_key.clone();
-                        let old_val = hit.value;
-                        metacache::schedule_bg_refresh(ck.clone(), Duration::from_millis(2000), move || {
-                            if let Ok(fresh) = c_bg.core.emby_list_collections(s_bg.to_args()) {
-                                metacache::put(&ck, fresh.clone());
-                                if fresh != old_val
-                                    && images::current_generation(Scope::Home) == home_gen
-                                {
-                                    let (items, urls) =
-                                        json_array_to_media_items(&fresh, &s_bg.server, false);
-                                    let (prefilled, missing_urls) =
-                                        split_prefilled_posters(items, urls, 330);
-                                    let ui_weak = c_bg.ui.clone();
-                                    let _ = slint::invoke_from_event_loop(move || {
-                                        if let Some(ui) = ui_weak.upgrade() {
-                                            ui.set_home_collections(build_prefilled_model(prefilled));
-                                        }
-                                    });
-                                    if !missing_urls.is_empty() {
-                                        patch_model_poster_scoped(
-                                            c_bg.ui.clone(),
-                                            Scope::Home,
-                                            Priority::Low,
-                                            missing_urls,
-                                            &c_bg.core,
-                                            330,
-                                            |ui| ui.get_home_collections(),
-                                        );
-                                    }
-                                }
-                            }
-                        });
-                    }
-                    return;
-                }
-            }
-
-            if let Ok(res) = ctx.core.emby_list_collections(sess.to_args()) {
-                if images::current_generation(Scope::Home) != home_gen {
-                    return;
-                }
-                metacache::put(&col_key, res.clone());
-                render_cols(&ctx, &sess, &res);
             }
         });
     }

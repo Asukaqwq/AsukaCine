@@ -1,6 +1,6 @@
 import {
     Theme, ShaderLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
-    DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow, HomeServerToggleRow
+    DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow
 } from "../tokens.slint";
 import {
     CinemaToggle, CinemaSlider, CinemaInput, SegmentedControl, PillChip, SmoothScroll
@@ -681,7 +681,6 @@ export component SettingsPage inherits Rectangle {
     in property <string> theme-preset: "dark";
     in property <int> detail-blur: 40;
     in property <bool> calendar-notify: true;
-    in property <[HomeServerToggleRow]> home-servers;
 
     // 1: 播放与字幕
     in property <string> hwdec-mode: "auto-safe";
@@ -864,7 +863,6 @@ export component SettingsPage inherits Rectangle {
     callback set-theme-preset(string);
     callback set-detail-blur(int);
     callback set-calendar-notify(bool);
-    callback toggle-home-collections(string, bool);
     callback toggle-cross-server-resume(bool);
     callback select-hwdec(string);
     callback select-video-renderer(string);
@@ -1256,35 +1254,6 @@ export component SettingsPage inherits Rectangle {
                                         CinemaToggle {
                                             checked: root.calendar-notify;
                                             toggled(v) => { root.set-calendar-notify(v); }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: start;
-                            SettingsPanel {
-                                title: "首页合集栏（按服务器独立开关）";
-                                description: "服务器无合集时自动隐藏";
-                                badge: root.home-servers.length + " 台服";
-
-                                if root.home-servers.length == 0: Text {
-                                    text: "尚未连接 Emby 服务器";
-                                    color: Theme.text-muted;
-                                    font-size: 13.5px;
-                                }
-
-                                for hs[idx] in root.home-servers: SettingRow {
-                                    title: hs.active ? (hs.name + "  ·  当前活跃") : hs.name;
-                                    subtitle: hs.enabled ? "首页显示合集栏" : "已隐藏合集栏";
-                                    divider: idx + 1 < root.home-servers.length;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        CinemaToggle {
-                                            checked: hs.enabled;
-                                            toggled(v) => { root.toggle-home-collections(hs.server, v); }
                                         }
                                     }
                                 }

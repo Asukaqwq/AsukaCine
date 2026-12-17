@@ -129,7 +129,6 @@ fun HomePage(nav: NavController) {
     var nextUp by keepState<Block<List<Item>>>("home.nextUp") { Block.Loading }
     var views by keepState<Block<List<View>>>("home.views") { Block.Loading }
     var latest by keepState<Map<String, List<Item>>>("home.latest") { emptyMap() }
-    var collections by keepState<Block<List<Item>>>("home.collections") { Block.Loading }
     var accounts by keepState<List<Account>>("home.accounts") { emptyList() }
     var reload by remember { mutableStateOf(0) }
     var forceTick by remember { mutableStateOf(0) }
@@ -185,11 +184,6 @@ fun HomePage(nav: NavController) {
                     nextUp = app.cachedBlock(
                         "home:nextup", 90_000L, "emby.listNextUp", args("limit" to 20), forceAll || reload > 0,
                     ) { fresh -> nextUp = Block.Ok(Item.list(fresh)) }.map { Item.list(it) }
-                }
-                launch {
-                    collections = app.cachedBlock(
-                        "home:collections", 900_000L, "emby.listCollections", null, forceAll,
-                    ) { fresh -> collections = Block.Ok(Item.list(fresh)) }.map { Item.list(it) }
                 }
                 launch { accounts = Account.list(app.block("account.listAccounts").valueOrNull) }
                 launch {
@@ -255,7 +249,7 @@ fun HomePage(nav: NavController) {
                        **清不掉当前 composition 手里的那几个 MutableState** —— 不打回去的话,
                        新服务器的数据到位之前,屏幕上摆的是上一台的媒体库。那是界面在撒谎。 */
                     hero = Block.Loading; resume = Block.Loading
-                    nextUp = Block.Loading; collections = Block.Loading
+                    nextUp = Block.Loading
                     views = Block.Loading; latest = emptyMap()
                     // ★ **必须等 refreshSession**:首页各块读的是新会话,
                     //   不等的话它们拿旧服务器的凭据去拉内容
@@ -335,7 +329,7 @@ fun HomePage(nav: NavController) {
                 )
             }
 
-            // 顺序:Hero → 继续观看 → 接下来看 → 媒体库 → 各库最新 → 合集(放最下面)
+            // 顺序:Hero → 继续观看 → 接下来看 → 媒体库 → 各库最新
             item("resume") {
                 RowBlock("继续观看", resume, thumb = true, app = app, open = open, menu = resumeMenu)
             }
@@ -374,9 +368,6 @@ fun HomePage(nav: NavController) {
             // 插件栏目排在官方栏目**后面**(D156:新装的追加到末尾)
             items(pluginSections, key = { "ps:" + it.str("plugin_id") + ":" + it.str("id") }) { sec ->
                 PluginHomeSection(sec, nav)
-            }
-            item("collections") {
-                RowBlock("合集", collections, thumb = false, app = app, open = open, menu = menu)
             }
             item("tail") { Spacer(Modifier.height(Sp.x26)) }
         }

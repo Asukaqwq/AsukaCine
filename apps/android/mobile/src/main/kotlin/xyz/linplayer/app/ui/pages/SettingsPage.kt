@@ -333,7 +333,7 @@ fun SettingsPage(nav: NavController) {
             item("g3") { GroupLabel("数据与账号") }
             item("p3") {
                 Panel(Modifier.padding(horizontal = Sp.x16)) {
-                    LpCell("跨服同步与偏好", sub = "跨服观影回传、首页合集栏目与通知", icon = LpIcons.sparkle,
+                    LpCell("跨服同步与偏好", sub = "跨服观影回传、通知与高级选项", icon = LpIcons.sparkle,
                         iconBg = androidx.compose.ui.graphics.Color(0xFF64D2FF)) {
                         nav.navigate(Route.SettingsSub("crossserver"))
                     }

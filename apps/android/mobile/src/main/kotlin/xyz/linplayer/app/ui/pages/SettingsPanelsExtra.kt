@@ -626,19 +626,17 @@ internal fun NetworkProxyPanel() {
 }
 
 /**
- * 跨服同步、首页栏目定制与全局杂项（均由 Go Core 与 Android 真实消费）。
+ * 跨服同步与全局杂项（均由 Go Core 与 Android 真实消费）。
  */
 @Composable
 internal fun CrossServerPanel() {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     var wb by remember { mutableStateOf<JsonObject?>(null) }
-    var home by remember { mutableStateOf<JsonObject?>(null) }
     var prefs by remember { mutableStateOf<JsonObject?>(null) }
 
     LaunchedEffect(Unit) {
         launch { wb = runCatching { app.call("prefs.getWritebackSettings") }.getOrNull().obj() }
-        launch { home = runCatching { app.call("prefs.getHomeSettings") }.getOrNull().obj() }
         launch { prefs = runCatching { app.call("prefs.getPrefs") }.getOrNull().obj() }
     }
 
@@ -676,7 +674,6 @@ internal fun CrossServerPanel() {
     }
 
     val rangeLabels = listOf("全部服务器" to "all", "仅初次" to "first", "仅最新" to "latest")
-    val homeServers = home?.get("servers").arr().mapNotNull { it.obj() }
     val calNotify = prefs?.let { if (it.containsKey("calendar_notify")) it.bool("calendar_notify") else true } ?: true
     val devMode = prefs.bool("dev_mode")
 
@@ -714,44 +711,6 @@ internal fun CrossServerPanel() {
                     switch = wbProg,
                     onSwitch = { saveWb(incProg = it) },
                 )
-            }
-        }
-
-        if (homeServers.isNotEmpty()) {
-            GroupLabel("首页「合集」栏目（按服务器）")
-            Panel(Modifier.padding(horizontal = Sp.x16)) {
-                homeServers.forEachIndexed { idx, srvObj ->
-                    if (idx > 0) Hairline()
-                    val srv = srvObj.str("server").orEmpty()
-                    val name = srvObj.str("name").orEmpty().ifBlank { srv }
-                    val enabled = srvObj.bool("enabled")
-                    LpCell(
-                        name,
-                        sub = if (srvObj.bool("active")) "当前活跃服务器" else srv,
-                        switch = enabled,
-                        onSwitch = { on ->
-                            scope.launch {
-                                runCatching {
-                                    app.call(
-                                        "prefs.setHomeSettings",
-                                        JsonObject(
-                                            mapOf(
-                                                "settings" to JsonObject(
-                                                    mapOf(
-                                                        "server" to JsonPrimitive(srv),
-                                                        "collections_enabled" to JsonPrimitive(on),
-                                                    )
-                                                )
-                                            )
-                                        ),
-                                    )
-                                }.onSuccess {
-                                    home = runCatching { app.call("prefs.getHomeSettings") }.getOrNull().obj()
-                                }.onFailure { app.report(it) }
-                            }
-                        },
-                    )
-                }
             }
         }
 
