@@ -351,12 +351,12 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
         let synced_dm = c.core.player_get_danmaku_style(json!({})).ok();
         let synced_sub = c.core.player_get_sub_style(json!({})).ok();
 
-        // 0ms 原地 patch 本地 MetaCache 并同步详情页进度与连播焦点，不再粗暴删掉整个首页书架与整季 291 集缓存
-        let patched_sync_meta = exit_sync.as_ref().filter(|s| !s.updates.is_empty()).map(|s| {
-            let seasons = crate::pages::detail::apply_playback_sync_if_open(&c, s);
-            let items: Vec<String> = s.updates.iter().map(|u| u.item_id.clone()).collect();
-            (seasons, items)
-        });
+        // 0ms 原地 patch 本地 MetaCache 并准备好 UI 补丁（先于 ui.show() 同步上屏，杜绝先闪旧画面）
+        let (ui_patch, focus_ep_hint) = exit_sync
+            .as_ref()
+            .filter(|s| !s.updates.is_empty())
+            .map(|s| crate::pages::detail::prepare_playback_sync(&c, s))
+            .unwrap_or((None, None));
         crate::pages::home::refresh_resume_only(&c);
         let c2 = c.clone();
         let ov_weak = c.overlay_ui.clone();
@@ -416,6 +416,9 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
                         ui.set_pref_sub_position(v.clamp(0.0, 150.0) as f32);
                     }
                 }
+                if let Some(patch) = ui_patch {
+                    crate::pages::detail::apply_playback_ui_patch(&ui, &c2, patch);
+                }
                 if remaining == 0 {
                     let _ = ui.show();
                     win_chrome::restore_and_focus(ui.window());
@@ -424,11 +427,7 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
                     }
                 }
                 if ui.get_current_route().as_str() == "detail" {
-                    if let Some((seasons, items)) = patched_sync_meta {
-                        crate::pages::detail::refresh_current_if_open_swr(&c2, seasons, items);
-                    } else {
-                        crate::pages::detail::refresh_current_if_open(&c2);
-                    }
+                    crate::pages::detail::reconcile_current_after_playback(&c2, focus_ep_hint);
                 }
             }
         });
@@ -4924,24 +4923,23 @@ impl PlayerController {
                 })
                 .unwrap_or_default();
             let has_emby = local_path.is_empty() && !played_item_id.is_empty();
-            let patched_sync_meta = if !wait_report && has_emby && !exit_sync.updates.is_empty() {
-                let seasons = crate::pages::detail::apply_playback_sync_if_open(ctx, &exit_sync);
-                let items: Vec<String> = exit_sync.updates.iter().map(|u| u.item_id.clone()).collect();
-                Some((seasons, items))
+            let (ui_patch, focus_ep_hint) = if !wait_report && has_emby && !exit_sync.updates.is_empty() {
+                crate::pages::detail::prepare_playback_sync(ctx, &exit_sync)
             } else {
-                None
+                (None, None)
             };
+            if let Some(patch) = ui_patch {
+                if let Some(ui) = ctx.ui.upgrade() {
+                    crate::pages::detail::apply_playback_ui_patch(&ui, ctx, patch);
+                }
+            }
 
             let c = ctx.clone();
             let h = std::thread::spawn(move || {
                 let _ = c.core.player_stop_playback(json!({ "pos": final_reported }));
-                // #3: 退播落盘后仅走后台 SWR 静默校对详情页与首页「继续观看」行，不删整季缓存、不重刷整页书架
+                // #3: 退播落盘后直接静默校对详情页（绝不走会重置按钮的 open_internal）与首页「继续观看」行
                 if !wait_report && has_emby {
-                    if let Some((seasons, items)) = patched_sync_meta {
-                        crate::pages::detail::refresh_current_if_open_swr(&c, seasons, items);
-                    } else {
-                        crate::pages::detail::refresh_current_if_open(&c);
-                    }
+                    crate::pages::detail::reconcile_current_after_playback(&c, focus_ep_hint);
                     crate::pages::home::refresh_resume_only(&c);
                 }
             });
