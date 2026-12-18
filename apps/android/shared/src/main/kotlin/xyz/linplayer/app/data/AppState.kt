@@ -70,6 +70,10 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
     private val _viewCoverEpoch = MutableStateFlow(0L)
     val viewCoverEpoch: StateFlow<Long> = _viewCoverEpoch.asStateFlow()
 
+    /** 最近一次播放进度/退播同步事件：供详情页从播放器返回时 0ms 精准同步当前集、进度与已看状态。 */
+    private val _lastPlayback = MutableStateFlow<PlaybackSyncEvent?>(null)
+    val lastPlayback: StateFlow<PlaybackSyncEvent?> = _lastPlayback.asStateFlow()
+
     fun bumpViewCoverEpoch() {
         _viewCoverEpoch.value += 1L
     }
@@ -288,15 +292,37 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
     }
 
     /**
-     * 退出播放后 0ms 原地乐观更新单集与整季分集进度，并将首页续播标记为待静默刷新；
-     * 绝不删除已缓存的整季几百集数据。
+     * 退出播放或切集后 0ms 原地乐观更新单集与整季分集进度，发出粘性 [lastPlayback] 事件，
+     * 并将首页续播标记为待静默刷新；绝不删除已缓存的整季几百集数据。
      */
-    fun updatePlaybackProgressLocal(itemId: String, seasonId: String?, posSecs: Double, durSecs: Double) {
+    fun updatePlaybackProgressLocal(
+        itemId: String,
+        seasonId: String?,
+        posSecs: Double,
+        durSecs: Double,
+        forcePlayed: Boolean = false,
+        seriesId: String? = null,
+    ): String? {
         val sc = cacheScope()
-        if (sc.isEmpty()) return
-        MetaCache.patchPlaybackProgress(sc, itemId, seasonId, posSecs, durSecs)
+        if (sc.isEmpty()) return seasonId
+        val resolvedSeason = MetaCache.patchPlaybackProgress(sc, itemId, seasonId, posSecs, durSecs, forcePlayed)
         MetaCache.markStale("$sc|home:resume")
         MetaCache.markStale("$sc|home:nextup")
+        val played = forcePlayed || (durSecs > 0.0 && posSecs >= durSecs * 0.90)
+        val effectivePos = if (played) 0.0 else posSecs.coerceAtLeast(0.0)
+        val resolvedSeries = seriesId?.takeIf { it.isNotBlank() }
+            ?: MetaCache.peekMem("$sc|detail_v1:$itemId", Long.MAX_VALUE)?.value?.obj()?.str("series_id")
+        val nextSeq = (_lastPlayback.value?.seq ?: 0L) + 1L
+        _lastPlayback.value = PlaybackSyncEvent(
+            seq = nextSeq,
+            itemId = itemId,
+            seasonId = resolvedSeason,
+            seriesId = resolvedSeries,
+            posSecs = effectivePos,
+            durSecs = durSecs,
+            played = played,
+        )
+        return resolvedSeason
     }
 
     /** 仅标记为陈旧（保留本地缓存秒显，后台静默刷新），不再删掉本地已缓存数据。 */
@@ -321,6 +347,17 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         else -> 1080
     }
 }
+
+@Immutable
+data class PlaybackSyncEvent(
+    val seq: Long,
+    val itemId: String,
+    val seasonId: String?,
+    val seriesId: String?,
+    val posSecs: Double,
+    val durSecs: Double,
+    val played: Boolean,
+)
 
 @Immutable data class Toast(val text: String, val kind: ToastKind)
 enum class ToastKind { Info, Ok, Error }

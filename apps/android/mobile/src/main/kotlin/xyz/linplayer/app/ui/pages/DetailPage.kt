@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -194,11 +195,15 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     var seasons by remember(route.itemId) { mutableStateOf(preSeasons) }
     var curSeason by remember(route.itemId) { mutableStateOf(preCurSeason) }
     var episodes by remember(route.itemId) { mutableStateOf(preEpisodes) }
-    // 原地切换分集状态：点击分集卡直接在当前详情页切换，不再压栈打开新详情页
-    var selectedEpId by remember(route.itemId) {
+    // 原地切换分集状态：点击分集卡直接在当前详情页切换，不再压栈打开新详情页；rememberSaveable 跨离屏保持
+    var selectedEpId by rememberSaveable(route.itemId) {
         mutableStateOf<String?>(if (route.type == "Episode") route.itemId else null)
     }
-    var epDetail by remember(route.itemId) { mutableStateOf<JsonObject?>(null) }
+    var epDetail by remember(route.itemId) {
+        val initEp = if (selectedEpId == null || selectedEpId == route.itemId) null
+        else app.peekCached("detail_v1:$selectedEpId")?.obj()
+        mutableStateOf(initEp)
+    }
     var epVersions by remember(route.itemId) { mutableStateOf<List<Version>>(emptyList()) }
     var similar by remember(route.itemId) { mutableStateOf(preSimilar) }
     var people by remember(route.itemId) {
@@ -218,9 +223,25 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     /** 「哪台服务器的哪条线路」。取不到线路表时只有服务器名 —— 也比「服务器线路」四个字强。 */
     var lineLabel by remember { mutableStateOf<String?>(null) }
     var reloadTick by remember(route.itemId) { mutableStateOf(0) }
+    var seenLibVer by rememberSaveable(route.itemId) { mutableStateOf(app.libraryVersion.value) }
+    var seenPbSeq by rememberSaveable(route.itemId) { mutableStateOf(app.lastPlayback.value?.seq ?: 0L) }
+    val curLibVer by app.libraryVersion.collectAsState()
+    val lastPb by app.lastPlayback.collectAsState()
 
+    // 订阅粘性 libraryVersion（防离屏期间错过 replay=0 的 invalidate 广播）+ 实时 invalidate 双保险
+    LaunchedEffect(curLibVer) {
+        if (curLibVer != seenLibVer) {
+            seenLibVer = curLibVer
+            reloadTick++
+        }
+    }
     LaunchedEffect(Unit) {
-        app.invalidate.collect { if (it == "library" || it == "all") reloadTick++ }
+        app.invalidate.collect {
+            if (it == "library" || it == "all") {
+                seenLibVer = app.libraryVersion.value
+                reloadTick++
+            }
+        }
     }
 
     // 详情 / 季 / 整季分集 / 媒体源 / 相似推荐全部走本地磁盘持久化 MetaCache + SWR：
@@ -373,6 +394,67 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     val activeEpId = if (isEpisodic) (selectedEpId ?: activeEp?.id) else null
     val switchingToOtherEp = isEpisodic && activeEpId != null && activeEpId != route.itemId
 
+    // 退出播放器返回详情页时，0ms 原地同步刚播完/连播切集后的当前集、断点进度与已看状态
+    LaunchedEffect(lastPb?.seq, episodes.isNotEmpty(), curSeason?.id) {
+        val ev = lastPb ?: return@LaunchedEffect
+        if (ev.seq == seenPbSeq) return@LaunchedEffect
+        val curSeriesId = d.str("series_id") ?: preSeriesId ?: route.itemId.takeIf { route.type == "Series" }
+        val belongsHere = ev.itemId == route.itemId ||
+            (isEpisodic && (
+                (ev.seriesId != null && curSeriesId != null && ev.seriesId == curSeriesId) ||
+                (ev.seasonId != null && curSeason?.id != null && ev.seasonId == curSeason?.id) ||
+                episodes.any { it.id == ev.itemId }
+            ))
+        if (!belongsHere) {
+            // 若页面主体尚未加载完且无法判断归属，等待详情/分集到位后再消费，避免误丢事件
+            if (detail is Block.Loading || (isEpisodic && episodes.isEmpty())) return@LaunchedEffect
+            seenPbSeq = ev.seq
+            return@LaunchedEffect
+        }
+        seenPbSeq = ev.seq
+
+        // 1) 原地更新当前内存里的分集列表进度与已看状态（0ms 生效）
+        if (isEpisodic && episodes.isNotEmpty()) {
+            episodes = episodes.map { ep ->
+                if (ep.id == ev.itemId) {
+                    ep.copy(
+                        resumeSecs = ev.posSecs,
+                        runtimeSecs = if (ep.runtimeSecs > 0.0) ep.runtimeSecs else ev.durSecs,
+                        played = if (ev.played) true else ep.played,
+                    )
+                } else ep
+            }
+        }
+
+        // 2) 若在播放器内切集/连播到了当前剧的另一集，自动把详情页焦点同步到最新观看的那一集
+        if (isEpisodic && ev.itemId != activeEpId && episodes.any { it.id == ev.itemId }) {
+            selectedEpId = ev.itemId
+            epDetail = app.peekCached("detail_v1:${ev.itemId}")?.obj()
+            played = ev.played
+        } else {
+            // 仍在当前集或电影：原地同步详情对象里的 resume_secs / played
+            fun patchLocalObj(o: JsonObject): JsonObject {
+                val m = o.toMutableMap()
+                m["resume_secs"] = kotlinx.serialization.json.JsonPrimitive(ev.posSecs)
+                if (ev.durSecs > 0.0 && !m.containsKey("runtime_secs")) {
+                    m["runtime_secs"] = kotlinx.serialization.json.JsonPrimitive(ev.durSecs)
+                }
+                if (ev.played) m["played"] = kotlinx.serialization.json.JsonPrimitive(true)
+                return JsonObject(m)
+            }
+            if (ev.itemId == route.itemId) {
+                detail.valueOrNull?.let { detail = Block.Ok(patchLocalObj(it)) }
+            }
+            if (ev.itemId == activeEpId && switchingToOtherEp) {
+                epDetail?.let { epDetail = patchLocalObj(it) }
+            }
+            if (ev.itemId == (activeEpId ?: route.itemId) && ev.played) {
+                played = true
+            }
+        }
+        reloadTick++
+    }
+
     // 原地切到另一集时，按本地持久化 MetaCache 异步刷新该集的详细简介与媒体源（不重刷剧集背景/海报/评分）
     LaunchedEffect(activeEpId, reloadTick) {
         val epId = activeEpId ?: return@LaunchedEffect
@@ -380,6 +462,12 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             epDetail = null
             epVersions = emptyList()
             return@LaunchedEffect
+        }
+        app.peekCached("detail_v1:$epId")?.obj()?.let { cached ->
+            if ((selectedEpId ?: activeEp?.id) == epId) {
+                epDetail = cached
+                played = cached.bool("played")
+            }
         }
         launch {
             val r = app.cachedBlock(
@@ -446,14 +534,10 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     val actionItemId = if (isEpisodic) (activeEpId ?: route.itemId) else route.itemId
     val favoriteTargetId = if (isEpisode) actionItemId else route.itemId
     if (switching) EmbySwitchSource(nav, actionItemId) { switching = false }
-    // 切换选中分集时同步已看/收藏状态；点「标已看/未看」后直接以 played 为唯一界面真值，避免被旧 epDetail 遮蔽
-    var epPlayedSyncedId by remember(route.itemId) { mutableStateOf<String?>(null) }
+    // 切换选中分集或退播后分集已看状态变化时同步已看图标
     LaunchedEffect(activeEpId, activeEp?.played) {
-        if (switchingToOtherEp && epPlayedSyncedId != activeEpId) {
-            epPlayedSyncedId = activeEpId
-            activeEp?.let { played = it.played }
-        } else if (!switchingToOtherEp) {
-            epPlayedSyncedId = null
+        if (isEpisodic && activeEp != null) {
+            played = activeEp.played
         }
     }
     LaunchedEffect(epDetail, isEpisode) {

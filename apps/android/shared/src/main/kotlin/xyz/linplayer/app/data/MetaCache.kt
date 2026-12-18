@@ -140,7 +140,8 @@ object MetaCache {
 
     /**
      * 退出播放时 0ms 原地乐观更新单集进度与已看状态（同时落盘），绝不删整季 291 集缓存。
-     * 仅标记 savedAtMs = 0L 供后续按 SWR 静默校验，避免退播回来闪烁骨架屏或全量重拉。
+     * 若未显式传入 [seasonId]，尝试从已缓存的 `detail_v1:$itemId` 中补全，避免分集列表漏更新。
+     * 返回实际命中的 seasonId（便于后续后台静默校对）。
      */
     fun patchPlaybackProgress(
         scopeKey: String,
@@ -148,9 +149,10 @@ object MetaCache {
         seasonId: String?,
         posSecs: Double,
         durSecs: Double,
-    ) {
-        if (scopeKey.isEmpty() || itemId.isEmpty()) return
-        val played = durSecs > 0.0 && posSecs >= durSecs * 0.90
+        forcePlayed: Boolean = false,
+    ): String? {
+        if (scopeKey.isEmpty() || itemId.isEmpty()) return seasonId
+        val played = forcePlayed || (durSecs > 0.0 && posSecs >= durSecs * 0.90)
         val effectivePos = if (played) 0.0 else posSecs.coerceAtLeast(0.0)
 
         fun patchItemObj(o: JsonObject): JsonObject {
@@ -163,10 +165,12 @@ object MetaCache {
             return JsonObject(m)
         }
 
-        // 1) 原地更新单集详情缓存（并回写磁盘）
+        // 1) 原地更新单集详情缓存（并回写磁盘），同时尽量解析出 season_id 兜底
         val detailKey = "$scopeKey|detail_v1:$itemId"
+        var resolvedSeason = seasonId?.takeIf { it.isNotBlank() }
         mem.get(detailKey)?.let { ent ->
             (ent.value as? JsonObject)?.let { o ->
+                if (resolvedSeason == null) resolvedSeason = o.str("season_id")?.takeIf { it.isNotBlank() }
                 put(detailKey, patchItemObj(o))
             }
         } ?: ioScope.launch {
@@ -175,8 +179,8 @@ object MetaCache {
         }
 
         // 2) 原地更新整季分集缓存里的那一集（保留其余几百集，0 删缓存）
-        if (!seasonId.isNullOrBlank()) {
-            val epsKey = "$scopeKey|season_eps_v1:$seasonId"
+        if (!resolvedSeason.isNullOrBlank()) {
+            val epsKey = "$scopeKey|season_eps_v1:$resolvedSeason"
             fun applyToSeasonArr(arr: JsonArray): JsonArray? {
                 var changed = false
                 val updated = arr.map { el ->
@@ -199,6 +203,7 @@ object MetaCache {
                 }
             }
         }
+        return resolvedSeason
     }
 
     /** 仅标记某缓存键为过期（保留旧数据秒显，下次进入走后台 SWR 静默刷新），不删除磁盘缓存。 */

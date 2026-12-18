@@ -215,7 +215,9 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var activeTitle by remember(route.itemId) { mutableStateOf(route.title) }
     var activeVersionId by remember(route.itemId) { mutableStateOf(route.versionId) }
     var activeSeasonId by remember(route.itemId) { mutableStateOf<String?>(null) }
+    var activeSeriesId by remember(route.itemId) { mutableStateOf<String?>(null) }
     var activeSeriesName by remember(route.itemId) { mutableStateOf<String?>(null) }
+    var exitCommitted by remember(route.itemId) { mutableStateOf(false) }
     var seasonEpisodes by remember(route.itemId) { mutableStateOf<List<xyz.linplayer.app.data.Item>>(emptyList()) }
     var switchingEpisode by remember(route.itemId) { mutableStateOf(false) }
     var pendingWatchedId by remember(route.itemId) { mutableStateOf<String?>(null) }
@@ -268,6 +270,23 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     val leave: () -> Unit = { leaving = true }
     LaunchedEffect(leaving) {
         if (!leaving) return@LaunchedEffect
+        // 先于 nav.popBackStack() 同步写入本地进度与播放事件，确保详情页退场动画第 1 帧即读到最新进度与当前集
+        if (!exitCommitted) {
+            val pos = clock.position.doubleValue
+            val dur = duration
+            val reported = if (dur > 0 && pos >= dur - 2) dur else pos
+            if (everMoved || reported > 0.5) {
+                exitCommitted = true
+                app.updatePlaybackProgressLocal(
+                    itemId = activeItemId,
+                    seasonId = activeSeasonId,
+                    posSecs = reported,
+                    durSecs = dur,
+                    seriesId = activeSeriesId,
+                )
+                app.notifyInvalidate("library")
+            }
+        }
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         delay(TurnSettleMs)
         nav.popBackStack()
@@ -316,6 +335,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         ).valueOrNull.obj() ?: return@LaunchedEffect
         val sid = detailObj.str("season_id")
         if (!sid.isNullOrBlank()) activeSeasonId = sid
+        val serId = detailObj.str("series_id")
+        if (!serId.isNullOrBlank()) activeSeriesId = serId
         val sName = detailObj.str("series_name")?.takeIf { it.isNotBlank() }
         if (sName != null) activeSeriesName = sName
         val epName = detailObj.str("name")?.takeIf { it.isNotBlank() }
@@ -347,7 +368,10 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     val latestNextEp by rememberUpdatedState(nextEp)
     val latestActiveId by rememberUpdatedState(activeItemId)
     val latestActiveSeason by rememberUpdatedState(activeSeasonId)
+    val latestActiveSeries by rememberUpdatedState(activeSeriesId)
     val latestDur by rememberUpdatedState(duration)
+    val latestEverMoved by rememberUpdatedState(everMoved)
+    val latestExitCommitted by rememberUpdatedState(exitCommitted)
 
     // 跳过片头 / 片尾状态提前声明，便于切集函数统一重置
     var introRange by remember(route.itemId) { mutableStateOf<ClosedFloatingPointRange<Double>?>(null) }
@@ -365,9 +389,26 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         if (markCurrentWatched) {
             pendingWatchedId = outgoingId
             pendingWatchedDur = duration
+            // 播完/跳过片尾自动连播切下一集时，0ms 原地把上一集标为已看并清零断点，退回详情页立刻亮绿勾
+            app.updatePlaybackProgressLocal(
+                itemId = outgoingId,
+                seasonId = activeSeasonId,
+                posSecs = duration,
+                durSecs = duration,
+                forcePlayed = true,
+                seriesId = activeSeriesId,
+            )
+            app.notifyInvalidate("library")
         } else if (outgoingPos > 2.0) {
             // 手动切集时先 0ms 原地更新本地缓存进度，再后台上报上一集断点
-            app.updatePlaybackProgressLocal(outgoingId, activeSeasonId, outgoingPos, duration)
+            app.updatePlaybackProgressLocal(
+                itemId = outgoingId,
+                seasonId = activeSeasonId,
+                posSecs = outgoingPos,
+                durSecs = duration,
+                seriesId = activeSeriesId,
+            )
+            app.notifyInvalidate("library")
             app.bg.launch {
                 runCatching { app.call("emby.reportProgress", args("pos" to outgoingPos, "paused" to true)) }
             }
@@ -726,10 +767,18 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             val finalDur = latestDur
             val finalId = latestActiveId
             val finalSeason = latestActiveSeason
+            val finalSeries = latestActiveSeries
             val finalReported = if (finalDur > 0 && finalPos >= finalDur - 2) finalDur else finalPos
-            // 0ms 原地乐观更新本地缓存里的单集进度与已看状态（不删整季 291 集缓存），退回详情页瞬间即显示最新进度
-            if (finalReported > 0.5) {
-                app.updatePlaybackProgressLocal(finalId, finalSeason, finalReported, finalDur)
+            // 兜底提交：若未通过 leave() 提前提交（例如系统关闭/通知栏停止），在 onDispose 时补写本地缓存
+            var resolvedSeason = finalSeason
+            if (!latestExitCommitted && (latestEverMoved || finalReported > 0.5)) {
+                resolvedSeason = app.updatePlaybackProgressLocal(
+                    itemId = finalId,
+                    seasonId = finalSeason,
+                    posSecs = finalReported,
+                    durSecs = finalDur,
+                    seriesId = finalSeries,
+                )
                 app.notifyInvalidate("library")
             }
             // ★ 走 app.bg 不走 scope:后者正在被取消,launch 出去的活一件都不跑
@@ -737,8 +786,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 runCatching {
                     app.call("player.stopPlayback", args("pos" to finalReported))
                 }
-                // 上报完成后仅标记首页续播待后台静默校对，不删整季分集本地缓存
-                app.invalidateItemMeta(finalId, null)
+                // 上报完成后标记单集与整季分集缓存为待后台 SWR 静默校对（不删本地缓存，0 闪烁）
+                app.invalidateItemMeta(finalId, resolvedSeason)
                 app.notifyInvalidate("library")
             }
         }
