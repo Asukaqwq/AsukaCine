@@ -144,6 +144,21 @@ pub struct PlayerLaunchPrefs {
     pub initial_subtitle: String,
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct PlaybackExitSyncItem {
+    pub item_id: String,
+    pub season_id: String,
+    pub series_id: String,
+    pub pos_secs: f64,
+    pub dur_secs: f64,
+    pub played: bool,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct PlaybackExitSync {
+    pub updates: Vec<PlaybackExitSyncItem>,
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PlayerLaunchSpec {
     pub mode: String, // "item" | "downloaded" | "local_file"
@@ -159,6 +174,8 @@ pub struct PlayerLaunchSpec {
     pub detail_season_episodes: Vec<super::detail::DetailEpisodeMeta>,
     #[serde(default)]
     pub init_prefs: Option<PlayerLaunchPrefs>,
+    #[serde(default)]
+    pub result_path: String,
 }
 
 impl PlayerLaunchSpec {
@@ -234,6 +251,7 @@ impl PlayerLaunchSpec {
                 .map(|v| v.clone())
                 .unwrap_or_default(),
             init_prefs,
+            result_path: String::new(),
         }
     }
 }
@@ -272,7 +290,10 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let spec_path = cache_dir.join(format!("launch_{}_{}.json", std::process::id(), nanos));
-    let raw = serde_json::to_vec(spec)?;
+    let result_path = cache_dir.join(format!("result_{}_{}.json", std::process::id(), nanos));
+    let mut spec_to_write = spec.clone();
+    spec_to_write.result_path = result_path.to_string_lossy().to_string();
+    let raw = serde_json::to_vec(&spec_to_write)?;
     std::fs::write(&spec_path, raw)?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--player-window").arg(&spec_path);
@@ -317,6 +338,12 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
         let remaining = ACTIVE_PLAYER_WINDOWS
             .fetch_sub(1, std::sync::atomic::Ordering::SeqCst)
             .saturating_sub(1);
+        // 读取独立播放子进程回传的切集/终态进度（供主进程 0ms 原地刷新本地缓存与详情页）
+        let exit_sync: Option<PlaybackExitSync> = std::fs::read(&result_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<PlaybackExitSync>(&bytes).ok());
+        let _ = std::fs::remove_file(&result_path);
+
         c.load_local_progress_from_disk();
         // 从 core 同步独立播放窗期间改动的音量/弹幕/字幕/跳过偏好回主进程，避免下次起播被旧快照覆盖
         let synced_prefs = c.core.prefs_get_prefs(json!({})).ok();
@@ -324,8 +351,13 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
         let synced_dm = c.core.player_get_danmaku_style(json!({})).ok();
         let synced_sub = c.core.player_get_sub_style(json!({})).ok();
 
-        c.invalidate_home_views_cache();
-        crate::pages::home::load_force(&c);
+        // 0ms 原地 patch 本地 MetaCache 并同步详情页进度与连播焦点，不再粗暴删掉整个首页书架与整季 291 集缓存
+        let patched_sync_meta = exit_sync.as_ref().filter(|s| !s.updates.is_empty()).map(|s| {
+            let seasons = crate::pages::detail::apply_playback_sync_if_open(&c, s);
+            let items: Vec<String> = s.updates.iter().map(|u| u.item_id.clone()).collect();
+            (seasons, items)
+        });
+        crate::pages::home::refresh_resume_only(&c);
         let c2 = c.clone();
         let ov_weak = c.overlay_ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
@@ -392,7 +424,11 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
                     }
                 }
                 if ui.get_current_route().as_str() == "detail" {
-                    crate::pages::detail::refresh_current_if_open(&c2);
+                    if let Some((seasons, items)) = patched_sync_meta {
+                        crate::pages::detail::refresh_current_if_open_swr(&c2, seasons, items);
+                    } else {
+                        crate::pages::detail::refresh_current_if_open(&c2);
+                    }
                 }
             }
         });
@@ -436,11 +472,15 @@ pub struct PlayerController {
     drawer_all_episodes: Arc<RwLock<Vec<DrawerEpisodeEntry>>>,
     /// 选集抽屉分页切换版本号，防旧页缩略图异步回调串页写入
     drawer_ep_gen: Arc<AtomicU64>,
+    /// 本次播放会话内经历的切集与退播进度记录（供主进程 0ms 原地同步详情页与本地缓存）
+    exit_sync_updates: Mutex<Vec<PlaybackExitSyncItem>>,
+    /// 独立播放窗退出时回传给主进程的轻量 JSON 路径
+    result_path: Mutex<Option<std::path::PathBuf>>,
 }
 
 impl PlayerController {
     pub fn new(ctx: &AppCtx, overlay: &PlayerOverlayWindow) -> Arc<Self> {
-        Self::new_inner(ctx, None, overlay, None)
+        Self::new_inner(ctx, None, overlay, None, None)
     }
 
     pub fn new_standalone(
@@ -448,8 +488,9 @@ impl PlayerController {
         host_ui: &PlayerHostWindow,
         overlay: &PlayerOverlayWindow,
         launch_prefs: Option<PlayerLaunchPrefs>,
+        result_path: Option<std::path::PathBuf>,
     ) -> Arc<Self> {
-        Self::new_inner(ctx, Some(host_ui.as_weak()), overlay, launch_prefs)
+        Self::new_inner(ctx, Some(host_ui.as_weak()), overlay, launch_prefs, result_path)
     }
 
     fn is_standalone(&self) -> bool {
@@ -473,6 +514,7 @@ impl PlayerController {
         host_ui: Option<slint::Weak<PlayerHostWindow>>,
         overlay: &PlayerOverlayWindow,
         launch_prefs: Option<PlayerLaunchPrefs>,
+        result_path: Option<std::path::PathBuf>,
     ) -> Arc<Self> {
         let ctrl = Arc::new(Self {
             host: Mutex::new(VideoSurfaceHost::new()),
@@ -528,6 +570,8 @@ impl PlayerController {
             stats_loop_running: Arc::new(AtomicBool::new(false)),
             drawer_all_episodes: Arc::new(RwLock::new(Vec::new())),
             drawer_ep_gen: Arc::new(AtomicU64::new(0)),
+            exit_sync_updates: Mutex::new(Vec::new()),
+            result_path: Mutex::new(result_path),
         });
 
         // 播放 / 暂停
@@ -857,6 +901,7 @@ impl PlayerController {
                     }
                 };
                 if let Some(tid) = target_id {
+                    ctrl_c.record_outgoing_episode_progress(&ctx, false);
                     ctrl_c.play_item(&ctx, tid);
                 } else {
                     ctx.toast(if delta > 0 { "已经是最后一集了" } else { "已经是第一集了" }, false);
@@ -868,6 +913,7 @@ impl PlayerController {
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_play_episode_id(move |id| {
                 let id_s: String = id.into();
+                ctrl_c.record_outgoing_episode_progress(&ctx, false);
                 ctrl_c.mark_active_drawer_episode(&ctx, &id_s);
                 ctrl_c.play_item(&ctx, id_s);
             });
@@ -2273,17 +2319,28 @@ impl PlayerController {
                     let c_eof = ctx_sub.clone();
                     let ctrl_eof = Arc::clone(&ctrl_c);
                     std::thread::spawn(move || {
+                        ctrl_eof.record_current_sync_item(dur, dur, true);
                         let _ = c_eof.core.emby_report_progress(json!({
                             "pos": dur,
                             "paused": true,
                         }));
-                        let next_id = {
+                        let (cur_id, next_id) = {
                             let act = ctrl_eof.active_item.read().unwrap();
-                            act.sibling_ids
+                            let nid = act
+                                .sibling_ids
                                 .iter()
                                 .position(|id| id == &act.item_id)
-                                .and_then(|p| act.sibling_ids.get(p + 1).cloned())
+                                .and_then(|p| act.sibling_ids.get(p + 1).cloned());
+                            (act.item_id.clone(), nid)
                         };
+                        if !cur_id.is_empty() {
+                            if let Some(sess) = c_eof.current_session() {
+                                let _ = c_eof.core.emby_set_played(sess.to_args_with(json!({
+                                    "item_id": cur_id,
+                                    "played": true,
+                                })));
+                            }
+                        }
                         if let Some(nid) = next_id {
                             let c2 = c_eof.clone();
                             let ctrl2 = Arc::clone(&ctrl_eof);
@@ -3631,14 +3688,28 @@ impl PlayerController {
                 });
             }
             SkipAction::NextEpisodeOutro => {
-                let next_id = {
+                let (cur_id, next_id) = {
                     let act = self.active_item.read().unwrap();
-                    act.sibling_ids
+                    let nid = act
+                        .sibling_ids
                         .iter()
                         .position(|id| id == &act.item_id)
-                        .and_then(|p| act.sibling_ids.get(p + 1).cloned())
+                        .and_then(|p| act.sibling_ids.get(p + 1).cloned());
+                    (act.item_id.clone(), nid)
                 };
                 if let Some(nid) = next_id {
+                    self.record_outgoing_episode_progress(ctx, true);
+                    if !cur_id.is_empty() {
+                        let c_mark = ctx.clone();
+                        std::thread::spawn(move || {
+                            if let Some(sess) = c_mark.current_session() {
+                                let _ = c_mark.core.emby_set_played(sess.to_args_with(json!({
+                                    "item_id": cur_id,
+                                    "played": true,
+                                })));
+                            }
+                        });
+                    }
                     ctx.toast(
                         if is_auto {
                             "已自动跳过片尾，切换下一集"
@@ -4587,10 +4658,99 @@ impl PlayerController {
         self.stop_inner(ctx, false);
     }
 
+    /// 记录某集在本次播放会话中的最新断点或已看状态（供切集与退播同步给主进程详情页）。
+    fn record_current_sync_item(&self, pos_secs: f64, dur_secs: f64, force_played: bool) {
+        let (local_path, item_id, season_id, series_id) = self
+            .active_item
+            .read()
+            .ok()
+            .map(|a| {
+                (
+                    a.local_path.clone(),
+                    a.item_id.clone(),
+                    a.season_id.clone(),
+                    a.series_id.clone(),
+                )
+            })
+            .unwrap_or_default();
+        if !local_path.is_empty() || item_id.is_empty() {
+            return;
+        }
+        let reported = if dur_secs > 0.0 && pos_secs >= dur_secs - 2.0 {
+            dur_secs
+        } else {
+            pos_secs.max(0.0)
+        };
+        let played = force_played || (dur_secs > 0.0 && reported >= dur_secs * 0.90);
+        if !played && reported <= 0.5 {
+            return;
+        }
+        let effective_pos = if played { 0.0 } else { reported };
+        if let Ok(mut list) = self.exit_sync_updates.lock() {
+            list.retain(|it| it.item_id != item_id);
+            list.push(PlaybackExitSyncItem {
+                item_id,
+                season_id,
+                series_id,
+                pos_secs: effective_pos,
+                dur_secs,
+                played,
+            });
+        }
+    }
+
+    /// 切集前保存上一集本地进度（手动切集顺手异步报一次断点，跳过片尾则直接标记已看）。
+    fn record_outgoing_episode_progress(&self, ctx: &AppCtx, mark_watched: bool) {
+        let (pos, dur) = {
+            let ck = self.clock.lock().unwrap();
+            (ck.base_pos, ck.duration)
+        };
+        if mark_watched {
+            self.record_current_sync_item(dur.max(pos), dur, true);
+            return;
+        }
+        if pos > 2.0 {
+            self.record_current_sync_item(pos, dur, false);
+            let c = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = c.core.emby_report_progress(json!({
+                    "pos": pos,
+                    "paused": true,
+                }));
+            });
+        }
+    }
+
+    /// 独立播放窗退出时把会话期间所有切集/终态进度原子写入 result_path 供主进程 0ms 读取。
+    fn flush_exit_sync_file(&self) {
+        let Some(path) = self.result_path.lock().ok().and_then(|g| g.clone()) else {
+            return;
+        };
+        let updates = self
+            .exit_sync_updates
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        if updates.is_empty() {
+            return;
+        }
+        let payload = PlaybackExitSync { updates };
+        if let Ok(bytes) = serde_json::to_vec(&payload) {
+            let tmp = path.with_extension("tmp");
+            if std::fs::write(&tmp, &bytes).is_ok() {
+                if std::fs::rename(&tmp, &path).is_err() {
+                    let _ = std::fs::remove_file(&path);
+                    let _ = std::fs::rename(&tmp, &path);
+                }
+            }
+        }
+    }
+
     /// 进程退出路径：同步等待停播上报落盘（避免还没报完进度进程就退了）。
     pub fn stop_for_exit(&self, ctx: &AppCtx) {
         let pending_pos = self.pending_exit_stop_pos.lock().unwrap().take();
         if self.is_standalone() {
+            self.flush_exit_sync_file();
             if let Some(pos) = pending_pos {
                 let _ = ctx
                     .core
@@ -4636,7 +4796,14 @@ impl PlayerController {
                 };
                 ctx.save_local_progress(&local_path, save_pos);
             }
-            *self.pending_exit_stop_pos.lock().unwrap() = Some(final_pos);
+            let final_reported = if final_dur > 0.0 && final_pos >= final_dur - 2.0 {
+                final_dur
+            } else {
+                final_pos
+            };
+            self.record_current_sync_item(final_reported, final_dur, false);
+            self.flush_exit_sync_file();
+            *self.pending_exit_stop_pos.lock().unwrap() = Some(final_reported);
         }
 
         self.with_host_window(ctx, |win| {
@@ -4743,13 +4910,38 @@ impl PlayerController {
             ui.invoke_focus_root();
         }
         if was_playing {
-            let c = ctx.clone();
+            let final_reported = if final_dur > 0.0 && final_pos >= final_dur - 2.0 {
+                final_dur
+            } else {
+                final_pos
+            };
+            self.record_current_sync_item(final_reported, final_dur, false);
+            let exit_sync = self
+                .exit_sync_updates
+                .lock()
+                .map(|mut g| PlaybackExitSync {
+                    updates: std::mem::take(&mut *g),
+                })
+                .unwrap_or_default();
             let has_emby = local_path.is_empty() && !played_item_id.is_empty();
+            let patched_sync_meta = if !wait_report && has_emby && !exit_sync.updates.is_empty() {
+                let seasons = crate::pages::detail::apply_playback_sync_if_open(ctx, &exit_sync);
+                let items: Vec<String> = exit_sync.updates.iter().map(|u| u.item_id.clone()).collect();
+                Some((seasons, items))
+            } else {
+                None
+            };
+
+            let c = ctx.clone();
             let h = std::thread::spawn(move || {
-                let _ = c.core.player_stop_playback(json!({ "pos": final_pos }));
-                // #3: 退播落盘后仅静默更新当前详情页与首页「继续观看」行，绝不重刷整个首页媒体库书架
+                let _ = c.core.player_stop_playback(json!({ "pos": final_reported }));
+                // #3: 退播落盘后仅走后台 SWR 静默校对详情页与首页「继续观看」行，不删整季缓存、不重刷整页书架
                 if !wait_report && has_emby {
-                    crate::pages::detail::refresh_current_if_open(&c);
+                    if let Some((seasons, items)) = patched_sync_meta {
+                        crate::pages::detail::refresh_current_if_open_swr(&c, seasons, items);
+                    } else {
+                        crate::pages::detail::refresh_current_if_open(&c);
+                    }
                     crate::pages::home::refresh_resume_only(&c);
                 }
             });

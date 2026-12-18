@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const MEM_MAX_ENTRIES: usize = 512;
-const DISK_MAX_BYTES: u64 = 48 * 1024 * 1024;
-const DISK_SWEEP_EVERY_BYTES: u64 = 6 * 1024 * 1024;
-const DEFAULT_MAX_STALE: Duration = Duration::from_secs(7 * 24 * 3600);
+const DISK_MAX_BYTES: u64 = 128 * 1024 * 1024;
+const DISK_SWEEP_EVERY_BYTES: u64 = 8 * 1024 * 1024;
+const DEFAULT_MAX_STALE: Duration = Duration::from_secs(180 * 24 * 3600);
 /// 后台慢拉更新任务间的默认间隔，避免静默刷新瞬间打满服务器连接或触发风控。
 const BG_MIN_INTERVAL: Duration = Duration::from_millis(240);
 
@@ -25,6 +25,7 @@ struct MemRecord {
     value: Value,
     updated_ms: u64,
     tick: u64,
+    force_stale: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -184,6 +185,7 @@ impl MetaCache {
                 value,
                 updated_ms,
                 tick,
+                force_stale: false,
             },
         );
     }
@@ -211,6 +213,7 @@ impl MetaCache {
                 let age = Duration::from_millis(age_ms);
                 if age <= max_stale {
                     let value = rec.value.clone();
+                    let force_stale = rec.force_stale;
                     st.tick += 1;
                     let tick = st.tick;
                     if let Some(r) = st.mem.get_mut(key) {
@@ -218,7 +221,7 @@ impl MetaCache {
                     }
                     return Some(CacheHit {
                         value,
-                        is_fresh: age <= fresh_ttl,
+                        is_fresh: !force_stale && age <= fresh_ttl,
                     });
                 } else {
                     st.mem.remove(key);
@@ -301,6 +304,101 @@ impl MetaCache {
                 std::thread::spawn(move || sweep_disk(&sweep_dir));
             }
         }
+    }
+
+    /// 仅标记缓存为陈旧（保留内存与磁盘数据供 0ms 秒显，下次读取走 SWR 后台静默校对）。
+    pub fn mark_stale(&self, key: &str) {
+        let dir = {
+            let mut st = self.state.lock().unwrap();
+            if let Some(rec) = st.mem.get_mut(key) {
+                rec.force_stale = true;
+                return;
+            }
+            st.dir.clone()
+        };
+        let path = file_for(&dir, key);
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(rec) = serde_json::from_str::<DiskRecord>(&raw) {
+                if rec.k == key {
+                    if let Ok(mut st) = self.state.lock() {
+                        Self::insert_mem_locked(&mut st, key.to_string(), rec.v, rec.ts);
+                        if let Some(m) = st.mem.get_mut(key) {
+                            m.force_stale = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 0ms 原地乐观更新单集详情与整季分集缓存里的播放进度/已看状态（同时落盘，不删整季缓存）。
+    /// 若未显式传 `season_id`，尝试从已缓存的 `detail_v4:{item_id}` 自动补全，并返回解析到的 `season_id`。
+    pub fn patch_playback_progress(
+        &self,
+        scope: &str,
+        item_id: &str,
+        season_id: Option<&str>,
+        pos_secs: f64,
+        dur_secs: f64,
+        force_played: bool,
+    ) -> Option<String> {
+        if scope.is_empty() || item_id.is_empty() {
+            return season_id.map(|s| s.to_string());
+        }
+        let played = force_played || (dur_secs > 0.0 && pos_secs >= dur_secs * 0.90);
+        let effective_pos = if played { 0.0 } else { pos_secs.max(0.0) };
+
+        let patch_obj = |obj: &mut serde_json::Map<String, Value>| {
+            obj.insert("resume_secs".to_string(), serde_json::json!(effective_pos));
+            if dur_secs > 0.0 && !obj.contains_key("runtime_secs") {
+                obj.insert("runtime_secs".to_string(), serde_json::json!(dur_secs));
+            }
+            if played {
+                obj.insert("played".to_string(), Value::Bool(true));
+            }
+        };
+
+        let mut resolved_season = season_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+
+        let detail_key = format!("{scope}|detail_v4:{item_id}");
+        if let Some(hit) = self.get(&detail_key, Duration::MAX, DEFAULT_MAX_STALE) {
+            if let Value::Object(mut obj) = hit.value {
+                if resolved_season.is_none() {
+                    resolved_season = obj
+                        .get("season_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string());
+                }
+                patch_obj(&mut obj);
+                self.put(&detail_key, Value::Object(obj));
+            }
+        }
+
+        if let Some(ref sid) = resolved_season {
+            let eps_key = format!("{scope}|eps_v3:{sid}");
+            if let Some(hit) = self.get(&eps_key, Duration::MAX, DEFAULT_MAX_STALE) {
+                if let Value::Array(mut arr) = hit.value {
+                    let mut changed = false;
+                    for el in &mut arr {
+                        if let Value::Object(obj) = el {
+                            if obj.get("id").and_then(Value::as_str) == Some(item_id) {
+                                patch_obj(obj);
+                                changed = true;
+                            }
+                        }
+                    }
+                    if changed {
+                        self.put(&eps_key, Value::Array(arr));
+                    }
+                }
+            }
+        }
+        resolved_season
     }
 
     pub fn invalidate(&self, key: &str) {
@@ -439,6 +537,32 @@ pub fn put(key: &str, value: Value) {
     }
 }
 
+pub fn mark_stale(key: &str) {
+    if let Some(c) = global() {
+        c.mark_stale(key);
+    }
+}
+
+pub fn patch_playback_progress(
+    scope: &str,
+    item_id: &str,
+    season_id: Option<&str>,
+    pos_secs: f64,
+    dur_secs: f64,
+    force_played: bool,
+) -> Option<String> {
+    global()
+        .and_then(|c| {
+            c.patch_playback_progress(scope, item_id, season_id, pos_secs, dur_secs, force_played)
+        })
+        .or_else(|| {
+            season_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        })
+}
+
 pub fn invalidate(key: &str) {
     if let Some(c) = global() {
         c.invalidate(key);
@@ -550,6 +674,45 @@ mod tests {
             elapsed >= Duration::from_millis(50),
             "background refreshes must be gently paced, got {elapsed:?}"
         );
+        mc.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn patches_playback_progress_in_place_and_marks_stale_without_deleting() {
+        let dir = temp_dir("patch_progress");
+        let mc = MetaCache::new(dir.clone(), Duration::from_millis(10));
+        mc.put(
+            "acct|detail_v4:ep1",
+            json!({"id": "ep1", "season_id": "s1", "runtime_secs": 1500.0, "resume_secs": 60.0, "played": false}),
+        );
+        mc.put(
+            "acct|eps_v3:s1",
+            json!([
+                {"id": "ep1", "runtime_secs": 1500.0, "resume_secs": 60.0, "played": false},
+                {"id": "ep2", "runtime_secs": 1500.0, "resume_secs": 0.0, "played": false}
+            ]),
+        );
+
+        let sid = mc.patch_playback_progress("acct", "ep1", None, 420.0, 1500.0, false);
+        assert_eq!(sid.as_deref(), Some("s1"));
+        let d = mc.get("acct|detail_v4:ep1", Duration::from_secs(60), DEFAULT_MAX_STALE).unwrap();
+        assert_eq!(d.value["resume_secs"], 420.0);
+        assert_eq!(d.value["played"], false);
+
+        let eps = mc.get("acct|eps_v3:s1", Duration::from_secs(60), DEFAULT_MAX_STALE).unwrap();
+        assert_eq!(eps.value[0]["resume_secs"], 420.0);
+        assert_eq!(eps.value[1]["resume_secs"], 0.0);
+
+        // 播完标记已看并清零断点，且 mark_stale 保留缓存不删除
+        let _ = mc.patch_playback_progress("acct", "ep1", Some("s1"), 1500.0, 1500.0, true);
+        mc.mark_stale("acct|eps_v3:s1");
+        let eps2 = mc.get("acct|eps_v3:s1", Duration::from_secs(600), DEFAULT_MAX_STALE).unwrap();
+        assert!(!eps2.is_fresh);
+        assert_eq!(eps2.value[0]["played"], true);
+        assert_eq!(eps2.value[0]["resume_secs"], 0.0);
+        assert_eq!(eps2.value.as_array().unwrap().len(), 2);
+
         mc.shutdown();
         let _ = fs::remove_dir_all(&dir);
     }

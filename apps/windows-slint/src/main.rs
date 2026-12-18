@@ -165,8 +165,18 @@ fn run_player_window_mode(core: CoreClient, data_dir: PathBuf, spec_path: PathBu
         });
     }
 
-    let player_ctrl =
-        PlayerController::new_standalone(&ctx, &host_ui, &overlay_ui, spec.init_prefs.clone());
+    let result_path = if spec.result_path.is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(&spec.result_path))
+    };
+    let player_ctrl = PlayerController::new_standalone(
+        &ctx,
+        &host_ui,
+        &overlay_ui,
+        spec.init_prefs.clone(),
+        result_path,
+    );
     {
         let c = ctx.clone();
         let ctrl_ev = player_ctrl.clone();

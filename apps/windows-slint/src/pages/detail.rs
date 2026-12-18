@@ -532,12 +532,12 @@ fn fetch_season_episodes_cached(
 }
 
 pub fn open(ctx: &AppCtx, item_id: String, from_route: &str) {
-    open_internal(ctx, item_id, from_route, None, false);
+    open_internal(ctx, item_id, from_route, None, None, false);
 }
 
 /// 从返回栈弹回上一部详情页（不再压栈）。
 pub fn open_from_history(ctx: &AppCtx, item_id: String) {
-    open_internal(ctx, item_id, "", None, false);
+    open_internal(ctx, item_id, "", None, None, false);
 }
 
 fn open_internal(
@@ -545,6 +545,7 @@ fn open_internal(
     item_id: String,
     from_route: &str,
     preserve_season: Option<String>,
+    preferred_focus_ep: Option<String>,
     preserve_scroll: bool,
 ) {
     let Some(sess) = ctx.current_session() else {
@@ -712,7 +713,7 @@ fn open_internal(
 
         // 统一详情页架构：彻底取消独立的「集详情页」。
         // 从首页继续观看/搜索/日历点进单集时，自动定位到其所属父剧集详情页，并聚焦该季与该集。
-        let mut focus_episode_id: Option<String> = None;
+        let mut focus_episode_id: Option<String> = preferred_focus_ep;
         let mut focus_season_id: Option<String> = None;
         let mut effective_item_id = item_id.clone();
         let d = if str_field(&initial, "type_") == "Episode" {
@@ -2945,6 +2946,215 @@ fn parse_movie_parts(
     (eps, urls)
 }
 
+/// 退播 0ms 本地乐观同步：原地更新 MetaCache（单集 + 整季分集）并立刻刷新当前详情页的进度条、已看状态与连播焦点集。
+/// 返回本次涉及的 season_id 列表，供后续 SWR 后台静默校对使用（绝不删除整季缓存）。
+pub fn apply_playback_sync_if_open(
+    ctx: &AppCtx,
+    sync: &super::player::PlaybackExitSync,
+) -> Vec<String> {
+    if sync.updates.is_empty() {
+        return Vec::new();
+    }
+    let mut touched_seasons: Vec<String> = Vec::new();
+    if let Some(sess) = ctx.current_session() {
+        let scope = sess.cache_scope();
+        for u in &sync.updates {
+            let sid = if u.season_id.is_empty() {
+                None
+            } else {
+                Some(u.season_id.as_str())
+            };
+            if let Some(resolved) = metacache::patch_playback_progress(
+                &scope,
+                &u.item_id,
+                sid,
+                u.pos_secs,
+                u.dur_secs,
+                u.played,
+            ) {
+                if !touched_seasons.contains(&resolved) {
+                    touched_seasons.push(resolved);
+                }
+            }
+        }
+        metacache::mark_stale(&format!("{scope}|home:resume"));
+        metacache::mark_stale(&format!("{scope}|home:nextup"));
+    }
+
+    // 1) 原地更新当前详情页内存里的整季分集列表（含切集/连播经过的多集）并计算最新焦点集
+    let mut matched_episode_list = false;
+    let mut next_focus: Option<(String, String, String, i32)> = None;
+    let last_upd = sync.updates.last().cloned();
+    {
+        if let Ok(mut all) = ctx.detail_all_episodes.write() {
+            if !all.is_empty() {
+                let mut updated_map = std::collections::HashMap::<&str, &super::player::PlaybackExitSyncItem>::new();
+                for u in &sync.updates {
+                    updated_map.insert(u.item_id.as_str(), u);
+                }
+                for (dto, _) in all.iter_mut() {
+                    if let Some(u) = updated_map.get(dto.id.as_str()) {
+                        matched_episode_list = true;
+                        dto.played = if u.played { true } else { dto.played };
+                        dto.progress = if u.played {
+                            0.0
+                        } else if u.dur_secs > 0.0 && u.pos_secs > 0.0 {
+                            (u.pos_secs / u.dur_secs).clamp(0.0, 1.0) as f32
+                        } else {
+                            dto.progress
+                        };
+                    }
+                }
+                if matched_episode_list {
+                    // 确定焦点集：最后看的集未看完 → 聚焦它；刚看完 → 优先跳到该集后面的下一未看集
+                    let focus_idx = last_upd.as_ref().and_then(|last| {
+                        let idx = all.iter().position(|(d, _)| d.id == last.item_id)?;
+                        if !last.played {
+                            Some(idx)
+                        } else {
+                            all.iter()
+                                .enumerate()
+                                .skip(idx + 1)
+                                .find(|(_, (d, _))| !d.played)
+                                .map(|(i, _)| i)
+                                .or(Some(idx))
+                        }
+                    });
+                    if let Some(fidx) = focus_idx {
+                        for (i, (dto, _)) in all.iter_mut().enumerate() {
+                            dto.current = i == fidx;
+                        }
+                        let target = &all[fidx].0;
+                        let cta = format_episode_cta(&target.index_label, target.progress, target.played);
+                        let play_sub = last_upd
+                            .as_ref()
+                            .filter(|l| l.item_id == target.id && !l.played && l.pos_secs > 10.0)
+                            .map(|l| format!("上次播放到: {}", super::fmt_clock(l.pos_secs)))
+                            .unwrap_or_default();
+                        let page = (fidx / EP_PAGE_SIZE) as i32;
+                        next_focus = Some((target.id.clone(), cta, play_sub, page));
+                    }
+                }
+            }
+        }
+    }
+
+    if matched_episode_list {
+        if let Some((ref tid, ref cta, ref play_sub, target_page)) = next_focus {
+            bind_tracks_to_item(ctx, tid);
+            let (safe_page, total, slice_gen, prefilled, missing) =
+                slice_episode_page(ctx, target_page);
+            let ui_weak = ctx.ui.clone();
+            let tid_ui = tid.clone();
+            let cta_ui = cta.clone();
+            let sub_ui = play_sub.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    if ui.get_current_route().as_str() == "detail" {
+                        ui.set_detail_episodes(build_prefilled_episodes(prefilled));
+                        ui.set_detail_episodes_total(total as i32);
+                        ui.set_detail_ep_page(safe_page);
+                        ui.set_detail_play_target_id(tid_ui.into());
+                        ui.set_detail_play_cta(cta_ui.into());
+                        ui.set_detail_play_sub(sub_ui.into());
+                    }
+                }
+            });
+            if !missing.is_empty() {
+                patch_episode_thumbs(ctx, slice_gen, missing);
+            }
+        }
+    } else if let Some(last) = last_upd {
+        // 电影或单条目：0ms 原地刷新进度条、已看状态与播放按钮断点提示
+        let ui_weak = ctx.ui.clone();
+        let prog = if last.played {
+            0.0
+        } else if last.dur_secs > 0.0 && last.pos_secs > 0.0 {
+            (last.pos_secs / last.dur_secs).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        let (cta, sub) = if !last.played && last.pos_secs > 10.0 {
+            (
+                "继续播放".to_string(),
+                format!("上次播放到: {}", super::fmt_clock(last.pos_secs)),
+            )
+        } else {
+            ("立即播放".to_string(), String::new())
+        };
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                if ui.get_current_route().as_str() == "detail"
+                    && ui.get_detail_item_id().as_str() == last.item_id
+                {
+                    ui.set_detail_is_played(last.played);
+                    ui.set_detail_progress(prog);
+                    ui.set_detail_play_cta(cta.into());
+                    ui.set_detail_play_sub(sub.into());
+                }
+            }
+        });
+    }
+
+    touched_seasons
+}
+
+/// 退播后后台 SWR 静默校对：仅标旧（绝不删整季缓存），随后无感向 Emby 拉取真实状态校对。
+pub fn refresh_current_if_open_swr(
+    ctx: &AppCtx,
+    season_ids: Vec<String>,
+    item_ids: Vec<String>,
+) {
+    let ctx_ui = ctx.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(ui) = ctx_ui.ui.upgrade() else {
+            return;
+        };
+        if ui.get_current_route().as_str() != "detail" {
+            return;
+        }
+        let item_id = ui.get_detail_item_id().to_string();
+        if item_id.is_empty() {
+            return;
+        }
+        let cur_season = ui.get_detail_active_season().to_string();
+        if !cur_season.is_empty() {
+            super::set_active_detail_season(&cur_season);
+        }
+        if let Some(sess) = ctx_ui.current_session() {
+            let scope = sess.cache_scope();
+            metacache::mark_stale(&format!("{scope}|detail_v4:{item_id}"));
+            for iid in &item_ids {
+                if !iid.is_empty() {
+                    metacache::mark_stale(&format!("{scope}|detail_v4:{iid}"));
+                }
+            }
+            if !cur_season.is_empty() {
+                metacache::mark_stale(&format!("{scope}|eps_v3:{cur_season}"));
+            }
+            for sid in &season_ids {
+                if !sid.is_empty() {
+                    metacache::mark_stale(&format!("{scope}|eps_v3:{sid}"));
+                }
+            }
+            metacache::mark_stale(&format!("{scope}|home:resume"));
+            metacache::mark_stale(&format!("{scope}|home:nextup"));
+        }
+        let cur_target = ui.get_detail_play_target_id().to_string();
+        let focus_ep_hint = if !cur_target.is_empty() && cur_target != item_id {
+            Some(cur_target)
+        } else {
+            None
+        };
+        let keep_season = if cur_season.is_empty() {
+            None
+        } else {
+            Some(cur_season)
+        };
+        open_internal(&ctx_ui, item_id, "detail", keep_season, focus_ep_hint, true);
+    });
+}
+
 /// #3: 退出播放页或 F5 刷新时，如果当前停留在详情页则作废对应季缓存并原地静默刷新（保留滚动位置与当前季）。
 pub fn refresh_current_if_open(ctx: &AppCtx) {
     let ctx_ui = ctx.clone();
@@ -2971,7 +3181,7 @@ pub fn refresh_current_if_open(ctx: &AppCtx) {
         } else {
             Some(cur_season)
         };
-        open_internal(&ctx_ui, item_id, "detail", keep_season, true);
+        open_internal(&ctx_ui, item_id, "detail", keep_season, None, true);
     });
 }
 
