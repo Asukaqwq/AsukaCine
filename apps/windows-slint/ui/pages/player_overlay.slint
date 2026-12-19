@@ -643,6 +643,15 @@ export component PlayerOverlayWindow inherits Window {
     in-out property <[StreamChoiceData]> version-choices;
     in-out property <[ServerLineItem]> drawer-lines;
     in-out property <[InterpLevelData]> drawer-interp-levels;
+    in-out property <string> drawer-interp-current: "off";
+    in-out property <string> drawer-interp-summary: "";
+    in-out property <bool> drawer-interp-has-frayxel: false;
+    in-out property <string> drawer-interp-tab: "";
+    in-out property <string> drawer-interp-fxfg-mode: "fxfg";
+    in-out property <string> drawer-interp-fps-2x: "";
+    in-out property <string> drawer-interp-fps-3x: "";
+    in-out property <string> drawer-interp-fps-4x: "";
+    in-out property <string> drawer-interp-hint: "";
     in-out property <string> drawer-interp-custom-algo: "drba";
     in-out property <string> drawer-interp-custom-fps: "120";
     in-out property <string> drawer-interp-custom-active: "";
@@ -2304,109 +2313,282 @@ export component PlayerOverlayWindow inherits Window {
                         }
 
                         if root.drawer-interp-levels.length > 0: VerticalLayout {
-                            spacing: 8px;
-                            Text { text: "GPU 视频补帧"; color: #8E929E; font-size: 11.5px; font-weight: 600; }
-                            DrawerGroupCard {
-                                VerticalLayout {
-                                    padding: 4px;
-                                    spacing: 2px;
-                                    for lv in root.drawer-interp-levels: DrawerListRow {
-                                        label: lv.requires-runtime && lv.group != "" ? (lv.group + " · " + lv.name) : lv.name;
-                                        badge: lv.note;
-                                        icon: @image-url("../icons/speed.svg");
-                                        has-icon: true;
-                                        active: lv.selected;
-                                        clicked => { root.select-interp(lv.id); }
-                                        hovered-move => { root.pointer-activity(); }
-                                    }
+                            property <string> eff-tab: (root.drawer-interp-tab == "fxfg" && root.drawer-interp-has-frayxel)
+                                ? "fxfg"
+                                : (root.drawer-interp-tab == "rife" ? "rife" : "drba");
+                            property <string> active-algo: eff-tab == "fxfg" ? root.drawer-interp-fxfg-mode : eff-tab;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text { text: "GPU 视频补帧"; color: #8E929E; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                                if root.drawer-interp-summary != "": Text {
+                                    text: root.drawer-interp-summary;
+                                    color: #82B1FF;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
                                 }
                             }
-
                             DrawerGroupCard {
-                                background: root.drawer-interp-custom-active != "" ? #4E7EF222 : #FFFFFF0B;
                                 VerticalLayout {
-                                    padding: 12px;
-                                    spacing: 8px;
-                                    HorizontalLayout {
-                                        spacing: 6px;
-                                        Text {
-                                            text: "自定义目标帧率";
-                                            color: #FFFFFF;
-                                            font-size: 12.5px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                            horizontal-stretch: 1;
-                                        }
-                                        if root.drawer-interp-custom-active != "": Text {
-                                            text: root.drawer-interp-custom-active;
-                                            color: #82B1FF;
-                                            font-size: 11px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                        }
-                                    }
+                                    padding: 10px;
+                                    spacing: 9px;
+
+                                    // 1) 基础模式（关闭 / 原生平滑）
                                     HorizontalLayout {
                                         spacing: 6px;
                                         OsdChipBtn {
-                                            label: "DRBA · 动画";
-                                            active: root.drawer-interp-custom-algo == "drba";
-                                            btn-height: 28px;
+                                            label: "关闭补帧";
+                                            btn-height: 30px;
                                             horizontal-stretch: 1;
-                                            clicked => { root.drawer-interp-custom-algo = "drba"; }
+                                            active: root.drawer-interp-current == "off" || root.drawer-interp-current == "";
+                                            clicked => { root.select-interp("off"); }
                                             hovered-move => { root.pointer-activity(); }
                                         }
                                         OsdChipBtn {
-                                            label: "RIFE · 通用";
-                                            active: root.drawer-interp-custom-algo == "rife";
-                                            btn-height: 28px;
+                                            label: "原生平滑（免下载）";
+                                            btn-height: 30px;
                                             horizontal-stretch: 1;
-                                            clicked => { root.drawer-interp-custom-algo = "rife"; }
+                                            active: root.drawer-interp-current == "mpv_smooth";
+                                            clicked => { root.select-interp("mpv_smooth"); }
                                             hovered-move => { root.pointer-activity(); }
                                         }
                                     }
+
+                                    Rectangle { height: 1px; background: #FFFFFF10; }
+
+                                    // 2) 引擎头行（查看 Frayxel 时内联标准/性能热切）
                                     HorizontalLayout {
-                                        spacing: 6px;
+                                        alignment: space-between;
+                                        Text { text: "补帧引擎"; color: #8E929E; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                        if eff-tab == "fxfg": HorizontalLayout {
+                                            spacing: 4px;
+                                            OsdChipBtn {
+                                                label: "标准";
+                                                btn-height: 22px;
+                                                active: root.drawer-interp-fxfg-mode != "fxfgp";
+                                                clicked => {
+                                                    root.drawer-interp-fxfg-mode = "fxfg";
+                                                    if root.drawer-interp-current == "fxfgp_2" { root.select-interp("fxfg_2"); }
+                                                    else if root.drawer-interp-current == "fxfgp_3" { root.select-interp("fxfg_3"); }
+                                                    else if root.drawer-interp-current == "fxfgp_4" { root.select-interp("fxfg_4"); }
+                                                }
+                                                hovered-move => { root.pointer-activity(); }
+                                            }
+                                            OsdChipBtn {
+                                                label: "性能";
+                                                btn-height: 22px;
+                                                active: root.drawer-interp-fxfg-mode == "fxfgp";
+                                                clicked => {
+                                                    root.drawer-interp-fxfg-mode = "fxfgp";
+                                                    if root.drawer-interp-current == "fxfg_2" { root.select-interp("fxfgp_2"); }
+                                                    else if root.drawer-interp-current == "fxfg_3" { root.select-interp("fxfgp_3"); }
+                                                    else if root.drawer-interp-current == "fxfg_4" { root.select-interp("fxfgp_4"); }
+                                                }
+                                                hovered-move => { root.pointer-activity(); }
+                                            }
+                                        }
+                                    }
+
+                                    // 3) 引擎标签行（与实心选中态区分，运行中的引擎带蓝点）
+                                    HorizontalLayout {
+                                        spacing: 5px;
+                                        if root.drawer-interp-has-frayxel: Rectangle {
+                                            property <bool> viewing: eff-tab == "fxfg";
+                                            property <bool> running: root.drawer-interp-current == "fxfg_2" || root.drawer-interp-current == "fxfg_3" || root.drawer-interp-current == "fxfg_4"
+                                                || root.drawer-interp-current == "fxfgp_2" || root.drawer-interp-current == "fxfgp_3" || root.drawer-interp-current == "fxfgp_4";
+                                            height: 28px;
+                                            horizontal-stretch: 1;
+                                            border-radius: 8px;
+                                            background: viewing ? #FFFFFF22 : (fx-ta.has-hover ? #FFFFFF16 : #FFFFFF0E);
+                                            border-width: 1px;
+                                            border-color: viewing ? #82B1FF88 : transparent;
+                                            animate background { duration: 110ms; }
+                                            HorizontalLayout {
+                                                alignment: center;
+                                                spacing: 5px;
+                                                if running: VerticalLayout {
+                                                    alignment: center;
+                                                    Rectangle { width: 5px; height: 5px; border-radius: 2.5px; background: #82B1FF; }
+                                                }
+                                                Text {
+                                                    text: "Frayxel";
+                                                    color: viewing ? #FFFFFF : #C6CBD6;
+                                                    font-size: 11.5px;
+                                                    font-weight: viewing ? 600 : 500;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            fx-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.drawer-interp-tab = "fxfg"; }
+                                                pointer-event(ev) => { if ev.kind == PointerEventKind.move { root.pointer-activity(); } }
+                                            }
+                                        }
                                         Rectangle {
-                                            height: 32px;
+                                            property <bool> viewing: eff-tab == "drba";
+                                            property <bool> running: root.drawer-interp-current == "drba_2" || root.drawer-interp-current == "drba_3" || root.drawer-interp-current == "drba_4"
+                                                || (root.drawer-interp-custom-active != "" && root.drawer-interp-custom-algo == "drba");
+                                            height: 28px;
+                                            horizontal-stretch: 1;
+                                            border-radius: 8px;
+                                            background: viewing ? #FFFFFF22 : (drba-ta.has-hover ? #FFFFFF16 : #FFFFFF0E);
+                                            border-width: 1px;
+                                            border-color: viewing ? #82B1FF88 : transparent;
+                                            animate background { duration: 110ms; }
+                                            HorizontalLayout {
+                                                alignment: center;
+                                                spacing: 5px;
+                                                if running: VerticalLayout {
+                                                    alignment: center;
+                                                    Rectangle { width: 5px; height: 5px; border-radius: 2.5px; background: #82B1FF; }
+                                                }
+                                                Text {
+                                                    text: "DRBA · 动画";
+                                                    color: viewing ? #FFFFFF : #C6CBD6;
+                                                    font-size: 11.5px;
+                                                    font-weight: viewing ? 600 : 500;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            drba-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.drawer-interp-tab = "drba"; }
+                                                pointer-event(ev) => { if ev.kind == PointerEventKind.move { root.pointer-activity(); } }
+                                            }
+                                        }
+                                        Rectangle {
+                                            property <bool> viewing: eff-tab == "rife";
+                                            property <bool> running: root.drawer-interp-current == "rife_2" || root.drawer-interp-current == "rife_3" || root.drawer-interp-current == "rife_4"
+                                                || (root.drawer-interp-custom-active != "" && root.drawer-interp-custom-algo == "rife");
+                                            height: 28px;
+                                            horizontal-stretch: 1;
+                                            border-radius: 8px;
+                                            background: viewing ? #FFFFFF22 : (rife-ta.has-hover ? #FFFFFF16 : #FFFFFF0E);
+                                            border-width: 1px;
+                                            border-color: viewing ? #82B1FF88 : transparent;
+                                            animate background { duration: 110ms; }
+                                            HorizontalLayout {
+                                                alignment: center;
+                                                spacing: 5px;
+                                                if running: VerticalLayout {
+                                                    alignment: center;
+                                                    Rectangle { width: 5px; height: 5px; border-radius: 2.5px; background: #82B1FF; }
+                                                }
+                                                Text {
+                                                    text: "RIFE · 通用";
+                                                    color: viewing ? #FFFFFF : #C6CBD6;
+                                                    font-size: 11.5px;
+                                                    font-weight: viewing ? 600 : 500;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            rife-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.drawer-interp-tab = "rife"; }
+                                                pointer-event(ev) => { if ev.kind == PointerEventKind.move { root.pointer-activity(); } }
+                                            }
+                                        }
+                                    }
+
+                                    // 4) 3 列倍率卡片（补 1/2/3 倍 = 2×/3×/4×）
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        for m in [
+                                            { mult: "2", title: "补 1 倍 (2×)", sub: root.drawer-interp-fps-2x != "" ? root.drawer-interp-fps-2x : "2 倍帧率" },
+                                            { mult: "3", title: "补 2 倍 (3×)", sub: root.drawer-interp-fps-3x != "" ? root.drawer-interp-fps-3x : "3 倍帧率" },
+                                            { mult: "4", title: "补 3 倍 (4×)", sub: root.drawer-interp-fps-4x != "" ? root.drawer-interp-fps-4x : "4 倍帧率" },
+                                        ]: Rectangle {
+                                            property <string> target-id: active-algo + "_" + m.mult;
+                                            property <bool> is-on: root.drawer-interp-current == target-id;
+                                            height: 46px;
                                             horizontal-stretch: 1;
                                             border-radius: 9px;
+                                            background: is-on ? #FFFFFF : (m-ta.pressed ? #FFFFFF28 : (m-ta.has-hover ? #FFFFFF1E : #FFFFFF11));
+                                            animate background { duration: 110ms; }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                spacing: 2px;
+                                                Text {
+                                                    text: m.title;
+                                                    color: is-on ? #0A0C12 : #F2F4F8;
+                                                    font-size: 11.5px;
+                                                    font-weight: is-on ? 700 : 600;
+                                                    horizontal-alignment: center;
+                                                }
+                                                Text {
+                                                    text: m.sub;
+                                                    color: is-on ? #2C313D : #9BA1B0;
+                                                    font-size: 10px;
+                                                    horizontal-alignment: center;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                            m-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.select-interp(target-id); }
+                                                pointer-event(ev) => { if ev.kind == PointerEventKind.move { root.pointer-activity(); } }
+                                            }
+                                        }
+                                    }
+
+                                    // 5) 按引擎自适应底行
+                                    if eff-tab == "fxfg": Text {
+                                        text: "D3D11 实时光流 · 内置硬切检测 · 固定 2×/3×/4× 整数倍";
+                                        color: #8E929E;
+                                        font-size: 10.5px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    if eff-tab != "fxfg": HorizontalLayout {
+                                        spacing: 6px;
+                                        Text {
+                                            text: "自定义";
+                                            color: #AEAEB2;
+                                            font-size: 11.5px;
+                                            vertical-alignment: center;
+                                        }
+                                        Rectangle {
+                                            height: 30px;
+                                            horizontal-stretch: 1;
+                                            border-radius: 8px;
                                             background: #FFFFFF12;
                                             border-width: 1px;
                                             border-color: custom-fps-in.has-focus ? #FFFFFF55 : transparent;
                                             animate border-color { duration: 120ms; }
                                             if root.drawer-interp-custom-fps == "": Text {
                                                 x: 10px;
-                                                width: parent.width - 42px;
+                                                width: parent.width - 38px;
                                                 height: 100%;
-                                                text: "输入 30–360";
+                                                text: "30–360";
                                                 color: #8E929E;
-                                                font-size: 12px;
+                                                font-size: 11.5px;
                                                 vertical-alignment: center;
                                             }
                                             custom-fps-in := TextInput {
                                                 x: 10px;
-                                                width: parent.width - 42px;
+                                                width: parent.width - 38px;
                                                 height: 100%;
                                                 text <=> root.drawer-interp-custom-fps;
                                                 color: #FFFFFF;
-                                                font-size: 12.5px;
+                                                font-size: 12px;
                                                 font-weight: 600;
                                                 vertical-alignment: center;
                                                 single-line: true;
                                                 changed has-focus => { root.text-input-focused = self.has-focus; }
                                                 accepted => {
                                                     root.text-input-focused = false;
-                                                    root.select-interp(root.drawer-interp-custom-algo + "_fps" + root.drawer-interp-custom-fps);
+                                                    root.select-interp(eff-tab + "_fps" + root.drawer-interp-custom-fps);
                                                     player-focus.focus();
                                                 }
                                             }
                                             Text {
-                                                x: parent.width - 30px;
-                                                width: 24px;
+                                                x: parent.width - 28px;
+                                                width: 22px;
                                                 height: 100%;
                                                 text: "fps";
                                                 color: #AEAEB2;
-                                                font-size: 11px;
+                                                font-size: 10.5px;
                                                 vertical-alignment: center;
                                                 horizontal-alignment: right;
                                             }
@@ -2414,13 +2596,20 @@ export component PlayerOverlayWindow inherits Window {
                                         OsdChipBtn {
                                             label: "应用";
                                             active: true;
-                                            btn-height: 32px;
+                                            btn-height: 30px;
                                             clicked => {
-                                                root.select-interp(root.drawer-interp-custom-algo + "_fps" + root.drawer-interp-custom-fps);
+                                                root.select-interp(eff-tab + "_fps" + root.drawer-interp-custom-fps);
                                                 player-focus.focus();
                                             }
                                             hovered-move => { root.pointer-activity(); }
                                         }
+                                    }
+
+                                    if root.drawer-interp-hint != "": Text {
+                                        text: root.drawer-interp-hint;
+                                        color: #FFB74D;
+                                        font-size: 10.5px;
+                                        wrap: word-wrap;
                                     }
                                 }
                             }

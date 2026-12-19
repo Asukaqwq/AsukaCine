@@ -406,6 +406,9 @@ export component MainWindow inherits Window {
     in-out property <string> pref-interp-trt-size: "";
     in-out property <string> pref-interp-progress: "";
     in-out property <string> pref-interp-current: "off";
+    in-out property <bool> pref-interp-has-frayxel: false;
+    in-out property <string> pref-interp-tab: "";
+    in-out property <string> pref-interp-fxfg-mode: "fxfg";
     in-out property <[InterpLevelData]> pref-interp-levels;
 
     in-out property <[ShortcutRowData]> shortcuts-rows;
@@ -1389,6 +1392,9 @@ export component MainWindow inherits Window {
                 interp-trt-size: root.pref-interp-trt-size;
                 interp-progress: root.pref-interp-progress;
                 interp-current: root.pref-interp-current;
+                interp-has-frayxel: root.pref-interp-has-frayxel;
+                interp-tab <=> root.pref-interp-tab;
+                interp-fxfg-mode <=> root.pref-interp-fxfg-mode;
                 interp-levels: root.pref-interp-levels;
                 shortcuts-rows: root.shortcuts-rows;
                 danmaku-enabled: root.pref-danmaku-enabled;

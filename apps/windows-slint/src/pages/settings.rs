@@ -559,10 +559,14 @@ pub fn refresh_interp(ctx: &AppCtx) {
             .map(fmt_bytes)
             .unwrap_or_default();
 
+                let mut has_frayxel = false;
         let mut levels = Vec::new();
         if let Some(arr) = st.get("levels").and_then(Value::as_array) {
             for lv in arr {
                 let id = str_field(lv, "id");
+                if id.starts_with("fxfg_") || id.starts_with("fxfgp_") {
+                    has_frayxel = true;
+                }
                 let name = str_field(lv, "name");
                 let fps = str_field(lv, "fps");
                 let note_raw = str_field(lv, "note");
@@ -587,6 +591,22 @@ pub fn refresh_interp(ctx: &AppCtx) {
             }
         }
 
+        let sync_tab = if current.starts_with("fxfg_") || current.starts_with("fxfgp_") {
+            Some("fxfg".to_string())
+        } else if current.starts_with("rife_") {
+            Some("rife".to_string())
+        } else if current.starts_with("drba_") {
+            Some("drba".to_string())
+        } else {
+            None
+        };
+        let sync_fxfg_mode = if current.starts_with("fxfgp_") {
+            Some("fxfgp".to_string())
+        } else if current.starts_with("fxfg_") {
+            Some("fxfg".to_string())
+        } else {
+            None
+        };
         let ui_weak = ctx.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
@@ -598,6 +618,21 @@ pub fn refresh_interp(ctx: &AppCtx) {
                 ui.set_pref_interp_download_size(dl_size.into());
                 ui.set_pref_interp_backend(backend.into());
                 ui.set_pref_interp_current(current.into());
+                ui.set_pref_interp_has_frayxel(has_frayxel);
+                if let Some(t) = sync_tab {
+                    ui.set_pref_interp_tab(t.into());
+                } else {
+                    let cur_tab = ui.get_pref_interp_tab();
+                    let valid = (cur_tab == "fxfg" && has_frayxel)
+                        || cur_tab == "drba"
+                        || cur_tab == "rife";
+                    if !valid {
+                        ui.set_pref_interp_tab(if has_frayxel { "fxfg" } else { "drba" }.into());
+                    }
+                }
+                if let Some(m) = sync_fxfg_mode {
+                    ui.set_pref_interp_fxfg_mode(m.into());
+                }
                 ui.set_pref_interp_display_hz(display_hz);
                 ui.set_pref_interp_trt_available(trt_available);
                 ui.set_pref_interp_trt_ready(trt_ready);
@@ -628,6 +663,13 @@ pub fn select_interp_level(ctx: &AppCtx, level: String) {
     } else {
         level
     };
+    let ui_weak = ctx.ui.clone();
+    let norm_ui = normalized.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_pref_interp_current(norm_ui.into());
+        }
+    });
     std::thread::spawn(move || match ctx.core.player_set_interp_level(json!({ "level": normalized })) {
         Ok(v) => {
             let reverted = v.get("reverted").and_then(Value::as_bool).unwrap_or(false);

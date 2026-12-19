@@ -780,8 +780,10 @@ export component SettingsPage inherits Rectangle {
     in property <string> interp-trt-size: "";
     in property <string> interp-progress: "";
     in property <string> interp-current: "off";
+    in property <bool> interp-has-frayxel: false;
+    in-out property <string> interp-tab: "";
+    in-out property <string> interp-fxfg-mode: "fxfg";
     in property <[InterpLevelData]> interp-levels;
-    private property <string> custom-interp-algo: "drba";
     private property <string> custom-interp-fps: "120";
 
     // 3: 弹幕
@@ -2628,124 +2630,184 @@ export component SettingsPage inherits Rectangle {
                                     }
                                 }
 
-                                if root.interp-levels.length > 0: Rectangle {
-                                    property <int> rows: floor((root.interp-levels.length + 1) / 2);
-                                    height: rows * 74px;
-                                    background: transparent;
-                                    for lv[idx] in root.interp-levels: OptionTile {
-                                        x: mod(idx, 2) * (parent.width / 2 + 6px);
-                                        y: floor(idx / 2) * 74px;
-                                        width: parent.width / 2 - 6px;
-                                        title: lv.group != "" && lv.id != "mpv_smooth" ? (lv.group + " · " + lv.name) : lv.name;
-                                        subtitle: lv.note != "" ? lv.note : (lv.requires-runtime ? "AI 光流插帧" : "零伪影 · 免下载立即可用");
-                                        active: lv.selected;
-                                        enabled: !lv.requires-runtime || (root.interp-supported && root.interp-installed);
-                                        clicked => { root.select-interp-level(lv.id); }
-                                    }
-                                }
+                                if root.interp-levels.length > 0: VerticalLayout {
+                                    property <string> eff-tab: (root.interp-tab == "fxfg" && root.interp-has-frayxel)
+                                        ? "fxfg"
+                                        : (root.interp-tab == "rife" ? "rife" : "drba");
+                                    property <string> active-algo: eff-tab == "fxfg" ? root.interp-fxfg-mode : eff-tab;
+                                    spacing: 12px;
 
-                                // 自定义目标帧率（保留上方 2–4× 预设，额外支持 30–360 fps 指定帧率）
-                                if root.interp-supported: Rectangle {
-                                    property <bool> is-custom-active: root.interp-current != "" && root.interp-current != "off" && root.interp-current != "mpv_smooth"
-                                        && root.interp-current != "drba_2" && root.interp-current != "drba_3" && root.interp-current != "drba_4"
-                                        && root.interp-current != "rife_2" && root.interp-current != "rife_3" && root.interp-current != "rife_4"
-                                        && root.interp-current != "fxfg_2" && root.interp-current != "fxfg_3" && root.interp-current != "fxfg_4"
-                                        && root.interp-current != "fxfgp_2" && root.interp-current != "fxfgp_3" && root.interp-current != "fxfgp_4";
-                                    border-radius: 10px;
-                                    background: is-custom-active ? Theme.surface-pill : Theme.surface-card;
-                                    border-width: 1px;
-                                    border-color: is-custom-active ? Theme.primary-bg : Theme.border;
+                                    // 1) 基础模式：关闭 / 原生平滑
                                     HorizontalLayout {
-                                        padding: 12px;
                                         spacing: 10px;
-                                        VerticalLayout {
+                                        OptionTile {
                                             horizontal-stretch: 1;
-                                            spacing: 3px;
-                                            alignment: center;
-                                            Text {
-                                                text: "自定义目标帧率";
-                                                color: Theme.text;
-                                                font-size: 13.5px;
-                                                font-weight: 600;
-                                            }
-                                            Text {
-                                                text: is-custom-active
-                                                    ? ("当前生效：" + root.interp-current + "（输入 30–" + root.interp-display-hz + " fps 按需调整）")
-                                                    : ("按片源帧率自动换算分数倍（30–360 fps，上限 ≤ 屏幕 " + root.interp-display-hz + "Hz）");
-                                                color: Theme.text-muted;
-                                                font-size: 12px;
-                                                wrap: word-wrap;
+                                            title: "关闭补帧";
+                                            subtitle: "按片源原始帧率输出";
+                                            active: root.interp-current == "off" || root.interp-current == "";
+                                            clicked => { root.select-interp-level("off"); }
+                                        }
+                                        OptionTile {
+                                            horizontal-stretch: 1;
+                                            title: "原生平滑补帧";
+                                            subtitle: "GPU 时域插帧 · 免下载立即可用";
+                                            active: root.interp-current == "mpv_smooth";
+                                            clicked => { root.select-interp-level("mpv_smooth"); }
+                                        }
+                                    }
+
+                                    // 2) 引擎选择行
+                                    SettingRow {
+                                        title: "补帧引擎";
+                                        subtitle: eff-tab == "fxfg"
+                                            ? "D3D11 实时光流（低功耗、内置硬切检测）"
+                                            : (eff-tab == "drba" ? "动画特化 AI 光流模型" : "通用视频 AI 光流模型");
+                                        if root.interp-has-frayxel: SegmentedControl {
+                                            width: 318px;
+                                            seg-height: 32px;
+                                            options: ["Frayxel · 光流", "DRBA · 动画", "RIFE · 通用"];
+                                            active-index: eff-tab == "fxfg" ? 0 : (eff-tab == "rife" ? 2 : 1);
+                                            selected(i) => {
+                                                root.interp-tab = i == 0 ? "fxfg" : (i == 2 ? "rife" : "drba");
                                             }
                                         }
-                                        VerticalLayout {
-                                            alignment: center;
-                                            HorizontalLayout {
-                                                spacing: 6px;
-                                                for alg in [
-                                                    { id: "drba", label: "DRBA" },
-                                                    { id: "rife", label: "RIFE" },
-                                                ]: Rectangle {
-                                                    width: 54px;
-                                                    height: 34px;
-                                                    border-radius: 7px;
-                                                    background: root.custom-interp-algo == alg.id
-                                                        ? Theme.primary-bg
-                                                        : (alg-ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill);
-                                                    border-width: 1px;
-                                                    border-color: root.custom-interp-algo == alg.id ? Theme.primary-bg : Theme.border;
-                                                    Text {
-                                                        text: alg.label;
-                                                        color: root.custom-interp-algo == alg.id ? Theme.primary-text : Theme.text;
-                                                        font-size: 12px;
-                                                        font-weight: 600;
-                                                        horizontal-alignment: center;
-                                                        vertical-alignment: center;
-                                                    }
-                                                    alg-ta := TouchArea {
-                                                        mouse-cursor: pointer;
-                                                        clicked => { root.custom-interp-algo = alg.id; }
-                                                    }
+                                        if !root.interp-has-frayxel: SegmentedControl {
+                                            width: 240px;
+                                            seg-height: 32px;
+                                            options: ["DRBA · 动画", "RIFE · 通用"];
+                                            active-index: eff-tab == "rife" ? 1 : 0;
+                                            selected(i) => {
+                                                root.interp-tab = i == 1 ? "rife" : "drba";
+                                            }
+                                        }
+                                    }
+
+                                    // 3) Frayxel 子档（标准 / 性能）
+                                    if eff-tab == "fxfg": SettingRow {
+                                        title: "Frayxel 合成档位";
+                                        subtitle: "标准版全分辨率光流；性能版半分辨率进一步降低 GPU 负载（支持热切）";
+                                        SegmentedControl {
+                                            width: 296px;
+                                            seg-height: 32px;
+                                            options: ["标准（全分辨率）", "性能（半分辨率）"];
+                                            active-index: root.interp-fxfg-mode == "fxfgp" ? 1 : 0;
+                                            selected(i) => {
+                                                root.interp-fxfg-mode = i == 1 ? "fxfgp" : "fxfg";
+                                                if i == 1 {
+                                                    if root.interp-current == "fxfg_2" { root.select-interp-level("fxfgp_2"); }
+                                                    else if root.interp-current == "fxfg_3" { root.select-interp-level("fxfgp_3"); }
+                                                    else if root.interp-current == "fxfg_4" { root.select-interp-level("fxfgp_4"); }
+                                                } else {
+                                                    if root.interp-current == "fxfgp_2" { root.select-interp-level("fxfg_2"); }
+                                                    else if root.interp-current == "fxfgp_3" { root.select-interp-level("fxfg_3"); }
+                                                    else if root.interp-current == "fxfgp_4" { root.select-interp-level("fxfg_4"); }
                                                 }
-                                                Rectangle {
-                                                    width: 88px;
-                                                    height: 34px;
-                                                    border-radius: 7px;
-                                                    background: fps-ti.has-focus ? Theme.surface-card : Theme.input-bg;
-                                                    border-width: 1px;
-                                                    border-color: fps-ti.has-focus ? Theme.primary-bg : Theme.border;
-                                                    HorizontalLayout {
-                                                        padding-left: 8px;
-                                                        padding-right: 6px;
-                                                        spacing: 3px;
-                                                        fps-ti := TextInput {
-                                                            horizontal-stretch: 1;
-                                                            text <=> root.custom-interp-fps;
-                                                            color: Theme.text;
-                                                            font-size: 13px;
-                                                            font-weight: 600;
-                                                            vertical-alignment: center;
-                                                            horizontal-alignment: right;
-                                                            single-line: true;
-                                                            accepted => {
-                                                                if root.interp-installed {
-                                                                    root.select-interp-level(root.custom-interp-algo + "_fps" + root.custom-interp-fps);
+                                            }
+                                        }
+                                    }
+
+                                    // 4) 3 列倍率选择（补 1/2/3 倍 = 2×/3×/4×）
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        for m in [
+                                            { mult: "2", title: "补 1 倍 (2×)", sub: "24/25 → 48/50 帧" },
+                                            { mult: "3", title: "补 2 倍 (3×)", sub: "24/25 → 72/75 帧" },
+                                            { mult: "4", title: "补 3 倍 (4×)", sub: "24/25 → 96/100 帧" },
+                                        ]: OptionTile {
+                                            horizontal-stretch: 1;
+                                            title: m.title;
+                                            subtitle: m.sub;
+                                            active: root.interp-current == active-algo + "_" + m.mult;
+                                            enabled: root.interp-supported && root.interp-installed;
+                                            clicked => { root.select-interp-level(active-algo + "_" + m.mult); }
+                                        }
+                                    }
+
+                                    // 5) 按引擎自适应底部说明 / 自定义目标帧率
+                                    if eff-tab == "fxfg": Text {
+                                        text: "提示：Frayxel 仅支持固定 2× / 3× / 4× 整数倍补帧；如需指定任意帧率请切换到 DRBA 或 RIFE。";
+                                        color: Theme.text-muted;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    if eff-tab != "fxfg" && root.interp-supported: Rectangle {
+                                        property <bool> is-custom-active: root.interp-current != "" && root.interp-current != "off" && root.interp-current != "mpv_smooth"
+                                            && root.interp-current != "drba_2" && root.interp-current != "drba_3" && root.interp-current != "drba_4"
+                                            && root.interp-current != "rife_2" && root.interp-current != "rife_3" && root.interp-current != "rife_4"
+                                            && root.interp-current != "fxfg_2" && root.interp-current != "fxfg_3" && root.interp-current != "fxfg_4"
+                                            && root.interp-current != "fxfgp_2" && root.interp-current != "fxfgp_3" && root.interp-current != "fxfgp_4";
+                                        border-radius: 10px;
+                                        background: is-custom-active ? Theme.surface-pill : Theme.surface-card;
+                                        border-width: 1px;
+                                        border-color: is-custom-active ? Theme.primary-bg : Theme.border;
+                                        HorizontalLayout {
+                                            padding: 12px;
+                                            spacing: 10px;
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 3px;
+                                                alignment: center;
+                                                Text {
+                                                    text: "自定义目标帧率（" + (eff-tab == "rife" ? "RIFE" : "DRBA") + "）";
+                                                    color: Theme.text;
+                                                    font-size: 13.5px;
+                                                    font-weight: 600;
+                                                }
+                                                Text {
+                                                    text: is-custom-active
+                                                        ? ("当前生效：" + root.interp-current + "（输入 30–" + root.interp-display-hz + " fps 按需调整）")
+                                                        : ("按片源帧率自动换算分数倍（30–360 fps，上限 ≤ 屏幕 " + root.interp-display-hz + "Hz）");
+                                                    color: Theme.text-muted;
+                                                    font-size: 12px;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    Rectangle {
+                                                        width: 88px;
+                                                        height: 34px;
+                                                        border-radius: 7px;
+                                                        background: fps-ti.has-focus ? Theme.surface-card : Theme.input-bg;
+                                                        border-width: 1px;
+                                                        border-color: fps-ti.has-focus ? Theme.primary-bg : Theme.border;
+                                                        HorizontalLayout {
+                                                            padding-left: 8px;
+                                                            padding-right: 6px;
+                                                            spacing: 3px;
+                                                            fps-ti := TextInput {
+                                                                horizontal-stretch: 1;
+                                                                text <=> root.custom-interp-fps;
+                                                                color: Theme.text;
+                                                                font-size: 13px;
+                                                                font-weight: 600;
+                                                                vertical-alignment: center;
+                                                                horizontal-alignment: right;
+                                                                single-line: true;
+                                                                accepted => {
+                                                                    if root.interp-installed {
+                                                                        root.select-interp-level(eff-tab + "_fps" + root.custom-interp-fps);
+                                                                    }
                                                                 }
                                                             }
-                                                        }
-                                                        Text {
-                                                            text: "fps";
-                                                            color: Theme.text-muted;
-                                                            font-size: 11.5px;
-                                                            vertical-alignment: center;
+                                                            Text {
+                                                                text: "fps";
+                                                                color: Theme.text-muted;
+                                                                font-size: 11.5px;
+                                                                vertical-alignment: center;
+                                                            }
                                                         }
                                                     }
-                                                }
-                                                SettingActionBtn {
-                                                    label: "应用";
-                                                    primary: true;
-                                                    enabled: root.interp-installed;
-                                                    clicked => {
-                                                        root.select-interp-level(root.custom-interp-algo + "_fps" + root.custom-interp-fps);
+                                                    SettingActionBtn {
+                                                        label: "应用";
+                                                        primary: true;
+                                                        enabled: root.interp-installed;
+                                                        clicked => {
+                                                            root.select-interp-level(eff-tab + "_fps" + root.custom-interp-fps);
+                                                        }
                                                     }
                                                 }
                                             }

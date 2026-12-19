@@ -1476,6 +1476,10 @@ impl PlayerController {
                 } else {
                     raw
                 };
+                if let Some(ov) = ctrl_c.overlay.upgrade() {
+                    ov.set_drawer_interp_current(l.clone().into());
+                    ov.set_drawer_interp_summary(format_interp_summary(&l).into());
+                }
                 let c = ctx.clone();
                 let ctrl_bg = Arc::clone(&ctrl_c);
                 std::thread::spawn(move || match c.core.player_set_interp_level(json!({ "level": l })) {
@@ -4405,24 +4409,54 @@ impl PlayerController {
                 return;
             };
             let mut rows = Vec::new();
+            let mut has_frayxel = false;
+            let mut fps_2x = String::new();
+            let mut fps_3x = String::new();
+            let mut fps_4x = String::new();
+            let mut hint = String::new();
             if let Some(arr) = st.get("levels").and_then(Value::as_array) {
                 for lv in arr {
                     let id = str_field(lv, "id");
+                    if id.starts_with("fxfg_") || id.starts_with("fxfgp_") {
+                        has_frayxel = true;
+                    }
+                    let fps = str_field(lv, "fps");
+                    let note = str_field(lv, "note");
+                    if fps_2x.is_empty() && id.ends_with("_2") && !fps.is_empty() {
+                        fps_2x = fps.clone();
+                    }
+                    if fps_3x.is_empty() && id.ends_with("_3") && !fps.is_empty() {
+                        fps_3x = fps.clone();
+                    }
+                    if fps_4x.is_empty() && id.ends_with("_4") && !fps.is_empty() {
+                        fps_4x = fps.clone();
+                    }
+                    if hint.is_empty() && id != "off" && id != "mpv_smooth" && !note.is_empty() {
+                        hint = note.clone();
+                    }
                     let requires_runtime = id != "off" && id != "mpv_smooth";
                     rows.push(InterpLevelData {
                         id: SharedString::from(id),
                         name: SharedString::from(str_field(lv, "name")),
                         group: SharedString::from(str_field(lv, "group")),
-                        note: SharedString::from(str_field(lv, "note")),
+                        note: SharedString::from(note),
                         selected: lv.get("selected").and_then(Value::as_bool).unwrap_or(false),
                         requires_runtime,
                     });
                 }
             }
-            let current = str_field(&st, "current");
+            let current_raw = str_field(&st, "current");
+            let current = if current_raw.is_empty() {
+                "off".to_string()
+            } else {
+                current_raw
+            };
+            let summary = format_interp_summary(&current);
             let mut custom_active = String::new();
             let mut sync_algo: Option<String> = None;
             let mut sync_fps: Option<String> = None;
+            let mut sync_tab: Option<String> = None;
+            let mut sync_fxfg_mode: Option<String> = None;
             if let Some((algo, fps)) = current.split_once("_fps") {
                 let label = match algo {
                     "rife" => "RIFE",
@@ -4433,17 +4467,49 @@ impl PlayerController {
                 custom_active = format!("当前：{label} · {fps} fps");
                 if algo == "rife" || algo == "drba" {
                     sync_algo = Some(algo.to_string());
+                    sync_tab = Some(algo.to_string());
                 }
                 sync_fps = Some(fps.to_string());
+            } else if current.starts_with("fxfgp_") {
+                sync_tab = Some("fxfg".to_string());
+                sync_fxfg_mode = Some("fxfgp".to_string());
+            } else if current.starts_with("fxfg_") {
+                sync_tab = Some("fxfg".to_string());
+                sync_fxfg_mode = Some("fxfg".to_string());
             } else if current.starts_with("rife_") {
                 sync_algo = Some("rife".to_string());
+                sync_tab = Some("rife".to_string());
             } else if current.starts_with("drba_") {
                 sync_algo = Some("drba".to_string());
+                sync_tab = Some("drba".to_string());
             }
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ov) = ov_weak.upgrade() {
                     ov.set_drawer_interp_levels(ModelRc::from(Rc::new(VecModel::from(rows))));
+                    ov.set_drawer_interp_current(current.into());
+                    ov.set_drawer_interp_summary(summary.into());
+                    ov.set_drawer_interp_has_frayxel(has_frayxel);
+                    ov.set_drawer_interp_fps_2x(fps_2x.into());
+                    ov.set_drawer_interp_fps_3x(fps_3x.into());
+                    ov.set_drawer_interp_fps_4x(fps_4x.into());
+                    ov.set_drawer_interp_hint(hint.into());
                     ov.set_drawer_interp_custom_active(custom_active.into());
+                    if let Some(t) = sync_tab {
+                        ov.set_drawer_interp_tab(t.into());
+                    } else {
+                        let cur_tab = ov.get_drawer_interp_tab();
+                        let valid = (cur_tab == "fxfg" && has_frayxel)
+                            || cur_tab == "drba"
+                            || cur_tab == "rife";
+                        if !valid {
+                            ov.set_drawer_interp_tab(
+                                if has_frayxel { "fxfg" } else { "drba" }.into(),
+                            );
+                        }
+                    }
+                    if let Some(m) = sync_fxfg_mode {
+                        ov.set_drawer_interp_fxfg_mode(m.into());
+                    }
                     if let Some(a) = sync_algo {
                         ov.set_drawer_interp_custom_algo(a.into());
                     }
@@ -5788,6 +5854,35 @@ fn format_player_stats_rows(opts: &Value, speed: f64) -> Vec<(String, String)> {
     rows
 }
 
+fn format_interp_summary(current: &str) -> String {
+    match current {
+        "" | "off" => String::new(),
+        "mpv_smooth" => "原生平滑".to_string(),
+        _ => {
+            if let Some((algo, fps)) = current.split_once("_fps") {
+                let name = match algo {
+                    "rife" => "RIFE",
+                    "fxfg" => "Frayxel 标准",
+                    "fxfgp" => "Frayxel 性能",
+                    _ => "DRBA",
+                };
+                format!("{name} · {fps} fps")
+            } else if let Some((algo, mult)) = current.split_once('_') {
+                let name = match algo {
+                    "rife" => "RIFE",
+                    "fxfg" => "Frayxel 标准",
+                    "fxfgp" => "Frayxel 性能",
+                    "drba" => "DRBA",
+                    _ => return current.to_string(),
+                };
+                format!("{name} · {mult}×")
+            } else {
+                current.to_string()
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5867,5 +5962,16 @@ mod tests {
             "mp4 · 5.21 Mbps · 902 MB"
         );
         assert_eq!(format_version_sublabel("", 800_000, 0.0), "800 kbps");
+    }
+
+    #[test]
+    fn formats_interp_summary_badges() {
+        assert_eq!(format_interp_summary("off"), "");
+        assert_eq!(format_interp_summary(""), "");
+        assert_eq!(format_interp_summary("mpv_smooth"), "原生平滑");
+        assert_eq!(format_interp_summary("fxfg_4"), "Frayxel 标准 · 4×");
+        assert_eq!(format_interp_summary("fxfgp_3"), "Frayxel 性能 · 3×");
+        assert_eq!(format_interp_summary("drba_2"), "DRBA · 2×");
+        assert_eq!(format_interp_summary("rife_fps120"), "RIFE · 120 fps");
     }
 }
