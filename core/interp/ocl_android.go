@@ -76,6 +76,8 @@ var algos = []algo{
 	{"ocl", "OpenCL 光流", map[int]int{2: 0, 3: 0, 4: 0}},
 }
 
+func algoAvailable(string) bool { return true }
+
 var (
 	probeOnce sync.Once
 	probeName string

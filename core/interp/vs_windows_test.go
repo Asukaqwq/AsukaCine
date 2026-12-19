@@ -113,3 +113,27 @@ func TestTRTOffer(t *testing.T) {
 		t.Fatal("没 N 卡应当什么都不说")
 	}
 }
+
+func TestFrayxel档位解析与参数(t *testing.T) {
+	for _, id := range []string{"fxfg_2", "fxfg_3", "fxfg_4", "fxfgp_2", "fxfgp_3", "fxfgp_4"} {
+		s, err := SpecOf(id)
+		if err != nil {
+			t.Fatalf("%s 应合法: %v", id, err)
+		}
+		if s.Height != 1080 {
+			t.Errorf("%s 高度应为 1080, 实得 %d", id, s.Height)
+		}
+		ud := s.UserData(1)
+		if !strings.HasSuffix(ud, ";be=d3d11") {
+			t.Errorf("%s UserData 应强制 be=d3d11, 实得 %s", id, ud)
+		}
+		if why := WhyNot(s, 23.976, 180); why != "" {
+			t.Errorf("%s 在 180Hz 屏不该拦: %s", id, why)
+		}
+	}
+	for _, bad := range []string{"fxfg_fps60", "fxfgp_fps120"} {
+		if _, err := SpecOf(bad); err == nil {
+			t.Errorf("%q 应当报错（Frayxel 仅支持整数倍）", bad)
+		}
+	}
+}

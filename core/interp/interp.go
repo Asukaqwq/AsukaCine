@@ -74,6 +74,9 @@ func Levels() []Level {
 		{ID: NativeSmoothID, Name: "原生平滑补帧", Group: "GPU 时域插帧（免下载）", Multi: 1},
 	}
 	for _, a := range algos {
+		if !algoAvailable(a.id) {
+			continue
+		}
 		for _, m := range []int{2, 3, 4} {
 			if _, ok := a.height[m]; ok {
 				out = append(out, Level{ID: a.id + "_" + strconv.Itoa(m), Name: MultiName(m), Group: a.name, Multi: m})
@@ -106,6 +109,9 @@ func SpecOf(id string) (Spec, error) {
 		return Spec{}, fmt.Errorf("未知的补帧档位:%s", id)
 	}
 	if SupportsTargetFPS && strings.HasPrefix(n, "fps") {
+		if name == "fxfg" || name == "fxfgp" {
+			return Spec{}, fmt.Errorf("Frayxel 仅支持 2/3/4 倍整数补帧，请选择上方固定倍率档")
+		}
 		fps, err := strconv.Atoi(strings.TrimPrefix(n, "fps"))
 		if err != nil || fps < MinTargetFPS || fps > MaxTargetFPS {
 			return Spec{}, fmt.Errorf("目标帧率需在 %d-%d 之间:%s", MinTargetFPS, MaxTargetFPS, id)

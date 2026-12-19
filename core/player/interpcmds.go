@@ -219,7 +219,9 @@ func mountInterp(level string) string {
 	setProp("video-sync", "audio")
 	// 不设成 no 的话 seek 之后画面和时间轴会错开一段(mpv_PlayKit #123 里的配置)
 	setProp("hr-seek-framedrop", "no")
-	if interp.TRTReady() {
+	if spec.Algo == "fxfg" || spec.Algo == "fxfgp" {
+		spec.Backend = "d3d11"
+	} else if interp.TRTReady() {
 		spec.Backend = "trt"
 	}
 	vf := interp.FilterString(script, spec, idx)

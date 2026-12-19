@@ -15,6 +15,8 @@ const SupportsTargetFPS = false
 
 var algos []algo
 
+func algoAvailable(string) bool { return true }
+
 // Device 见 vs_windows.go。
 func Device() (string, int, error) { return "", 0, errors.New("这个平台还没有补帧") }
 

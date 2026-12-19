@@ -2634,7 +2634,9 @@ export component SettingsPage inherits Rectangle {
                                 if root.interp-supported: Rectangle {
                                     property <bool> is-custom-active: root.interp-current != "" && root.interp-current != "off" && root.interp-current != "mpv_smooth"
                                         && root.interp-current != "drba_2" && root.interp-current != "drba_3" && root.interp-current != "drba_4"
-                                        && root.interp-current != "rife_2" && root.interp-current != "rife_3" && root.interp-current != "rife_4";
+                                        && root.interp-current != "rife_2" && root.interp-current != "rife_3" && root.interp-current != "rife_4"
+                                        && root.interp-current != "fxfg_2" && root.interp-current != "fxfg_3" && root.interp-current != "fxfg_4"
+                                        && root.interp-current != "fxfgp_2" && root.interp-current != "fxfgp_3" && root.interp-current != "fxfgp_4";
                                     border-radius: 10px;
                                     background: is-custom-active ? Theme.surface-pill : Theme.surface-card;
                                     border-width: 1px;

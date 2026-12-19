@@ -30,6 +30,27 @@ const SupportsTargetFPS = true
 var algos = []algo{
 	{"drba", "DRBA · 动画", map[int]int{2: 1080, 3: 1080, 4: 900}},
 	{"rife", "RIFE · 通用", map[int]int{2: 1080, 3: 900, 4: 720}},
+	{"fxfg", "Frayxel · 标准", map[int]int{2: 1080, 3: 1080, 4: 1080}},
+	{"fxfgp", "Frayxel · 性能", map[int]int{2: 1080, 3: 1080, 4: 1080}},
+}
+
+// FrayxelInstalled 检查 Frayxel VapourSynth 插件与 D3D11 SDK DLL 是否均已部署到 runtime-1\vs-plugins\。
+func FrayxelInstalled() bool {
+	p := filepath.Join(Dir(), "vs-plugins")
+	if _, err := os.Stat(filepath.Join(p, "vsfrayxel.dll")); err != nil {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(p, "frayxel_gpu.dll")); err != nil {
+		return false
+	}
+	return true
+}
+
+func algoAvailable(id string) bool {
+	if id == "fxfg" || id == "fxfgp" {
+		return FrayxelInstalled()
+	}
+	return true
 }
 
 // trtHeight TensorRT 下的高度。引擎只建 1080p / 720p 两档(interp.vpy 按 clip.height<=720 自动选 720p 引擎，
@@ -46,7 +67,9 @@ func (s Spec) UserData(gpu int) string {
 		be = "dml"
 	}
 	h := s.Height
-	if be == "trt" {
+	if s.Algo == "fxfg" || s.Algo == "fxfgp" {
+		be = "d3d11"
+	} else if be == "trt" {
 		if s.TargetFPS > 0 {
 			h = 1080
 		} else if th, ok := trtHeight[s.Multi]; ok {

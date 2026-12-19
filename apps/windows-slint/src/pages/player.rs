@@ -1440,8 +1440,17 @@ impl PlayerController {
                         } else if l == "mpv_smooth" {
                             c.toast("已开启原生 GPU 时域平滑补帧", false);
                         } else if let Some((algo, fps)) = l.split_once("_fps") {
-                            let name = if algo == "rife" { "RIFE" } else { "DRBA" };
+                            let name = match algo {
+                                "rife" => "RIFE",
+                                "fxfg" => "Frayxel · 标准",
+                                "fxfgp" => "Frayxel · 性能",
+                                _ => "DRBA",
+                            };
                             c.toast(format!("{name} 目标 {fps}fps 补帧已挂载，正在启动管线..."), false);
+                        } else if l.starts_with("fxfgp_") {
+                            c.toast("Frayxel · 性能补帧已挂载，正在启动管线...", false);
+                        } else if l.starts_with("fxfg_") {
+                            c.toast("Frayxel · 标准补帧已挂载，正在启动管线...", false);
                         } else {
                             c.toast("AI 补帧已挂载，正在启动管线...", false);
                         }
@@ -4343,9 +4352,16 @@ impl PlayerController {
             let mut sync_algo: Option<String> = None;
             let mut sync_fps: Option<String> = None;
             if let Some((algo, fps)) = current.split_once("_fps") {
-                let label = if algo == "rife" { "RIFE" } else { "DRBA" };
+                let label = match algo {
+                    "rife" => "RIFE",
+                    "fxfg" => "Frayxel · 标准",
+                    "fxfgp" => "Frayxel · 性能",
+                    _ => "DRBA",
+                };
                 custom_active = format!("当前：{label} · {fps} fps");
-                sync_algo = Some(algo.to_string());
+                if algo == "rife" || algo == "drba" {
+                    sync_algo = Some(algo.to_string());
+                }
                 sync_fps = Some(fps.to_string());
             } else if current.starts_with("rife_") {
                 sync_algo = Some("rife".to_string());

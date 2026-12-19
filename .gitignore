@@ -184,3 +184,9 @@ __pycache__/
 
 # 补帧 kernel 头:gen-kernels.py 现生成
 third_party/mpv-interp/lpinterp_kernels.h
+
+# Frayxel 上游 SDK 与本地编译产物（未声明开源 License，不入库）
+third_party/vs-frayxel/sdk/
+third_party/vs-frayxel/out/
+third_party/vs-frayxel/include/
+third_party/vs-frayxel/*.zip
