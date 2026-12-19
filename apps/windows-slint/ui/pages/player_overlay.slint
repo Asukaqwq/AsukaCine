@@ -563,7 +563,6 @@ export component PlayerOverlayWindow inherits Window {
     in-out property <string> seek-hud-text: "";
     in-out property <float> speed: 1.0;
     in-out property <bool> boost-active: false;
-    in-out property <bool> cursor-hidden: false;
     private property <bool> text-input-focused: false;
     in-out property <string> boost-speed-text: "2.0x";
     in-out property <bool> is-fullscreen: false;
@@ -786,12 +785,6 @@ export component PlayerOverlayWindow inherits Window {
         player-focus.focus();
     }
 
-    function arm-cursor-hide-timer() {
-        root.cursor-hidden = false;
-        cursor-hide-timer.running = true;
-        cursor-hide-timer.restart();
-    }
-
     // 单击暂停与双击全屏消歧定时器：双击第 2 下到达前取消暂停，避免全屏切换时画面顿挫或误停
     single-click-timer := Timer {
         interval: 220ms;
@@ -799,18 +792,6 @@ export component PlayerOverlayWindow inherits Window {
         triggered => {
             self.running = false;
             root.toggle-pause();
-        }
-    }
-
-    // 播放中静止 2.5 秒自动隐藏鼠标光标（顶/底栏或抽屉打开、暂停或倍速按住时不隐藏）
-    cursor-hide-timer := Timer {
-        interval: 2500ms;
-        running: true;
-        triggered => {
-            self.running = false;
-            if !root.top-bar-visible && !root.bottom-bar-visible && root.drawer-tab == "" && !root.paused && !root.boost-active {
-                root.cursor-hidden = true;
-            }
         }
     }
 
@@ -843,9 +824,8 @@ export component PlayerOverlayWindow inherits Window {
         canvas-ta := TouchArea {
             width: 100%;
             height: 100%;
-            mouse-cursor: root.cursor-hidden ? none : default;
+            mouse-cursor: default;
             moved => {
-                root.arm-cursor-hide-timer();
                 root.pointer-activity();
                 if root.canvas-drag-armed && !root.canvas-drag-fired && !root.is-fullscreen {
                     if abs(self.mouse-x - root.canvas-down-x) > 6px
@@ -858,7 +838,6 @@ export component PlayerOverlayWindow inherits Window {
                 }
             }
             clicked => {
-                root.arm-cursor-hide-timer();
                 root.pointer-activity();
                 if root.canvas-drag-fired {
                     root.canvas-drag-fired = false;
@@ -884,7 +863,6 @@ export component PlayerOverlayWindow inherits Window {
                 root.toggle-fullscreen();
             }
             scroll-event(ev) => {
-                root.arm-cursor-hide-timer();
                 root.pointer-activity();
                 if ev.delta-y > 0px {
                     root.set-volume(root.volume + 5);
@@ -895,7 +873,6 @@ export component PlayerOverlayWindow inherits Window {
             }
             pointer-event(ev) => {
                 if ev.kind == PointerEventKind.move {
-                    root.arm-cursor-hide-timer();
                     root.pointer-activity();
                 }
                 // PointerEventKind.cancel 在失焦/Alt+Tab 时 button 常为 other，放在外层保证绝不卡死倍速或拖拽

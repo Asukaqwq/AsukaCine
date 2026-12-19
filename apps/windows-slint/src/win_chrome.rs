@@ -41,17 +41,18 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, GWLP_HWNDPARENT, GWLP_WNDPROC, GetClientRect, GetCursorPos,
-    GetForegroundWindow, GetSystemMetrics, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-    HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, ICON_BIG,
-    ICON_SMALL, IMAGE_ICON, IsIconic, IsWindowVisible, IsZoomed, LR_DEFAULTCOLOR, LR_SHARED,
-    LoadImageW, MINMAXINFO, PostMessageW, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXDOUBLECLK,
-    SM_CXICON, SM_CXSMICON, SM_CYDOUBLECLK, SM_CYICON, SM_CYSMICON, SPI_GETWHEELSCROLLLINES,
-    SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, WA_INACTIVE, WM_ACTIVATE, WM_DROPFILES, WM_EXITSIZEMOVE,
-    WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_MOVE, WM_NCACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE, WM_SYSCOMMAND,
-    WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN, WNDPROC,
+    GetForegroundWindow, GetSystemMetrics, GetWindowRect, HCURSOR, HTBOTTOM, HTBOTTOMLEFT,
+    HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+    HWND_NOTOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IMAGE_ICON, IsIconic, IsWindowVisible,
+    IsZoomed, LR_DEFAULTCOLOR, LR_SHARED, LoadCursorW, LoadImageW, MINMAXINFO, PostMessageW,
+    SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXDOUBLECLK, SM_CXICON, SM_CXSMICON, SM_CYDOUBLECLK,
+    SM_CYICON, SM_CYSMICON, SPI_GETWHEELSCROLLLINES, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetCursor,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    WA_INACTIVE, WM_ACTIVATE, WM_DROPFILES, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE,
+    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETICON, WM_SIZE,
+    WM_SYSCOMMAND, WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN, WNDPROC,
 };
 use windows::core::{PCWSTR, w};
 
@@ -121,6 +122,9 @@ static BACK_NAV_CALLBACKS: OnceLock<Mutex<HashMap<isize, FocusCb>>> = OnceLock::
 static OVERLAY_FOCUS_CALLBACKS: OnceLock<Mutex<HashMap<isize, FocusCb>>> = OnceLock::new();
 static OVERLAY_DEACTIVATE_CALLBACKS: OnceLock<Mutex<HashMap<isize, FocusCb>>> = OnceLock::new();
 static OVERLAY_ACTIVATING_CLICK: OnceLock<Mutex<HashMap<isize, ActivationClickState>>> =
+    OnceLock::new();
+/// 播放浮层 HWND -> (是否隐藏光标, 隐藏瞬间屏幕光标坐标)。
+static OVERLAY_CURSOR_STATE: OnceLock<Mutex<HashMap<isize, (bool, (i32, i32))>>> =
     OnceLock::new();
 static WAS_MAX_BEFORE_FS: OnceLock<Mutex<HashMap<isize, bool>>> = OnceLock::new();
 static LAST_DRAG_CLICK: OnceLock<Mutex<HashMap<isize, (Instant, i32, i32)>>> = OnceLock::new();
@@ -248,6 +252,81 @@ pub fn detach_player_overlay(parent_win: &slint::Window) {
             if let Ok(mut g) = m.lock() {
                 g.remove(&ok);
             }
+        }
+        if let Some(m) = OVERLAY_CURSOR_STATE.get() {
+            let was_hidden = m
+                .lock()
+                .ok()
+                .and_then(|mut g| g.remove(&ok))
+                .map(|v| v.0)
+                .unwrap_or(false);
+            if was_hidden {
+                unsafe {
+                    if let Ok(arrow) = LoadCursorW(None, IDC_ARROW) {
+                        let _ = SetCursor(arrow);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 过滤鼠标传感器 1–2px 微抖：仅当相对锚点移动超过 2 逻辑/物理像素时才判定为真实移动。
+pub fn cursor_moved_past_jitter(anchor: (i32, i32), cur: (i32, i32)) -> bool {
+    (cur.0 - anchor.0).abs() > 2 || (cur.1 - anchor.1).abs() > 2
+}
+
+fn clear_overlay_cursor_hidden(ov_key: isize) {
+    if let Some(m) = OVERLAY_CURSOR_STATE.get() {
+        if let Ok(mut g) = m.lock() {
+            if let Some(entry) = g.get_mut(&ov_key) {
+                entry.0 = false;
+            }
+        }
+    }
+}
+
+/// 通过 Win32 `SetCursor` + `WM_SETCURSOR` 立即隐藏/恢复播放覆盖窗内的系统光标。
+/// 必须在 UI 线程调用：解决 Slint 1.19 仅在收到鼠标事件时才同步 `set_cursor_visible` 导致静止无法隐藏的问题。
+pub fn set_overlay_cursor_hidden(ov_win: &slint::Window, hidden: bool) {
+    let Some(ov_hwnd) = hwnd_of(ov_win) else {
+        return;
+    };
+    let key = ov_hwnd.0 as isize;
+    let mut pt = POINT::default();
+    let has_pt = unsafe { GetCursorPos(&mut pt).is_ok() };
+    let anchor = if has_pt { (pt.x, pt.y) } else { (0, 0) };
+    let was_hidden = {
+        let mut g = OVERLAY_CURSOR_STATE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap();
+        let prev = g.get(&key).map(|v| v.0).unwrap_or(false);
+        g.insert(key, (hidden, anchor));
+        prev
+    };
+    if was_hidden == hidden && !hidden {
+        return;
+    }
+    if !has_pt {
+        return;
+    }
+    let mut rc = RECT::default();
+    if unsafe { GetWindowRect(ov_hwnd, &mut rc).is_err() } {
+        return;
+    }
+    if pt.x < rc.left || pt.x > rc.right || pt.y < rc.top || pt.y > rc.bottom {
+        return;
+    }
+    unsafe {
+        if hidden {
+            let _ = SetCursor(HCURSOR(std::ptr::null_mut()));
+        } else {
+            if let Ok(arrow) = LoadCursorW(None, IDC_ARROW) {
+                let _ = SetCursor(arrow);
+            }
+            let lparam = LPARAM((HTCLIENT | (WM_MOUSEMOVE << 16)) as isize);
+            let _ = SendMessageW(ov_hwnd, WM_SETCURSOR, WPARAM(ov_hwnd.0 as usize), lparam);
         }
     }
 }
@@ -1108,7 +1187,29 @@ unsafe extern "system" fn drop_only_wndproc(
             }
         }
     }
-    if msg == WM_MOUSEACTIVATE {
+    if msg == WM_SETCURSOR {
+        let hit_test = (lparam.0 & 0xFFFF) as u32;
+        if hit_test == HTCLIENT {
+            let ok = hwnd.0 as isize;
+            let state = OVERLAY_CURSOR_STATE
+                .get()
+                .and_then(|m| m.lock().ok())
+                .and_then(|g| g.get(&ok).copied());
+            if let Some((true, anchor)) = state {
+                let mut pt = POINT::default();
+                let moved = unsafe { GetCursorPos(&mut pt).is_ok() }
+                    && cursor_moved_past_jitter(anchor, (pt.x, pt.y));
+                if moved {
+                    clear_overlay_cursor_hidden(ok);
+                } else {
+                    unsafe {
+                        let _ = SetCursor(HCURSOR(std::ptr::null_mut()));
+                    }
+                    return LRESULT(1);
+                }
+            }
+        }
+    } else if msg == WM_MOUSEACTIVATE {
         let hit_test = (lparam.0 & 0xFFFF) as u32;
         let mouse_msg = ((lparam.0 >> 16) & 0xFFFF) as u32;
         if hit_test == HTCLIENT && mouse_msg == WM_LBUTTONDOWN {
@@ -1124,7 +1225,11 @@ unsafe extern "system" fn drop_only_wndproc(
             }
         }
     } else if msg == WM_LBUTTONDOWN {
-        record_overlay_lbutton_down(hwnd.0 as isize, Instant::now());
+        let ok = hwnd.0 as isize;
+        clear_overlay_cursor_hidden(ok);
+        record_overlay_lbutton_down(ok, Instant::now());
+    } else if msg == WM_RBUTTONDOWN {
+        clear_overlay_cursor_hidden(hwnd.0 as isize);
     } else if msg == WM_ACTIVATE {
         let orig = ORIG_WNDPROCS
             .get()
@@ -1142,6 +1247,7 @@ unsafe extern "system" fn drop_only_wndproc(
         if state != WA_INACTIVE && !minimized {
             notify_overlay_focused(hwnd.0 as isize);
         } else if state == WA_INACTIVE {
+            clear_overlay_cursor_hidden(hwnd.0 as isize);
             notify_overlay_deactivated(hwnd.0 as isize);
         }
         return res;
@@ -1950,5 +2056,13 @@ mod tests {
         let e1 = next_state_on_mouse_activate(t0);
         let e2 = next_state_on_lbutton_down(e1, t0 + Duration::from_millis(500));
         assert_eq!(e2, ActivationClickState::Idle);
+    }
+
+    #[test]
+    fn cursor_jitter_threshold_filters_micro_noise() {
+        assert!(!cursor_moved_past_jitter((500, 300), (500, 300)));
+        assert!(!cursor_moved_past_jitter((500, 300), (502, 298)));
+        assert!(cursor_moved_past_jitter((500, 300), (503, 300)));
+        assert!(cursor_moved_past_jitter((500, 300), (500, 303)));
     }
 }

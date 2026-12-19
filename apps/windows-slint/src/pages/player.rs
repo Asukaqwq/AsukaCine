@@ -46,6 +46,10 @@ struct PlaybackClock {
     parent_hwnd: isize,
     in_top_zone: bool,
     in_bottom_zone: bool,
+    cursor_in_client: bool,
+    cursor_foreground: bool,
+    last_cursor_pos: Option<(i32, i32)>,
+    last_cursor_move: Instant,
     last_top_hover: Option<Instant>,
     last_bottom_hover: Option<Instant>,
     bottom_peek_until: Option<Instant>,
@@ -539,6 +543,10 @@ impl PlayerController {
                 parent_hwnd: 0,
                 in_top_zone: false,
                 in_bottom_zone: false,
+                cursor_in_client: false,
+                cursor_foreground: false,
+                last_cursor_pos: None,
+                last_cursor_move: Instant::now(),
                 last_top_hover: None,
                 last_bottom_hover: None,
                 bottom_peek_until: None,
@@ -2027,7 +2035,11 @@ impl PlayerController {
                 ctrl_c.with_host_window(&ctx, |win| {
                     let want = !win.is_fullscreen();
                     let fs = win_chrome::set_fullscreen_safe(win, want);
+                    if let Ok(mut ck) = ctrl_c.clock.lock() {
+                        ck.last_cursor_move = Instant::now();
+                    }
                     if let Some(ov) = ctrl_c.overlay.upgrade() {
+                        win_chrome::set_overlay_cursor_hidden(ov.window(), false);
                         ov.set_is_fullscreen(fs);
                         ov.set_is_maximized(win_chrome::is_maximized(win));
                         win_chrome::focus_window(ov.window());
@@ -2146,13 +2158,16 @@ impl PlayerController {
         {
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_pointer_activity(move || {
-                let (want_top, want_bottom) = ctrl_c.refresh_cursor_hover_zones();
+                let (want_top, want_bottom, want_cursor_hidden) = ctrl_c.refresh_cursor_hover_zones();
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     if ov.get_top_bar_visible() != want_top {
                         ov.set_top_bar_visible(want_top);
                     }
                     if ov.get_bottom_bar_visible() != want_bottom {
                         ov.set_bottom_bar_visible(want_bottom);
+                    }
+                    if !want_cursor_hidden {
+                        win_chrome::set_overlay_cursor_hidden(ov.window(), false);
                     }
                 }
             });
@@ -3270,7 +3285,7 @@ impl PlayerController {
                         if ov_ref.get_boost_active() {
                             ov_ref.invoke_set_temp_boost(false);
                         }
-                        ov_ref.set_cursor_hidden(false);
+                        win_chrome::set_overlay_cursor_hidden(ov_ref.window(), false);
                     }
                 });
             }
@@ -3307,6 +3322,7 @@ impl PlayerController {
                 let mut last_geo_sync = Instant::now() - Duration::from_secs(1);
                 let mut last_top: Option<bool> = None;
                 let mut last_bottom: Option<bool> = None;
+                let mut last_cursor_hidden: Option<bool> = None;
                 let mut last_dm_empty = true;
                 let mut last_dm_pos: f64 = -1.0;
                 let mut last_geo: Option<(bool, i32, i32, i32, i32)> = None;
@@ -3355,12 +3371,14 @@ impl PlayerController {
                         false
                     };
 
-                    // 20Hz 校验光标是否在顶部/底部热区（即使光标移出窗口也能即时收起顶栏/进度条）
-                    let (want_top, want_bottom) = if poll_20hz {
+                    // 20Hz 校验光标是否在顶部/底部热区与是否静止超 2.2s（即使光标未动也可主动隐藏）
+                    let (want_top, want_bottom, want_cursor_hidden) = if poll_20hz {
                         ctrl_tick.refresh_cursor_hover_zones()
                     } else {
                         let ck = ctrl_tick.clock.lock().unwrap();
-                        compute_osd_visibility(&ck, Instant::now())
+                        let now_t = Instant::now();
+                        let (wt, wb) = compute_osd_visibility(&ck, now_t);
+                        (wt, wb, compute_cursor_hidden(&ck, now_t, wt, wb))
                     };
 
                     let (now_pos, now_dur, is_paused, vw, vh, expire_resume_pill, expire_seek_hud, expire_vol_osd) = {
@@ -3449,9 +3467,11 @@ impl PlayerController {
 
                     let osd_changed =
                         last_top != Some(want_top) || last_bottom != Some(want_bottom);
+                    let cursor_changed = last_cursor_hidden != Some(want_cursor_hidden);
                     let bottom_revealed = want_bottom && last_bottom != Some(true);
                     if geo_dirty
                         || osd_changed
+                        || cursor_changed
                         || expire_resume_pill
                         || expire_seek_hud
                         || expire_vol_osd
@@ -3459,6 +3479,7 @@ impl PlayerController {
                     {
                         last_top = Some(want_top);
                         last_bottom = Some(want_bottom);
+                        last_cursor_hidden = Some(want_cursor_hidden);
                         let reveal_time = if bottom_revealed {
                             Some((now_pos as f32, format!("{} / {}", fmt_time(now_pos), fmt_time(now_dur))))
                         } else {
@@ -3470,6 +3491,9 @@ impl PlayerController {
                             if let Some(ov) = ov_weak.upgrade() {
                                 if geo_dirty {
                                     ctrl_inner.sync_overlay_geometry(parent_hwnd, &ov);
+                                }
+                                if cursor_changed {
+                                    win_chrome::set_overlay_cursor_hidden(ov.window(), want_cursor_hidden);
                                 }
                                 if let Some((p_sec, t_str)) = reveal_time {
                                     ov.set_position_secs(p_sec);
@@ -4963,6 +4987,7 @@ impl PlayerController {
             win_chrome::detach_player_overlay(win);
         });
         if let Some(ov) = self.overlay.upgrade() {
+            win_chrome::set_overlay_cursor_hidden(ov.window(), false);
             ov.set_drawer_tab("".into());
             let _ = ov.hide();
         }
@@ -5046,6 +5071,7 @@ impl PlayerController {
             win_chrome::detach_player_overlay(win);
         });
         if let Some(ov) = self.overlay.upgrade() {
+            win_chrome::set_overlay_cursor_hidden(ov.window(), false);
             let _ = ov.hide();
         }
         {
@@ -5103,14 +5129,27 @@ impl PlayerController {
         }
     }
 
-    fn refresh_cursor_hover_zones(&self) -> (bool, bool) {
+    fn refresh_cursor_hover_zones(&self) -> (bool, bool, bool) {
         let (parent_hwnd, scale) = {
             let ck = self.clock.lock().unwrap();
             (ck.parent_hwnd, ck.scale_factor.max(1.0))
         };
-        let (in_top, in_bottom) = sample_cursor_osd_zones(parent_hwnd, scale);
+        let (in_client, is_fg, screen_pos, in_top, in_bottom) =
+            sample_cursor_state(parent_hwnd, scale);
         let now = Instant::now();
         let mut ck = self.clock.lock().unwrap();
+        ck.cursor_in_client = in_client;
+        ck.cursor_foreground = is_fg;
+        if let Some(pos) = screen_pos {
+            let moved = ck
+                .last_cursor_pos
+                .map(|prev| win_chrome::cursor_moved_past_jitter(prev, pos))
+                .unwrap_or(true);
+            if moved {
+                ck.last_cursor_pos = Some(pos);
+                ck.last_cursor_move = now;
+            }
+        }
         ck.in_top_zone = in_top;
         ck.in_bottom_zone = in_bottom;
         if in_top {
@@ -5119,7 +5158,9 @@ impl PlayerController {
         if in_bottom {
             ck.last_bottom_hover = Some(now);
         }
-        compute_osd_visibility(&ck, now)
+        let (wt, wb) = compute_osd_visibility(&ck, now);
+        let hide = compute_cursor_hidden(&ck, now, wt, wb);
+        (wt, wb, hide)
     }
 
     fn sync_overlay_geometry(&self, parent_hwnd: isize, ov: &PlayerOverlayWindow) {
@@ -5310,6 +5351,7 @@ pub fn slint_key_to_mpv_name(text: &str, ctrl: bool, alt: bool, shift: bool) -> 
 const OSD_TOP_HOT_ZONE_LOGICAL: f64 = 78.0;
 const OSD_BOTTOM_HOT_ZONE_LOGICAL: f64 = 118.0;
 const OSD_LEAVE_GRACE_MS: u64 = 180;
+const CURSOR_AUTO_HIDE_MS: u64 = 2200;
 
 /// 纯逻辑判定光标坐标（相对窗口顶部的逻辑像素）落入顶部热区还是底部热区。
 fn classify_osd_hover_zone(rel_y_logical: f64, win_h_logical: f64) -> (bool, bool) {
@@ -5321,10 +5363,15 @@ fn classify_osd_hover_zone(rel_y_logical: f64, win_h_logical: f64) -> (bool, boo
     (in_top, in_bottom)
 }
 
-fn sample_cursor_osd_zones(parent_hwnd: isize, scale_factor: f64) -> (bool, bool) {
-    if parent_hwnd == 0 || !win_chrome::is_player_window_foreground(parent_hwnd) {
-        return (false, false);
+/// 复用一次 `GetCursorPos` + `GetWindowRect` 返回 `(in_client, is_foreground, screen_pos, in_top, in_bottom)`。
+fn sample_cursor_state(
+    parent_hwnd: isize,
+    scale_factor: f64,
+) -> (bool, bool, Option<(i32, i32)>, bool, bool) {
+    if parent_hwnd == 0 {
+        return (false, false, None, false, false);
     }
+    let is_fg = win_chrome::is_player_window_foreground(parent_hwnd);
     let mut pt = POINT::default();
     let mut wrc = RECT::default();
     let ok = unsafe {
@@ -5332,15 +5379,29 @@ fn sample_cursor_osd_zones(parent_hwnd: isize, scale_factor: f64) -> (bool, bool
             && GetWindowRect(HWND(parent_hwnd as *mut std::ffi::c_void), &mut wrc).is_ok()
     };
     if !ok {
-        return (false, false);
+        return (false, is_fg, None, false, false);
     }
-    if pt.x < wrc.left || pt.x > wrc.right || pt.y < wrc.top || pt.y > wrc.bottom {
-        return (false, false);
+    let in_client = pt.x >= wrc.left && pt.x <= wrc.right && pt.y >= wrc.top && pt.y <= wrc.bottom;
+    if !is_fg || !in_client {
+        return (in_client, is_fg, Some((pt.x, pt.y)), false, false);
     }
     let sf = scale_factor.max(1.0);
     let rel_y = (pt.y - wrc.top) as f64 / sf;
     let win_h = (wrc.bottom - wrc.top) as f64 / sf;
-    classify_osd_hover_zone(rel_y, win_h)
+    let (in_top, in_bottom) = classify_osd_hover_zone(rel_y, win_h);
+    (true, true, Some((pt.x, pt.y)), in_top, in_bottom)
+}
+
+/// 播放中光标静止超过 2.2 秒且无任何 OSD/抽屉/暂停/倍速状态时自动隐藏系统光标。
+fn compute_cursor_hidden(ck: &PlaybackClock, now: Instant, top_bar: bool, bottom_bar: bool) -> bool {
+    ck.cursor_foreground
+        && ck.cursor_in_client
+        && !top_bar
+        && !bottom_bar
+        && !ck.drawer_open
+        && !ck.paused
+        && ck.pre_boost_speed.is_none()
+        && now.saturating_duration_since(ck.last_cursor_move) >= Duration::from_millis(CURSOR_AUTO_HIDE_MS)
 }
 
 /// 顶栏与底部进度条独立显隐规则：
@@ -5973,5 +6034,79 @@ mod tests {
         assert_eq!(format_interp_summary("fxfgp_3"), "Frayxel 性能 · 3×");
         assert_eq!(format_interp_summary("drba_2"), "DRBA · 2×");
         assert_eq!(format_interp_summary("rife_fps120"), "RIFE · 120 fps");
+    }
+
+    #[test]
+    fn cursor_auto_hide_requires_idle_playing_foreground_and_clear_osd() {
+        let t0 = Instant::now();
+        let make_ck = || PlaybackClock {
+            base_pos: 0.0,
+            duration: 100.0,
+            paused: false,
+            muted: false,
+            volume_set_at: None,
+            speed: 1.0,
+            pre_boost_speed: None,
+            audio_delay: 0.0,
+            sub_delay: 0.0,
+            updated_at: t0,
+            viewport_w: 1280.0,
+            viewport_h: 720.0,
+            scale_factor: 1.0,
+            parent_hwnd: 1,
+            in_top_zone: false,
+            in_bottom_zone: false,
+            cursor_in_client: true,
+            cursor_foreground: true,
+            last_cursor_pos: Some((640, 360)),
+            last_cursor_move: t0,
+            last_top_hover: None,
+            last_bottom_hover: None,
+            bottom_peek_until: None,
+            seek_dragging: false,
+            last_seek_sent: None,
+            drawer_open: false,
+            intro_range: None,
+            outro_range: None,
+            skip_auto: false,
+            skip_source: String::new(),
+            skip_has_manual: false,
+            intro_auto_skipped: false,
+            outro_auto_skipped: false,
+            chapters_loaded_dur: 0.0,
+            skip_editing_open: false,
+            resume_prompt_until: None,
+            seek_hud_until: None,
+            volume_osd_until: None,
+            eof_handled: false,
+        };
+        let idle = t0 + Duration::from_millis(CURSOR_AUTO_HIDE_MS + 10);
+        let soon = t0 + Duration::from_millis(CURSOR_AUTO_HIDE_MS - 10);
+
+        let ck = make_ck();
+        assert!(!compute_cursor_hidden(&ck, soon, false, false));
+        assert!(compute_cursor_hidden(&ck, idle, false, false));
+        assert!(!compute_cursor_hidden(&ck, idle, true, false));
+        assert!(!compute_cursor_hidden(&ck, idle, false, true));
+
+        let mut paused = make_ck();
+        paused.paused = true;
+        assert!(!compute_cursor_hidden(&paused, idle, false, false));
+
+        let mut drawer = make_ck();
+        drawer.drawer_open = true;
+        assert!(!compute_cursor_hidden(&drawer, idle, false, false));
+
+        let mut bg = make_ck();
+        bg.cursor_foreground = false;
+        assert!(!compute_cursor_hidden(&bg, idle, false, false));
+
+        let mut out = make_ck();
+        out.cursor_in_client = false;
+        assert!(!compute_cursor_hidden(&out, idle, false, false));
+
+        let mut boost = make_ck();
+        boost.pre_boost_speed = Some(1.0);
+        assert!(!compute_cursor_hidden(&boost, idle, false, false));
     }
 }
