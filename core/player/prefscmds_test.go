@@ -252,3 +252,33 @@ func Test画面增强档位记得住(t *testing.T) {
 		t.Fatalf("当前这一次该是关着的,拿到 %q", got)
 	}
 }
+
+func TestShaderTierPrefs(t *testing.T) {
+	setup(t)
+	r := call(t, 502, "player.getPlaybackPrefs", nil)
+	if !r.OK {
+		t.Fatal(r.Msg)
+	}
+	var got PlaybackPrefs
+	if err := json.Unmarshal(r.Data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ShaderTier != "high" {
+		t.Fatalf("桌面端默认 shader_tier 应为 high,实得 %q", got.ShaderTier)
+	}
+	r = call(t, 503, "player.setPlaybackPrefs", map[string]any{
+		"settings": map[string]any{"shader_tier": "medium"},
+	})
+	if !r.OK {
+		t.Fatal(r.Msg)
+	}
+	if config.Current().PrefsOf().ShaderTier != "medium" {
+		t.Fatalf("shader_tier 未持久化为 medium,实得 %q", config.Current().PrefsOf().ShaderTier)
+	}
+	r = call(t, 504, "player.setPlaybackPrefs", map[string]any{
+		"settings": map[string]any{"shader_tier": "ultra"},
+	})
+	if r.OK {
+		t.Fatal("非法 shader_tier=ultra 应被拒绝")
+	}
+}

@@ -191,6 +191,8 @@ type Prefs struct {
 	//   分辨率和窗口大小绑定」,而 2026-09-07 重排之后六档都带一个不挑尺寸的锐化 pass,
 	//   那个理由本身也不成立了。挂不上的那一档核心层会自己退回关闭并明说。
 	ShaderLevel string `json:"shader_level"`
+	// ShaderTier 桌面端超分模型权重档:"" / "high" = 高质(VL+M),"medium" = 轻量(M+S)。安卓端始终封顶 medium。
+	ShaderTier string `json:"shader_tier"`
 	// ShaderBySeries 按**剧**记的画面增强档位。键 = 服务器|剧 id,和 SkipOverrides 同一口径。
 	//
 	// ★ 用户 2026-09-17:「在一个番剧里面选了,后续都是使用该模型」。选的时候在放剧集就记到这部剧上,

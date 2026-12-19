@@ -479,6 +479,46 @@ func Test本机平台档是high(t *testing.T) {
 	}
 }
 
+func TestParseTierAndPathsUnrestrictedTier(t *testing.T) {
+	if got := ParseTier(""); got != TierHigh {
+		t.Fatalf("空串应默认 high,实得 %s", got)
+	}
+	if got := ParseTier("high"); got != TierHigh {
+		t.Fatalf("high 应解析为 high,实得 %s", got)
+	}
+	if got := ParseTier("medium"); got != TierMedium {
+		t.Fatalf("medium 应解析为 medium,实得 %s", got)
+	}
+	if got := ParseTier("light"); got != TierMedium {
+		t.Fatalf("light 应解析为 medium,实得 %s", got)
+	}
+	dir := t.TempDir()
+	highPaths, err := PathsUnrestrictedTier(dir, "ak_ca", TierHigh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	medPaths, err := PathsUnrestrictedTier(dir, "ak_ca", TierMedium)
+	if err != nil {
+		t.Fatal(err)
+	}
+	highJoined := strings.Join(highPaths, ";")
+	medJoined := strings.Join(medPaths, ";")
+	if !strings.Contains(highJoined, "_VL.glsl") || !strings.Contains(highJoined, "_M.glsl") {
+		t.Fatalf("TierHigh ak_ca 应包含 _VL.glsl 和 _M.glsl,实得 %s", highJoined)
+	}
+	if !strings.Contains(medJoined, "_M.glsl") || !strings.Contains(medJoined, "_S.glsl") || strings.Contains(medJoined, "_VL.glsl") {
+		t.Fatalf("TierMedium ak_ca 应包含 _M.glsl 与 _S.glsl 且不含 _VL.glsl,实得 %s", medJoined)
+	}
+	for _, p := range append(highPaths, medPaths...) {
+		if !strings.Contains(p, string(filepath.Separator)+"safe-v2"+string(filepath.Separator)) {
+			t.Fatalf("路径应落在 safe-v2/: %s", p)
+		}
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("文件未落盘 %s: %v", p, err)
+		}
+	}
+}
+
 // ---------------------------------------------------------------- 小工具
 
 // worksAtAnySizeIn 是 WorksAtAnySize 的指定平台档版本(公开的那个只看本机构建档)。

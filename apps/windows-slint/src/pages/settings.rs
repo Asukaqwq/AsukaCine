@@ -196,6 +196,11 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
             let v = str_field(&pb, "video_renderer");
             if v == "gpu" { "gpu".to_string() } else { "gpu-next".to_string() }
         };
+        let shader_tier = if str_field(&pb, "shader_tier") == "medium" {
+            "medium".to_string()
+        } else {
+            "high".to_string()
+        };
         let def_speed = pb
             .get("default_speed")
             .and_then(Value::as_f64)
@@ -386,6 +391,7 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
 
                 ui.set_pref_hwdec_mode(hwdec.into());
                 ui.set_pref_video_renderer(video_renderer.into());
+                ui.set_pref_shader_tier(shader_tier.into());
                 ui.set_pref_default_speed(def_speed.into());
                 ui.set_pref_watched_threshold(watched_threshold);
                 ui.set_pref_skip_intro(skip_intro);
@@ -821,6 +827,34 @@ pub fn set_hwdec(ctx: &AppCtx, mode: String) {
             load(&ctx, &ctx.app_version);
         } else {
             ctx.toast(format!("解码策略已切换为 {mode}"), false);
+        }
+    });
+}
+
+pub fn set_shader_tier(ctx: &AppCtx, tier: String) {
+    let t = if tier == "medium" { "medium".to_string() } else { "high".to_string() };
+    let ui_weak = ctx.ui.clone();
+    let t_ui = t.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_pref_shader_tier(t_ui.into());
+        }
+    });
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = ctx
+            .core
+            .player_set_playback_prefs(json!({ "settings": { "shader_tier": t } }))
+        {
+            ctx.toast(e.advice(), true);
+            load(&ctx, &ctx.app_version);
+        } else {
+            let label = if t == "medium" {
+                "轻量模型 (M+S)"
+            } else {
+                "高质模型 (VL+M)"
+            };
+            ctx.toast(format!("超分模型权重已切换为 {label}"), false);
         }
     });
 }

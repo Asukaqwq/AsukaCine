@@ -764,6 +764,7 @@ export component SettingsPage inherits Rectangle {
 
     // 2: 画质与补帧
     in property <string> shader-level: "off";
+    in property <string> shader-tier: "high";
     in property <[ShaderLevelData]> shader-levels;
     in property <bool> interp-supported: true;
     in property <bool> interp-installed: false;
@@ -869,6 +870,7 @@ export component SettingsPage inherits Rectangle {
     callback select-default-speed(string);
     callback set-watched-threshold(int);
     callback select-shader(string);
+    callback select-shader-tier(string);
     callback update-playback-bool(string, bool);
     callback save-lang-prefs(bool, string, string);
     callback update-sub-style(float, float, float, bool, bool, bool);
@@ -2530,9 +2532,21 @@ export component SettingsPage inherits Rectangle {
                             horizontal-stretch: 1;
                             alignment: start;
                             SettingsPanel {
-                                title: "实时画面增强（Anime4K High 链）";
-                                description: "已解除分辨率门槛，任意片源与窗口尺寸均全链路超采样生效，按剧记忆";
-                                badge: root.shader-level == "off" ? "已关闭" : root.shader-level;
+                                title: root.shader-tier == "medium" ? "实时画面增强（Anime4K 轻量 M+S）" : "实时画面增强（Anime4K 高质 VL+M）";
+                                description: "已解除分辨率门槛，任意片源与窗口尺寸均全链路超采样生效，按剧记忆；高帧率补帧时推荐切到轻量以降低 GPU 功耗";
+                                badge: (root.shader-level == "off" ? "已关闭" : root.shader-level) + (root.shader-tier == "medium" ? " · 轻量" : " · 高质");
+
+                                SettingRow {
+                                    title: "超分模型权重";
+                                    subtitle: "高质 (VL+M) 细节修复更强；轻量 (M+S) 开销显著更低（支持播放中热切）";
+                                    SegmentedControl {
+                                        width: 248px;
+                                        seg-height: 32px;
+                                        options: ["高质 (VL+M)", "轻量 (M+S)"];
+                                        active-index: root.shader-tier == "medium" ? 1 : 0;
+                                        selected(i) => { root.select-shader-tier(i == 0 ? "high" : "medium"); }
+                                    }
+                                }
 
                                 if root.shader-levels.length == 0: Text {
                                     text: "正在读取着色器档位...";

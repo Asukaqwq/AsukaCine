@@ -608,6 +608,7 @@ export component PlayerOverlayWindow inherits Window {
     in-out property <string> drawer-tab: ""; // "" | episodes | versions | lines | audio | subtitle | danmaku | quality | more | keys | speed
     in-out property <string> active-aspect: "auto";
     in-out property <string> active-shader: "off";
+    in-out property <string> active-shader-tier: "high";
     in-out property <string> active-secondary-sub: "no";
     in-out property <string> audio-delay-text: "+0.0s";
     in-out property <string> sub-delay-text: "+0.0s";
@@ -741,6 +742,7 @@ export component PlayerOverlayWindow inherits Window {
     callback select-line(int);
     callback select-aspect(string);
     callback select-shader(string);
+    callback select-shader-tier(string);
     callback select-interp(string);
     callback take-screenshot();
     callback copy-current-time();
@@ -2256,7 +2258,27 @@ export component PlayerOverlayWindow inherits Window {
 
                         VerticalLayout {
                             spacing: 6px;
-                            Text { text: "画面增强 · Anime4K"; color: #8E929E; font-size: 11.5px; font-weight: 600; }
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text { text: "画面增强 · Anime4K"; color: #8E929E; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    OsdChipBtn {
+                                        label: "高质 VL+M";
+                                        btn-height: 24px;
+                                        active: root.active-shader-tier != "medium";
+                                        clicked => { root.select-shader-tier("high"); }
+                                        hovered-move => { root.pointer-activity(); }
+                                    }
+                                    OsdChipBtn {
+                                        label: "轻量 M+S";
+                                        btn-height: 24px;
+                                        active: root.active-shader-tier == "medium";
+                                        clicked => { root.select-shader-tier("medium"); }
+                                        hovered-move => { root.pointer-activity(); }
+                                    }
+                                }
+                            }
                             DrawerGroupCard {
                                 VerticalLayout {
                                     padding: 4px;

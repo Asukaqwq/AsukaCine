@@ -143,10 +143,15 @@ func presetsFor(t Tier) map[string]Preset {
 	}
 }
 
+// PresetOfTier 按指定算力档取档位链。off / 未知 = 关(ok=false)。
+func PresetOfTier(level string, tier Tier) (Preset, bool) {
+	p, ok := presetsFor(tier)[level]
+	return p, ok
+}
+
 // PresetOf 取一个档位。off / 未知 = 关(ok=false)。
 func PresetOf(level string) (Preset, bool) {
-	p, ok := presetsFor(platformTier)[level]
-	return p, ok
+	return PresetOfTier(level, platformTier)
 }
 
 // Opts 这一档的 `glsl-shader-opts` 串。
@@ -363,9 +368,9 @@ func EnsureFilesUnrestricted(dir string) (map[string]string, error) {
 	return out, nil
 }
 
-// PathsUnrestricted 无分辨率限制的档位 shader 路径列表（任意片源和窗口尺寸均生效）。
-func PathsUnrestricted(dir, level string) ([]string, error) {
-	p, ok := PresetOf(level)
+// PathsUnrestrictedTier 按指定算力档返回带显存安全上限的 shader 路径列表。
+func PathsUnrestrictedTier(dir, level string, tier Tier) ([]string, error) {
+	p, ok := PresetOfTier(level, tier)
 	if !ok {
 		return []string{}, nil
 	}
@@ -382,6 +387,11 @@ func PathsUnrestricted(dir, level string) ([]string, error) {
 		out = append(out, abs)
 	}
 	return out, nil
+}
+
+// PathsUnrestricted 无分辨率限制的档位 shader 路径列表（任意片源和窗口尺寸均生效）。
+func PathsUnrestricted(dir, level string) ([]string, error) {
+	return PathsUnrestrictedTier(dir, level, platformTier)
 }
 
 // UsesCompute 这个 shader 需要计算着色器吗。

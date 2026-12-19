@@ -1,7 +1,8 @@
 package shaders
 
-// 超分链的算力档。**平台定,不给用户选**【用户定 2026-09-07:
-// 「移动端最高到 medium,PC 最高到 high」】。
+import "strings"
+
+// 超分链的算力档。安卓端封顶 medium;桌面端可在 high(VL+M) 与 medium(M+S) 间切换。
 //
 // 卡的不是解码(安卓这边 hwdec 走 MediaCodec,和桌面一样有硬解),
 // 是着色器:手机 GPU 是集显且有温度墙,VL 那条链在它上面就是
@@ -24,3 +25,16 @@ func (t Tier) String() string {
 
 // CurrentTier 本次构建所在平台的算力档。安卓 medium,其余 high。
 func CurrentTier() Tier { return platformTier }
+
+// ParseTier 把配置串解成实际生效的算力档。安卓端(platformTier==TierMedium)始终钳位到 TierMedium。
+func ParseTier(raw string) Tier {
+	if platformTier == TierMedium {
+		return TierMedium
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "medium", "low", "light":
+		return TierMedium
+	default:
+		return TierHigh
+	}
+}

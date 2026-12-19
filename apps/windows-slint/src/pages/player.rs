@@ -1406,6 +1406,62 @@ impl PlayerController {
         }
         {
             let ctx = ctx.clone();
+            let ov_weak = ctrl.overlay.clone();
+            overlay.on_select_shader_tier(move |tier| {
+                let t = if tier == "medium" { "medium" } else { "high" };
+                let was_active = if let Some(ov) = ov_weak.upgrade() {
+                    let on = ov.get_active_shader() != "off";
+                    ov.set_active_shader_tier(t.into());
+                    on
+                } else {
+                    false
+                };
+                let c = ctx.clone();
+                let ov_w = ov_weak.clone();
+                std::thread::spawn(move || {
+                    match c
+                        .core
+                        .player_set_playback_prefs(json!({ "settings": { "shader_tier": t } }))
+                    {
+                        Ok(_) => {
+                            let label = if t == "medium" {
+                                "轻量模型 (M+S)"
+                            } else {
+                                "高质模型 (VL+M)"
+                            };
+                            let msg = if was_active {
+                                format!("已切换为 Anime4K {label}")
+                            } else {
+                                format!("超分模型已设为 {label}（开启超分后生效）")
+                            };
+                            c.toast(msg, false);
+                        }
+                        Err(e) => {
+                            c.toast(e.advice(), true);
+                            let prev = c
+                                .core
+                                .player_get_playback_prefs(json!({}))
+                                .ok()
+                                .map(|pb| {
+                                    if str_field(&pb, "shader_tier") == "medium" {
+                                        "medium".to_string()
+                                    } else {
+                                        "high".to_string()
+                                    }
+                                })
+                                .unwrap_or_else(|| "high".to_string());
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ov) = ov_w.upgrade() {
+                                    ov.set_active_shader_tier(prev.into());
+                                }
+                            });
+                        }
+                    }
+                });
+            });
+        }
+        {
+            let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_select_interp(move |lvl| {
                 let raw = lvl.to_string();
@@ -4305,21 +4361,37 @@ impl PlayerController {
         let c = ctx.clone();
         let ov_weak = self.overlay.clone();
         std::thread::spawn(move || {
-            let Ok(v) = c.core.player_shader_levels(json!({})) else {
-                return;
-            };
-            let active = v
-                .as_array()
-                .and_then(|arr| {
-                    arr.iter()
-                        .find(|it| it.get("selected").and_then(Value::as_bool).unwrap_or(false))
-                        .map(|it| str_field(it, "id"))
+            let active = c
+                .core
+                .player_shader_levels(json!({}))
+                .ok()
+                .and_then(|v| {
+                    v.as_array().and_then(|arr| {
+                        arr.iter()
+                            .find(|it| {
+                                it.get("selected").and_then(Value::as_bool).unwrap_or(false)
+                            })
+                            .map(|it| str_field(it, "id"))
+                    })
                 })
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "off".to_string());
+            let tier = c
+                .core
+                .player_get_playback_prefs(json!({}))
+                .ok()
+                .map(|pb| {
+                    if str_field(&pb, "shader_tier") == "medium" {
+                        "medium".to_string()
+                    } else {
+                        "high".to_string()
+                    }
+                })
+                .unwrap_or_else(|| "high".to_string());
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ov) = ov_weak.upgrade() {
                     ov.set_active_shader(active.into());
+                    ov.set_active_shader_tier(tier.into());
                 }
             });
         });
@@ -5635,8 +5707,20 @@ fn format_player_stats_rows(opts: &Value, speed: f64) -> Vec<(String, String)> {
             .split(|c| c == ';' || c == ',')
             .filter(|s| !s.trim().is_empty())
             .count();
-        if shaders.to_lowercase().contains("anime4k") {
-            enh.push(format!("Anime4K ({cnt} 链)"));
+        let low_shaders = shaders.to_lowercase();
+        if low_shaders.contains("anime4k") {
+            let tier_tag = if low_shaders.contains("_vl.glsl") {
+                "高质"
+            } else if low_shaders.contains("_s.glsl") || low_shaders.contains("_m.glsl") {
+                "轻量"
+            } else {
+                ""
+            };
+            if tier_tag.is_empty() {
+                enh.push(format!("Anime4K ({cnt} 链)"));
+            } else {
+                enh.push(format!("Anime4K {tier_tag} ({cnt} 链)"));
+            }
         } else {
             enh.push(format!("着色器 ({cnt})"));
         }

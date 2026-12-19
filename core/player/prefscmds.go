@@ -32,6 +32,7 @@ var prefsClient *emby.Client
 type PlaybackPrefs struct {
 	Hwdec                   string            `json:"hwdec"`
 	VideoRenderer           string            `json:"video_renderer"`
+	ShaderTier              string            `json:"shader_tier"`
 	DefaultSpeed            float64           `json:"default_speed"`
 	SkipIntro               bool              `json:"skip_intro"`
 	SkipOutro               bool              `json:"skip_outro"`
@@ -60,11 +61,26 @@ type ShaderLevel struct {
 // count>0 只证明 mpv 收下了路径,证明不了 shader 会跑 —— WillRun 才是那句话。
 type ShaderApplied struct {
 	Level string `json:"level"`
+	Tier  string `json:"tier,omitempty"`
 	Count int    `json:"count"`
 	// Reverted 这档在本机跑不起来,已自动退回「关闭」。
 	Reverted bool   `json:"reverted,omitempty"`
 	WillRun  *bool  `json:"will_run,omitempty"`
 	Note     string `json:"note,omitempty"`
+}
+
+func currentShaderTier() shaders.Tier {
+	return shaders.ParseTier(config.Current().PrefsOf().ShaderTier)
+}
+
+func shaderGuardKey(level string, tier shaders.Tier) string {
+	return level + "@" + tier.String()
+}
+
+func hasActiveMpv() bool {
+	mpvMu.Lock()
+	defer mpvMu.Unlock()
+	return mpvH != nil
 }
 
 /* 当前生效的画质档。进程里记一份是因为移动端的面板每次打开都是新建的,
@@ -160,12 +176,16 @@ func applySavedShader(level string) {
 	if level == "" || level == "off" {
 		return
 	}
-	list, err := shaders.PathsUnrestricted(paths.ShaderSourceDir(), level)
+	tier := currentShaderTier()
+	guardKey := shaderGuardKey(level, tier)
+	list, err := shaders.PathsUnrestrictedTier(paths.ShaderSourceDir(), level, tier)
 	if err != nil || len(list) == 0 {
 		return
 	}
-	if r := knownBadReason(level, list); r != "" {
-		bus.Logf("warn", "记住的画面增强档位 %s 在这台机器上跑不起来,不挂:%s", level, r)
+	if r := knownBadReason(guardKey, list); r != "" {
+		setProp("glsl-shader-opts", "")
+		setProp("glsl-shaders", "")
+		bus.Logf("warn", "记住的画面增强档位 %s 在这台机器上跑不起来,不挂:%s", guardKey, r)
 		curShader.Store("off")
 		return
 	}
@@ -177,12 +197,12 @@ func applySavedShader(level string) {
 		if e := waitShaderCompileError(); e != "" {
 			setProp("glsl-shader-opts", "")
 			setProp("glsl-shaders", "")
-			markShaderBad(level, list, e)
+			markShaderBad(guardKey, list, e)
 			curShader.Store("off")
-			bus.Logf("error", "记住的画面增强档位 %s 跑不起来,已退回关闭:%s", level, e)
+			bus.Logf("error", "记住的画面增强档位 %s 跑不起来,已退回关闭:%s", guardKey, e)
 			return
 		}
-		markShaderOK(level, list)
+		markShaderOK(guardKey, list)
 	}()
 }
 
@@ -221,21 +241,40 @@ func registerPrefsCommands(version string) {
 	// setShaderLevel 应用一个画质档位(不限片源与窗口分辨率)。
 	bus.Register("player.setShaderLevel", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		level, _ := a["level"].(string)
+		if rawTier, ok := a["tier"].(string); ok && strings.TrimSpace(rawTier) != "" {
+			t := strings.ToLower(strings.TrimSpace(rawTier))
+			if t != "high" && t != "medium" {
+				return nil, bus.NewErr(bus.EInvalid, "未知的超分模型档位: %s(仅支持 high / medium)", rawTier)
+			}
+			normTier := shaders.ParseTier(t).String()
+			c := config.Current()
+			pf := c.PrefsOf()
+			if pf.ShaderTier != normTier {
+				pf.ShaderTier = normTier
+				if err := savePrefs(c, pf); err != nil {
+					return nil, err
+				}
+			}
+		}
+		tier := currentShaderTier()
+		guardKey := shaderGuardKey(level, tier)
 		dir := paths.ShaderSourceDir()
-		list, err := shaders.PathsUnrestricted(dir, level)
+		list, err := shaders.PathsUnrestrictedTier(dir, level, tier)
 		if err != nil {
 			return nil, bus.NewErr(bus.EInternal, "%v", err)
 		}
-		if r := knownBadReason(level, list); r != "" {
+		if r := knownBadReason(guardKey, list); r != "" {
 			rememberShader("off")
-			return revertedResult(level, r), nil
+			res := revertedResult(level, r)
+			res.Tier = tier.String()
+			return res, nil
 		}
 
 		clearShaderErr() // 先清,免得读到上一次的
 		setProp("glsl-shader-opts", shaders.Opts(level))
 		setProp("glsl-shaders", strings.Join(list, string(filepath.ListSeparator)))
 
-		out := ShaderApplied{Level: level, Count: len(list)}
+		out := ShaderApplied{Level: level, Tier: tier.String(), Count: len(list)}
 		if len(list) == 0 {
 			rememberShader("off")
 			return out, nil // off:关掉就完事
@@ -244,12 +283,14 @@ func registerPrefsCommands(version string) {
 		if e := waitShaderCompileError(); e != "" {
 			setProp("glsl-shader-opts", "")
 			setProp("glsl-shaders", "")
-			markShaderBad(level, list, e)
+			markShaderBad(guardKey, list, e)
 			rememberShader("off")
-			bus.Logf("error", "着色器档位 %s 跑不起来,已退回关闭:%s", level, e)
-			return revertedResult(level, e), nil
+			bus.Logf("error", "着色器档位 %s 跑不起来,已退回关闭:%s", guardKey, e)
+			res := revertedResult(level, e)
+			res.Tier = tier.String()
+			return res, nil
 		}
-		markShaderOK(level, list)
+		markShaderOK(guardKey, list)
 		rememberShader(level)
 		yes := true
 		out.WillRun = &yes
@@ -296,7 +337,7 @@ func registerPrefsCommands(version string) {
 			vr = "gpu-next"
 		}
 		return PlaybackPrefs{
-			Hwdec: p.Hwdec, VideoRenderer: vr, DefaultSpeed: p.DefaultSpeed,
+			Hwdec: p.Hwdec, VideoRenderer: vr, ShaderTier: currentShaderTier().String(), DefaultSpeed: p.DefaultSpeed,
 			SkipIntro: p.SkipIntro, SkipOutro: p.SkipOutro,
 			SkipAuto: p.SkipAuto, SkipUseOnline: p.SkipUseOnline,
 			PreviewThumbs: p.PreviewThumbs, DolbyAutoSW: p.DolbyAutoSW,
@@ -317,6 +358,18 @@ func registerPrefsCommands(version string) {
 				return nil, bus.NewErr(bus.EInvalid, "未知的解码方式: %s", v)
 			}
 			p.Hwdec = v
+		}
+		shaderTierChanged := false
+		if v, ok := s["shader_tier"].(string); ok {
+			t := strings.ToLower(strings.TrimSpace(v))
+			if t != "high" && t != "medium" {
+				return nil, bus.NewErr(bus.EInvalid, "未知的超分模型档位: %s(仅支持 high / medium)", v)
+			}
+			norm := shaders.ParseTier(t).String()
+			if shaders.ParseTier(p.ShaderTier).String() != norm {
+				shaderTierChanged = true
+			}
+			p.ShaderTier = norm
 		}
 		if v, ok := s["video_renderer"].(string); ok {
 			if v != "gpu" && v != "gpu-next" {
@@ -394,7 +447,15 @@ func registerPrefsCommands(version string) {
 			}
 			p.WatchedThresholdPercent = n
 		}
-		return p, savePrefs(c, p)
+		if err := savePrefs(c, p); err != nil {
+			return nil, err
+		}
+		if shaderTierChanged && hasActiveMpv() {
+			if cur, _ := curShader.Load().(string); cur != "" && cur != "off" {
+				applySavedShader(cur)
+			}
+		}
+		return p, nil
 	})
 
 	// chapterInfo 章节 + 片头片尾区间。**一次请求同时喂两个功能**。

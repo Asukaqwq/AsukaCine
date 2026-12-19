@@ -1719,6 +1719,10 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
+        main_ui.on_select_shader_tier_pref(move |t| settings::set_shader_tier(&c, t.into()));
+    }
+    {
+        let c = ctx.clone();
         main_ui.on_select_hwdec_pref(move |m| settings::set_hwdec(&c, m.into()));
     }
     {

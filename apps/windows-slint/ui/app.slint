@@ -316,6 +316,7 @@ export component MainWindow inherits Window {
     in-out property <string> pref-default-speed: "1.0";
     in-out property <int> pref-watched-threshold: 90;
     in-out property <string> pref-shader-level: "off";
+    in-out property <string> pref-shader-tier: "high";
     in-out property <[ShaderLevelData]> pref-shader-levels;
     in-out property <bool> pref-skip-intro: false;
     in-out property <bool> pref-skip-outro: false;
@@ -691,6 +692,7 @@ export component MainWindow inherits Window {
     callback select-default-speed-pref(string);
     callback set-watched-threshold(int);
     callback select-shader-pref(string);
+    callback select-shader-tier-pref(string);
     callback update-playback-bool(string, bool);
     callback save-lang-prefs(bool, string, string);
     callback update-sub-style(float, float, float, bool, bool, bool);
@@ -1301,6 +1303,7 @@ export component MainWindow inherits Window {
                 default-speed: root.pref-default-speed;
                 watched-threshold: root.pref-watched-threshold;
                 shader-level: root.pref-shader-level;
+                shader-tier: root.pref-shader-tier;
                 shader-levels: root.pref-shader-levels;
                 skip-intro: root.pref-skip-intro;
                 skip-outro: root.pref-skip-outro;
@@ -1450,6 +1453,7 @@ export component MainWindow inherits Window {
                 select-default-speed(s) => { root.select-default-speed-pref(s); }
                 set-watched-threshold(v) => { root.set-watched-threshold(v); }
                 select-shader(p) => { root.select-shader-pref(p); }
+                select-shader-tier(t) => { root.select-shader-tier-pref(t); }
                 update-playback-bool(k, v) => { root.update-playback-bool(k, v); }
                 save-lang-prefs(en, al, sl) => { root.save-lang-prefs(en, al, sl); }
                 update-sub-style(sc, pos, bdr, bld, sbw, bg) => { root.update-sub-style(sc, pos, bdr, bld, sbw, bg); }
