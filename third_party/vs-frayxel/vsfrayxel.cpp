@@ -17,6 +17,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <string>
 #include <vector>
@@ -129,20 +130,78 @@ struct FrayxelData {
     std::vector<uint32_t> pack_buf;
 
     // Frame state (serialized by fmFrameState)
+    struct PairCacheEntry {
+        int pair_a = -1;
+        uint64_t last_use = 0;
+        std::array<const VSFrame*, FXRT_SLOT_COUNT> mids{};
+    };
     int last_submitted_src = -1;
-    int cached_pair_a = -1;
     uint64_t frame_seq = 0;
+    uint64_t cache_tick = 0;
+    size_t max_cached_pairs = 6;
     bool device_dead = false;
-    std::array<const VSFrame*, FXRT_SLOT_COUNT> cached_mids{};
+    std::vector<PairCacheEntry> pair_cache;
 
     void release_cached_mids(const VSAPI* vsapi) {
-        for (const VSFrame*& f : cached_mids) {
-            if (f) {
-                vsapi->freeFrame(f);
-                f = nullptr;
+        for (PairCacheEntry& entry : pair_cache) {
+            for (const VSFrame*& f : entry.mids) {
+                if (f) {
+                    vsapi->freeFrame(f);
+                    f = nullptr;
+                }
             }
         }
-        cached_pair_a = -1;
+        pair_cache.clear();
+    }
+
+    const VSFrame* lookup_cached_mid(int src_a, int mid_idx, const VSAPI* vsapi) {
+        for (PairCacheEntry& entry : pair_cache) {
+            if (entry.pair_a == src_a) {
+                entry.last_use = ++cache_tick;
+                if (entry.mids[mid_idx]) {
+                    return vsapi->addFrameRef(entry.mids[mid_idx]);
+                }
+                return nullptr;
+            }
+        }
+        return nullptr;
+    }
+
+    void store_cached_pair(int src_a, const std::array<const VSFrame*, FXRT_SLOT_COUNT>& mids, const VSAPI* vsapi) {
+        PairCacheEntry* slot = nullptr;
+        for (PairCacheEntry& entry : pair_cache) {
+            if (entry.pair_a == src_a) {
+                slot = &entry;
+                break;
+            }
+        }
+        if (slot) {
+            for (const VSFrame*& f : slot->mids) {
+                if (f) {
+                    vsapi->freeFrame(f);
+                    f = nullptr;
+                }
+            }
+        } else if (pair_cache.size() >= max_cached_pairs) {
+            slot = &pair_cache[0];
+            for (size_t i = 1; i < pair_cache.size(); ++i) {
+                if (pair_cache[i].last_use < slot->last_use) {
+                    slot = &pair_cache[i];
+                }
+            }
+            for (const VSFrame*& f : slot->mids) {
+                if (f) {
+                    vsapi->freeFrame(f);
+                    f = nullptr;
+                }
+            }
+        } else {
+            pair_cache.emplace_back();
+            slot = &pair_cache.back();
+        }
+        slot->pair_a = src_a;
+        slot->last_use = ++cache_tick;
+        slot->mids = mids;
     }
 
     ~FrayxelData() {
@@ -175,6 +234,49 @@ void VS_CC frayxel_free(void* instance_data, VSCore*, const VSAPI* vsapi) {
     delete d;
 }
 
+void scale_frame_duration(VSMap* props, int multi, const VSAPI* vsapi) {
+    if (!props || multi <= 1) return;
+    int err_n = 0;
+    int err_d = 0;
+    const int64_t num = vsapi->mapGetInt(props, "_DurationNum", 0, &err_n);
+    const int64_t den = vsapi->mapGetInt(props, "_DurationDen", 0, &err_d);
+    if (err_n || err_d || num <= 0 || den <= 0) return;
+
+    const int64_t m = static_cast<int64_t>(multi);
+    const int64_t g1 = std::gcd(num, m);
+    int64_t new_num = num / g1;
+    const int64_t mul_den = m / g1;
+    if (den > (std::numeric_limits<int64_t>::max)() / mul_den) return;
+    int64_t new_den = den * mul_den;
+    const int64_t g2 = std::gcd(new_num, new_den);
+    if (g2 > 1) {
+        new_num /= g2;
+        new_den /= g2;
+    }
+    vsapi->mapSetInt(props, "_DurationNum", new_num, maReplace);
+    vsapi->mapSetInt(props, "_DurationDen", new_den, maReplace);
+}
+
+VSFrame* clone_frame_scaled_duration(
+    const VSFrame* src,
+    int multi,
+    const VSVideoInfo& vi,
+    bool clear_scene_props,
+    VSCore* core,
+    const VSAPI* vsapi) {
+    const VSFrame* plane_src[3] = {src, src, src};
+    const int planes[3] = {0, 1, 2};
+    VSFrame* dst = vsapi->newVideoFrame2(&vi.format, vi.width, vi.height, plane_src, planes, src, core);
+    if (VSMap* props = vsapi->getFramePropertiesRW(dst)) {
+        scale_frame_duration(props, multi, vsapi);
+        if (clear_scene_props) {
+            vsapi->mapDeleteKey(props, "_SceneChangeNext");
+            vsapi->mapDeleteKey(props, "_SceneChangePrev");
+        }
+    }
+    return dst;
+}
+
 const VSFrame* VS_CC frayxel_get_frame(
     int n,
     int activation_reason,
@@ -203,29 +305,36 @@ const VSFrame* VS_CC frayxel_get_frame(
     }
 
     if (phase == 0 || src_b == src_a) {
-        return vsapi->getFrameFilter(src_a, d->node, frame_ctx);
+        const VSFrame* frame_a = vsapi->getFrameFilter(src_a, d->node, frame_ctx);
+        if (!frame_a) return nullptr;
+        VSFrame* out = clone_frame_scaled_duration(frame_a, d->multi, d->vi_in, false, core, vsapi);
+        vsapi->freeFrame(frame_a);
+        return out;
     }
 
     const VSFrame* frame_a = vsapi->getFrameFilter(src_a, d->node, frame_ctx);
     const VSFrame* frame_b = vsapi->getFrameFilter(src_b, d->node, frame_ctx);
     if (!frame_a || !frame_b) {
         if (frame_b) vsapi->freeFrame(frame_b);
-        return frame_a;
+        if (!frame_a) return nullptr;
+        VSFrame* fallback = clone_frame_scaled_duration(frame_a, d->multi, d->vi_in, true, core, vsapi);
+        vsapi->freeFrame(frame_a);
+        return fallback;
     }
 
     const int mid_idx = phase - 1;
-    if (d->cached_pair_a == src_a && d->cached_mids[mid_idx]) {
+    if (const VSFrame* hit = d->lookup_cached_mid(src_a, mid_idx, vsapi)) {
         vsapi->freeFrame(frame_a);
         vsapi->freeFrame(frame_b);
-        return vsapi->addFrameRef(d->cached_mids[mid_idx]);
+        return hit;
     }
 
     if (d->device_dead || !d->stream) {
+        VSFrame* fallback = clone_frame_scaled_duration(frame_a, d->multi, d->vi_in, true, core, vsapi);
+        vsapi->freeFrame(frame_a);
         vsapi->freeFrame(frame_b);
-        return frame_a;
+        return fallback;
     }
-
-    d->release_cached_mids(vsapi);
 
     const int w = d->vi_in.width;
     const int h = d->vi_in.height;
@@ -250,8 +359,10 @@ const VSFrame* VS_CC frayxel_get_frame(
         const int32_t rc_a = d->api.submit(d->stream, &in_a, &res_a);
         if (rc_a < 0) {
             if (rc_a == FXRT_DEVICE_LOST) d->device_dead = true;
+            VSFrame* fallback = clone_frame_scaled_duration(frame_a, d->multi, d->vi_in, true, core, vsapi);
+            vsapi->freeFrame(frame_a);
             vsapi->freeFrame(frame_b);
-            return frame_a;
+            return fallback;
         }
         d->last_submitted_src = src_a;
     }
@@ -278,8 +389,10 @@ const VSFrame* VS_CC frayxel_get_frame(
 
     if (rc_b < 0) {
         if (rc_b == FXRT_DEVICE_LOST) d->device_dead = true;
+        VSFrame* fallback = clone_frame_scaled_duration(frame_a, d->multi, d->vi_in, true, core, vsapi);
+        vsapi->freeFrame(frame_a);
         vsapi->freeFrame(frame_b);
-        return frame_a;
+        return fallback;
     }
 
     // Issue all GPU->staging copies first so the driver can pipeline the readback.
@@ -289,9 +402,10 @@ const VSFrame* VS_CC frayxel_get_frame(
         }
     }
 
+    std::array<const VSFrame*, FXRT_SLOT_COUNT> mids{};
     for (int i = 0; i < count; ++i) {
         if (!(res_b.validMask & (1u << i))) {
-            d->cached_mids[i] = vsapi->addFrameRef(frame_a);
+            mids[i] = clone_frame_scaled_duration(frame_a, d->multi, d->vi_in, true, core, vsapi);
             continue;
         }
         D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -300,23 +414,24 @@ const VSFrame* VS_CC frayxel_get_frame(
             if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
                 d->device_dead = true;
             }
-            d->cached_mids[i] = vsapi->addFrameRef(frame_a);
+            mids[i] = clone_frame_scaled_duration(frame_a, d->multi, d->vi_in, true, core, vsapi);
             continue;
         }
         VSFrame* dst = vsapi->newVideoFrame(&d->vi_in.format, w, h, frame_a, core);
         unpack_rgba8_to_rgb24(static_cast<const uint8_t*>(mapped.pData), mapped.RowPitch, w, h, dst, vsapi);
         d->ctx->Unmap(d->staging_tex[i].Get(), 0);
         if (VSMap* props = vsapi->getFramePropertiesRW(dst)) {
+            scale_frame_duration(props, d->multi, vsapi);
             vsapi->mapDeleteKey(props, "_SceneChangeNext");
             vsapi->mapDeleteKey(props, "_SceneChangePrev");
         }
-        d->cached_mids[i] = dst;
+        mids[i] = dst;
     }
-    d->cached_pair_a = src_a;
 
-    const VSFrame* out = d->cached_mids[mid_idx]
-                             ? vsapi->addFrameRef(d->cached_mids[mid_idx])
-                             : vsapi->addFrameRef(frame_a);
+    const VSFrame* out = mids[mid_idx]
+                             ? vsapi->addFrameRef(mids[mid_idx])
+                             : clone_frame_scaled_duration(frame_a, d->multi, d->vi_in, true, core, vsapi);
+    d->store_cached_pair(src_a, mids, vsapi);
     vsapi->freeFrame(frame_a);
     vsapi->freeFrame(frame_b);
     return out;
@@ -366,9 +481,11 @@ void VS_CC frayxel_create(const VSMap* in, VSMap* out, void*, VSCore* core, cons
     d->vi_out = *vi_in;
     d->multi = multi;
     d->mode = mode;
+    d->max_cached_pairs = static_cast<size_t>(std::max(4, 16 / multi + 2));
 
     if (d->vi_out.numFrames > 0) {
-        d->vi_out.numFrames *= multi;
+        const int64_t scaled = static_cast<int64_t>(d->vi_out.numFrames) * static_cast<int64_t>(multi);
+        d->vi_out.numFrames = static_cast<int>(std::min<int64_t>(scaled, (std::numeric_limits<int>::max)()));
     }
     if (d->vi_out.fpsNum > 0 && d->vi_out.fpsDen > 0) {
         int64_t num = d->vi_out.fpsNum * multi;

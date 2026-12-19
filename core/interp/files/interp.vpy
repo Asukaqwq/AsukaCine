@@ -54,13 +54,13 @@ if 0 < fps <= 32 and fps_num > fps_den:
         # Frayxel D3D11 实时帧生成（内置硬切检测，支持 2/3/4 整数倍，零 Python/TensorRT 依赖）。
         clip = FMT_CTRL(clip, h_max=h_max, fmt_pix=1)
         fmt_in = clip.format.id
-        colorlv = getattr(clip.get_frame(0).props, "_ColorRange", 0)
         if not hasattr(core, "fxfg"):
-            plugin_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vs-plugins", "vsfrayxel.dll")
+            base_dir = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.environ.get("PYTHONHOME", "")
+            plugin_path = os.path.join(base_dir, "vs-plugins", "vsfrayxel.dll")
             core.std.LoadPlugin(plugin_path)
         rgb = core.resize.Bilinear(clip, format=vs.RGB24, matrix_in_s="709")
         out = core.fxfg.Interpolate(rgb, multi=fps_num, mode=(1 if algo == "fxfgp" else 0), gpu=gpu)
-        clip = core.resize.Bilinear(out, format=fmt_in, matrix_s="709", range=1 if colorlv == 0 else None)
+        clip = core.resize.Bilinear(out, format=fmt_in, matrix_s="709", range_in_s="full", range_s="limited")
     else:
         # 输出锁 8 位 420。10 位片源原样补出来是 10 位帧,LinPlayer 里渲染跟不上:
         # 同一段 HEVC 10bit 动画,RIFE 2 倍 2 秒丢 37 帧;锁 8 位后 8 秒丢 0 帧(mpv.exe 不渲染时两者都不丢)

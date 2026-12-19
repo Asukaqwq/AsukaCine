@@ -67,23 +67,17 @@ static int run_case(
     int multi,
     int mode,
     int gpu) {
-    VSScript* se = vss->createScript(nullptr);
+    VSCore* vscore = vs->createCore(ccfDisableAutoLoading);
+    VSScript* se = vss->createScript(vscore);
     if (!se) {
         std::fprintf(stderr, "createScript failed\n");
         return 1;
     }
 
-    std::string escaped_path;
-    for (char c : plugin_path) {
-        if (c == '\\') escaped_path += "\\\\";
-        else escaped_path += c;
-    }
-
     std::string script =
         "import vapoursynth as vs\n"
         "core = vs.core\n"
-        "if not hasattr(core, 'fxfg'):\n"
-        "    core.std.LoadPlugin(r'" + plugin_path + "')\n"
+        "core.std.LoadPlugin(r'" + plugin_path + "')\n"
         "W, H = 1920, 1080\n"
         "bg = core.std.BlankClip(width=W, height=H, format=vs.RGB24, length=40, fpsnum=24, fpsden=1, color=[24, 36, 56])\n"
         "fg = core.std.BlankClip(width=240, height=240, format=vs.RGB24, length=40, fpsnum=24, fpsden=1, color=[240, 200, 60])\n"
@@ -195,6 +189,111 @@ static int run_case(
     return 0;
 }
 
+static int run_vfr_case(
+    const VSSCRIPTAPI* vss,
+    const VSAPI* vs,
+    const std::string& plugin_path,
+    int multi,
+    int gpu) {
+    VSCore* vscore = vs->createCore(ccfDisableAutoLoading);
+    VSScript* se = vss->createScript(vscore);
+    if (!se) {
+        std::fprintf(stderr, "createScript failed (VFR multi=%d)\n", multi);
+        return 1;
+    }
+
+    std::string script =
+        "import vapoursynth as vs\n"
+        "core = vs.core\n"
+        "core.std.LoadPlugin(r'" + plugin_path + "')\n"
+        "W, H = 960, 720\n"
+        "bg = core.std.BlankClip(width=W, height=H, format=vs.RGB24, length=12, fpsnum=0, fpsden=0, color=[20, 30, 50])\n"
+        "fg = core.std.BlankClip(width=120, height=120, format=vs.RGB24, length=12, fpsnum=0, fpsden=0, color=[240, 200, 60])\n"
+        "def move(n):\n"
+        "    if n >= 5:\n"
+        "        return core.std.BlankClip(width=W, height=H, format=vs.RGB24, length=1, fpsnum=0, fpsden=0, color=[210, 40, 40])\n"
+        "    x = 80 + n * 48\n"
+        "    return core.std.AddBorders(fg, left=x, right=W-120-x, top=240, bottom=H-120-240, color=[20, 30, 50])\n"
+        "anim = core.std.FrameEval(bg, move)\n"
+        "anim = core.std.SetFrameProps(anim, _DurationNum=1, _DurationDen=25)\n"
+        "out = core.fxfg.Interpolate(anim, multi=" + std::to_string(multi) + ", mode=0, gpu=" + std::to_string(gpu) + ")\n"
+        "out.set_output()\n";
+
+    if (vss->evaluateBuffer(se, script.c_str(), "smoke_vfr.vpy") != 0) {
+        std::fprintf(stderr, "VFR evaluateBuffer failed (multi=%d): %s\n", multi, vss->getError(se));
+        vss->freeScript(se);
+        return 1;
+    }
+
+    VSNode* node = vss->getOutputNode(se, 0);
+    if (!node) {
+        std::fprintf(stderr, "VFR getOutputNode returned null (multi=%d)\n", multi);
+        vss->freeScript(se);
+        return 1;
+    }
+
+    const int64_t want_den = 25LL * multi;
+    char err_buf[512]{};
+
+    auto check_frame = [&](int idx) -> bool {
+        const VSFrame* f = vs->getFrame(idx, node, err_buf, sizeof(err_buf));
+        if (!f) {
+            std::fprintf(stderr, "VFR frame %d failed (multi=%d): %s\n", idx, multi, err_buf);
+            return false;
+        }
+        const VSMap* props = vs->getFramePropertiesRO(f);
+        int en = 0, ed = 0;
+        const int64_t dn = vs->mapGetInt(props, "_DurationNum", 0, &en);
+        const int64_t dd = vs->mapGetInt(props, "_DurationDen", 0, &ed);
+        vs->freeFrame(f);
+        if (en || ed || dn != 1 || dd != want_den) {
+            std::fprintf(stderr, "VFR duration mismatch (multi=%d frame=%d): got %lld/%lld (err %d/%d), want 1/%lld\n",
+                         multi, idx, static_cast<long long>(dn), static_cast<long long>(dd),
+                         en, ed, static_cast<long long>(want_den));
+            return false;
+        }
+        return true;
+    };
+
+    bool ok = true;
+    // Sequential check across normal frames and hard-cut pair (src 4->5).
+    for (int idx = 0; idx < 7 * multi && ok; ++idx) {
+        ok = check_frame(idx);
+    }
+    // Interleaved out-of-order access simulating concurrent requests across pairs 0, 1, 2.
+    if (ok) {
+        const int order[] = {
+            0 * multi + 1,
+            1 * multi + 0,
+            2 * multi + (multi - 1),
+            0 * multi + (multi - 1),
+            1 * multi + (multi - 1),
+            2 * multi + 1,
+            0 * multi + 0,
+            1 * multi + 1,
+            2 * multi + 0,
+            5 * multi - 1,
+            5 * multi + 0,
+            5 * multi + 1,
+            11 * multi + (multi - 1),
+        };
+        for (int idx : order) {
+            if (!check_frame(idx)) {
+                ok = false;
+                break;
+            }
+        }
+    }
+
+    if (ok) {
+        std::printf("PASS  VFR    %dx  duration=1/%lld  hardcut+ooo=ok\n", multi, static_cast<long long>(want_den));
+    }
+
+    vs->freeNode(node);
+    vss->freeScript(se);
+    return ok ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
     const std::wstring rt_dir = L"D:\\LinPlayer\\userdata\\components\\interp\\runtime-1";
     std::string plugin_path = "D:\\LinPlayer\\userdata\\components\\interp\\runtime-1\\vs-plugins\\vsfrayxel.dll";
@@ -214,6 +313,9 @@ int main(int argc, char** argv) {
         for (int multi : {2, 3, 4}) {
             failures += run_case(vss, vs, plugin_path, multi, mode, gpu);
         }
+    }
+    for (int multi : {2, 3, 4}) {
+        failures += run_vfr_case(vss, vs, plugin_path, multi, gpu);
     }
     return failures ? 1 : 0;
 }
