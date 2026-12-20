@@ -121,3 +121,4 @@ jobs:
             --target "$GITHUB_SHA" --latest=false \
             --title "安卓 libmpv ${{ github.run_number }}" \
             --notes "mpv $MPV_REF · mpv-android buildscripts $MPV_ANDROID_REF · 由 .github/workflows/libmpv-android.yml 构建。scripts/fetch-libmpv-android.sh 按 tag 拉取。"
+          
