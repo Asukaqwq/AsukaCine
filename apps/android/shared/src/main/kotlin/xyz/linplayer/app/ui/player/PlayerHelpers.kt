@@ -34,8 +34,10 @@ suspend fun sampleNetSpeed(onText: (String) -> Unit) {
     var last = TrafficStats.getTotalRxBytes()
     var lastAt = System.nanoTime()
     if (last == TrafficStats.UNSUPPORTED.toLong()) return
+    var first = true
     while (true) {
-        delay(1000)
+        delay(if (first) 400 else 1000)
+        first = false
         val now = TrafficStats.getTotalRxBytes()
         val at = System.nanoTime()
         if (now == TrafficStats.UNSUPPORTED.toLong()) return

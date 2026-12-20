@@ -82,7 +82,7 @@ fun PlayerPanel(
     itemId: String,
     exo: androidx.media3.exoplayer.ExoPlayer? = null,
     fit: VideoFit = VideoFit.Source,
-    position: Double = 0.0,
+    positionProvider: () -> Double = { 0.0 },
     duration: Double = 0.0,
     speed: Double = 1.0,
     episodes: List<Item> = emptyList(),
@@ -204,7 +204,7 @@ fun PlayerPanel(
                                     itemId = itemId,
                                     exo = exo,
                                     fit = fit,
-                                    position = position,
+                                    positionProvider = positionProvider,
                                     duration = duration,
                                     displayHz = displayHz,
                                     activeVersionId = activeVersionId,
@@ -243,7 +243,7 @@ private fun VideoTabContent(
     itemId: String,
     exo: androidx.media3.exoplayer.ExoPlayer?,
     fit: VideoFit,
-    position: Double,
+    positionProvider: () -> Double,
     duration: Double,
     displayHz: Float,
     activeVersionId: String?,
@@ -409,7 +409,7 @@ private fun VideoTabContent(
                 label = "自定义片头秒数",
                 valueText = "${introEnd}s",
                 onUseCurrent = {
-                    val p = position.toInt().coerceAtLeast(1)
+                    val p = positionProvider().toInt().coerceAtLeast(1)
                     if (!skipIntro) {
                         skipIntro = true
                         scope.launch { runCatching { app.call("player.setPlaybackPrefs", args("skip_intro" to true)) } }
@@ -427,7 +427,7 @@ private fun VideoTabContent(
                 label = "自定义片尾秒数",
                 valueText = "${outroLen}s",
                 onUseCurrent = {
-                    val rem = (duration - position).toInt().coerceAtLeast(0)
+                    val rem = (duration - positionProvider()).toInt().coerceAtLeast(0)
                     if (rem > 0) {
                         if (!skipOutro) {
                             skipOutro = true

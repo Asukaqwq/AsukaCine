@@ -10,6 +10,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.text.CuesWithTiming
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.text.SubtitleParser
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import xyz.linplayer.app.core.Logs
 import xyz.linplayer.app.core.Native
 
@@ -59,6 +62,8 @@ object Libass {
     private val heads = LinkedHashMap<String, ByteArray?>()
     private var active: String? = null
     private var opened = false
+    private val _activeFlow = MutableStateFlow(false)
+    val activeFlow: StateFlow<Boolean> = _activeFlow.asStateFlow()
     /** 想放的那条轨。数据还没到就先记下来,等第一批数据到了自己开 —— 见 [activateTrack]。 */
     private var wanted: String? = null
     private var wantedFonts = ""
@@ -125,12 +130,13 @@ object Libass {
         Logs.d(TAG, "开轨 $id rc=$rc 头 ${h?.size ?: 0} 字节 样式 $styles 条")
         if (rc != 0) {
             // 开不起来是硬失败(建轨/建渲染器失败),重试只会每来一条字幕就再失败一次
-            opened = false; active = null; wanted = null
+            opened = false; _activeFlow.value = false; active = null; wanted = null
             return false
         }
         fed = 0; drawn = 0
         active = id
         opened = true
+        _activeFlow.value = true
         applySizeLocked()
         return true
     }
@@ -145,11 +151,12 @@ object Libass {
         if (wanted != null) return false
         if (active == key && opened) return true
         if (Native.assOpenFile(bytes, fontsDir) != 0) {
-            opened = false; active = null
+            opened = false; _activeFlow.value = false; active = null
             return false
         }
         active = key
         opened = true
+        _activeFlow.value = true
         fed = 0; drawn = 0
         applySizeLocked()
         return true
@@ -158,29 +165,27 @@ object Libass {
     fun deactivate() = synchronized(lock) {
         if (opened) Native.assClose()
         opened = false
+        _activeFlow.value = false
         active = null
         wanted = null
     }
 
-    /** 换一部片:连缓存一起清。留着就是把上一集的字幕喂给下一集。 */
+    /** 换一部片:连缓存与内嵌字体缓冲一起清（保留 ASS_Library 避免重扫系统字体）。 */
     fun reset() = synchronized(lock) {
         if (opened) Native.assClose()
         opened = false
+        _activeFlow.value = false
         active = null
         wanted = null
         heads.clear()
-        // ★ 字体名单跟着清,但**已经灌进 libass 库里的字体不撤** ——
-        //   撤要销毁整个 ASS_Library(字体目录重扫几十毫秒),而多留几份
-        //   上一集的字体只是占点内存,libass 按名字查,不会画错。
+        runCatching { Native.assClearFonts() }
         fonts.clear()
     }
 
     /**
      * 灌内嵌字体(MKV 附件)。
      *
-     * ★ 灌完要**强制重画一帧**:libass 只在事件变化时才说「这一帧变了」,
-     *   而换字体不算事件变化 —— 不强制的话画面上还是上一帧那份系统字体,
-     *   直到下一句台词才换过来。
+     * ★ 批量灌完只刷一次 `assFlushFonts()`，并强制重画一帧。
      */
     fun addFonts(list: List<MkvFonts.Font>): Int = synchronized(lock) {
         if (!available) return 0
@@ -189,7 +194,10 @@ object Libass {
             if (!fonts.add(f.name)) continue
             if (runCatching { Native.assAddFont(f.name, f.data) }.getOrDefault(-1) == 0) n++
         }
-        if (n > 0) pendingForce = true
+        if (n > 0) {
+            runCatching { Native.assFlushFonts() }
+            pendingForce = true
+        }
         return n
     }
 

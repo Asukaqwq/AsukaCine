@@ -88,4 +88,10 @@ internal object Native {
      *   不给的话 libass 回落到系统字体:特效和位置都对,**字形不对**。
      */
     external fun assAddFont(name: String, data: ByteArray): Int
+
+    /** 批量灌完内嵌字体后统一刷新一次 libass 字体选择器。 */
+    external fun assFlushFonts()
+
+    /** 清理已灌入的内嵌字体缓冲（保留 ASS_Library 与系统字体目录扫描结果）。 */
+    external fun assClearFonts()
 }

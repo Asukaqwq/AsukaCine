@@ -289,7 +289,11 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
                 if (aggRun == 0) item("hint") {
                     EmptyState("在所有来源里搜", "输好关键词点「立即搜索」：每个来源各占一行，谁先回来谁先显示。", LpIcons.search)
                 }
-                items(aggRows.size) { i ->
+                items(
+                    count = aggRows.size,
+                    key = { i -> "agg:${aggRows[i].str("server_id") ?: i}:${aggRows[i].str("kind") ?: ""}" },
+                    contentType = { i -> aggRows[i].str("kind") ?: "emby" },
+                ) { i ->
                     val g = aggRows[i]
                     val name = g.str("server_name") ?: g.str("server_id") ?: ""
                     val sid = g.str("server_id") ?: ""
@@ -297,9 +301,23 @@ fun SearchPage(nav: NavController, entry: NavBackStackEntry) {
                         g.str("error") != null -> Dim3("$name 没搜成:${g.str("error")}", Modifier.padding(hPad), maxLines = 2)
                         g.str("kind") == "plugin" -> Column(Modifier.padding(vertical = Sp.x8)) {
                             xyz.linplayer.app.ui.components.SectionTitle("$name · ${g["items"].arr().size} 条")
-                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = hPad), horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
-                                g["items"].arr().mapNotNull { it.obj() }.forEach { it ->
-                                    SourceCard(it, { nav.navigate(Route.SourceDetail(it.str("source") ?: sid, it.str("id") ?: "")) }, Modifier.width(108.dp))
+                            val pluginItems = g["items"].arr().mapNotNull { it.obj() }
+                            androidx.compose.foundation.lazy.LazyRow(
+                                Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = hPad),
+                                horizontalArrangement = Arrangement.spacedBy(Sp.x10),
+                            ) {
+                                items(
+                                    count = pluginItems.size,
+                                    key = { j -> "${pluginItems[j].str("source") ?: sid}:${pluginItems[j].str("id") ?: j}" },
+                                    contentType = { "source_card" },
+                                ) { j ->
+                                    val srcItem = pluginItems[j]
+                                    SourceCard(
+                                        srcItem,
+                                        { nav.navigate(Route.SourceDetail(srcItem.str("source") ?: sid, srcItem.str("id") ?: "")) },
+                                        Modifier.width(108.dp),
+                                    )
                                 }
                             }
                         }

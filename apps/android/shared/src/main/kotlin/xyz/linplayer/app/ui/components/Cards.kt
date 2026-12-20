@@ -102,7 +102,13 @@ fun NetImage(
         label = "imgIn",
     )
     Box(m.clip(RoundedCornerShape(corner)).then(sizeResolver)) {
-        if (!ready) Skeleton(Modifier.fillMaxSize(), corner)
+        when (state) {
+            is AsyncImagePainter.State.Empty, is AsyncImagePainter.State.Loading ->
+                Skeleton(Modifier.fillMaxSize(), corner)
+            is AsyncImagePainter.State.Error ->
+                Box(Modifier.fillMaxSize().background(Lp.colors.s3))
+            is AsyncImagePainter.State.Success -> Unit
+        }
         if (xyz.linplayer.shared.BuildConfig.DEBUG) {
             val st = state
             if (st is AsyncImagePainter.State.Error) android.util.Log.w(

@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -269,14 +270,10 @@ fun ExoSurface(
     var ratio by remember(player) { mutableFloatStateOf(0f) }
     var videoW by remember(player) { mutableIntStateOf(0) }
     var videoH by remember(player) { mutableIntStateOf(0) }
+    var aspectArmed by remember(player) { mutableStateOf(true) }
 
     /* 取一次当前的画面尺寸。`ratio` 是 0 就等于「不知道比例」,而不知道比例时
-       [videoRect] 只能铺满 —— 那正是用户看到的「画面被拉伸」。
-
-       ☠☠ **拿不到就别写**。media3 在换轨、渲染器重建、媒体项切换时会发一次
-       `VideoSize.UNKNOWN`(0×0),而上一版是无条件赋值 —— 于是刚从轨道表里
-       算出来的正确比例被一个 0 抹掉,下面那条轮询又已经退出了,再没有人纠正它。
-       表现就是「怎么调都还是拉伸的」,而且只在某些片子上出现(用户报了三轮)。 */
+       [videoRect] 只能铺满 —— 那正是用户看到的「画面被拉伸」。 */
     val take = { v: VideoSize ->
         val par = if (v.pixelWidthHeightRatio > 0f) v.pixelWidthHeightRatio else 1f
         if (v.width > 0 && v.height > 0) {
@@ -284,21 +281,32 @@ fun ExoSurface(
             if (r != ratio) Logs.d(TAG_EXO, "片源尺寸 ${v.width}×${v.height} par=$par 比例=$r")
             ratio = r
             videoW = v.width; videoH = v.height
+            aspectArmed = false
         }
     }
 
     DisposableEffect(player, subOff) {
-        // 监听器只管「以后」,而这次注册可能已经晚了(subOff 一变就重挂一次)
         take(player.videoSize)
         val l = object : Player.Listener {
             override fun onVideoSizeChanged(size: VideoSize) { take(size) }
 
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                ratio = 0f
+                videoW = 0
+                videoH = 0
+                aspectArmed = true
+            }
+
             override fun onTracksChanged(tracks: Tracks) {
-                /* ☠ 轨道表比 `videoSize` **早到**:解封装完就有了,而 videoSize 要等首帧
-                   (硬解冷启动实测好几秒)。这期间 ratio 是 0,而 0 的含义是「不知道比例」,
-                   [videoRect] 只能铺满 —— 那正是用户三轮都在报的「画面被拉伸」。 */
-                if (ratio <= 0f) videoOf(tracks)?.let { (w, h, r) ->
-                    ratio = r; videoW = w; videoH = h
+                if (ratio <= 0f) {
+                    val found = videoOf(tracks)
+                    if (found != null) {
+                        val (w, h, r) = found
+                        ratio = r; videoW = w; videoH = h
+                        aspectArmed = false
+                    } else {
+                        aspectArmed = true
+                    }
                 }
                 pickSubtitleTrack(player, tracks, subOff)
                 syncLibassTrack(tracks, subOff)
@@ -308,16 +316,14 @@ fun ExoSurface(
         onDispose { player.removeListener(l) }
     }
 
-    /* ☠ **不能只靠 onVideoSizeChanged。** 它一部片只发一两次,而这一层的监听器
-       会随 `subOff` 重挂、随进程被杀重建 —— 错过那一次就永远是 0。
-       ★ 这条轮询**不退出**:比例被清掉(换片、换轨)之后还得有人把它捡回来,
-         「拿到就停」的写法只兜得住第一次。没在等的时候一秒问一次,代价可以忽略。 */
-    LaunchedEffect(player) {
-        while (true) {
-            delay(if (ratio <= 0f) 300 else 1000)
+    // 拿到有效比例后立即停止轮询；仅在换片或轨道丢失时重新拉起，消除稳态 1Hz 空转
+    LaunchedEffect(player, aspectArmed) {
+        while (aspectArmed && ratio <= 0f) {
+            delay(300)
             take(player.videoSize)
             if (ratio <= 0f) videoOf(player.currentTracks)?.let { (w, h, r) ->
                 ratio = r; videoW = w; videoH = h
+                aspectArmed = false
             }
         }
     }
@@ -425,23 +431,45 @@ private fun syncLibassTrack(tracks: Tracks, subOff: Boolean) {
 @Composable
 private fun LibassLayer(player: ExoPlayer, m: Modifier, videoW: Int, videoH: Int) {
     if (!Libass.available) return
+    val assActive by Libass.activeFlow.collectAsState()
     var size by remember { mutableStateOf(IntSize.Zero) }
     var frame by remember { mutableIntStateOf(0) }
-    // 两张:一张给 Compose 画,一张给后台写。索引 0/1 轮换。
-    val buffers = remember(size, videoW, videoH) {
-        if (size.width <= 0 || size.height <= 0) null
+    var playWhenReady by remember(player) { mutableStateOf(player.playWhenReady) }
+    DisposableEffect(player) {
+        val l = object : Player.Listener {
+            override fun onPlayWhenReadyChanged(pwr: Boolean, reason: Int) {
+                playWhenReady = pwr
+            }
+        }
+        player.addListener(l)
+        onDispose { player.removeListener(l) }
+    }
+    // 仅在 libass 真正激活且画布有效时分配双缓冲 ARGB_8888 位图，避免无 ASS 字幕时白占 16~20MB
+    val buffers = remember(assActive, size, videoW, videoH) {
+        if (!assActive || size.width <= 0 || size.height <= 0) null
         else Array(2) { Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888) }
             .also {
                 Logs.d(TAG_EXO, "libass 画布 ${size.width}×${size.height} 片源 ${videoW}×${videoH} ×2")
                 Libass.setSize(size.width, size.height, videoW, videoH)
             }
     }
+    val renderLock = remember(buffers) { Any() }
+    DisposableEffect(buffers) {
+        onDispose {
+            val bufs = buffers ?: return@onDispose
+            synchronized(renderLock) {
+                for (b in bufs) {
+                    if (!b.isRecycled) b.recycle()
+                }
+            }
+        }
+    }
     var front by remember(buffers) { mutableIntStateOf(0) }
-    // 关字幕 / 切到非 ASS 字幕 / 切集时立即置 false，避免上一句 ASS 位图残影冻在画面上
     var hasBitmap by remember(buffers) { mutableStateOf(false) }
 
-    LaunchedEffect(buffers, player) {
+    LaunchedEffect(buffers, player, assActive, playWhenReady) {
         val bufs = buffers ?: return@LaunchedEffect
+        if (!assActive) return@LaunchedEffect
         var back = 1
         var force = true      // 位图刚建出来,第一帧必须画
         var last = -1L
@@ -451,22 +479,20 @@ private fun LibassLayer(player: ExoPlayer, m: Modifier, videoW: Int, videoH: Int
                     hasBitmap = false
                     frame++
                 }
-                force = true
-                delay(66)
-                continue
+                break
             }
             val pos = player.currentPosition
-            // seek / 换片之后要强制重画:libass 的 detect_change 只比「上一次渲染」
             if (kotlin.math.abs(pos - last) > 1000) force = true
+            val posChanged = pos != last
             last = pos
-            /* 先问「变了没有」再决定画不画。
-               ☠ 画的时候**必须 force**:后备那张装的是上上帧,不整块清就会留着
-                 上上帧的残影(字幕拖出一条尾巴)。而没变的那些帧一个字节都不碰,
-                 对白字幕仍然是「一秒画几次」。 */
-            val paint = force || withContext(Dispatchers.Default) { Libass.changed(pos) }
+            val paint = force || ((playWhenReady || posChanged) && withContext(Dispatchers.Default) { Libass.changed(pos) })
             force = false
             if (paint) {
-                val rc = withContext(Dispatchers.Default) { Libass.render(bufs[back], pos, true) }
+                val rc = withContext(Dispatchers.Default) {
+                    synchronized(renderLock) {
+                        if (bufs[back].isRecycled) -1 else Libass.render(bufs[back], pos, true)
+                    }
+                }
                 if (rc > 0) {
                     val show = back
                     back = front
@@ -475,7 +501,7 @@ private fun LibassLayer(player: ExoPlayer, m: Modifier, videoW: Int, videoH: Int
                     frame++
                 }
             }
-            delay(33)         // 30Hz。卡拉OK 够用,对白字幕靠 detect_change 直接跳过
+            delay(if (playWhenReady) 33 else 250)
         }
     }
 
@@ -483,7 +509,9 @@ private fun LibassLayer(player: ExoPlayer, m: Modifier, videoW: Int, videoH: Int
         val bufs = buffers ?: return@Canvas
         @Suppress("UNUSED_EXPRESSION") frame    // 制造重绘依赖
         if (!hasBitmap) return@Canvas
-        drawIntoCanvas { it.nativeCanvas.drawBitmap(bufs[front], 0f, 0f, null) }
+        val bmp = bufs[front]
+        if (bmp.isRecycled) return@Canvas
+        drawIntoCanvas { it.nativeCanvas.drawBitmap(bmp, 0f, 0f, null) }
     }
 }
 

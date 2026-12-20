@@ -228,19 +228,11 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     val curLibVer by app.libraryVersion.collectAsState()
     val lastPb by app.lastPlayback.collectAsState()
 
-    // 订阅粘性 libraryVersion（防离屏期间错过 replay=0 的 invalidate 广播）+ 实时 invalidate 双保险
+    // 订阅粘性 libraryVersion（已覆盖所有 library/all 失效广播，避免与 invalidate 重复触发）
     LaunchedEffect(curLibVer) {
         if (curLibVer != seenLibVer) {
             seenLibVer = curLibVer
             reloadTick++
-        }
-    }
-    LaunchedEffect(Unit) {
-        app.invalidate.collect {
-            if (it == "library" || it == "all") {
-                seenLibVer = app.libraryVersion.value
-                reloadTick++
-            }
         }
     }
 

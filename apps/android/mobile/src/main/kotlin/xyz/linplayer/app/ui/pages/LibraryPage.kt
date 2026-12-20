@@ -349,7 +349,7 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
                     // ★ 库头要**铺到屏幕两边**,所以得钻出网格的水平内边距
                     item("head", span = { GridItemSpan(maxLineSpan) }) {
                         Box(Modifier.bleed(hPad)) {
-                            LibraryHead(app, route.title, face, total, grid, hPad)
+                            LibraryHead(app, route.title, face, total, grid, toneState, baseBg, hPad)
                         }
                     }
                     item("chips", span = { GridItemSpan(maxLineSpan) }) {
@@ -439,6 +439,8 @@ private fun LibraryHead(
     face: Item?,
     total: Long?,
     grid: androidx.compose.foundation.lazy.grid.LazyGridState,
+    toneState: androidx.compose.runtime.State<Color>,
+    baseBg: Color,
     hPad: androidx.compose.ui.unit.Dp = Sp.x16,
 ) {
     val c = Lp.colors
@@ -454,7 +456,6 @@ private fun LibraryHead(
                     translationY = off * 0.40f
                     alpha = (1f - off / (h.toPx() * 0.9f)).coerceIn(0f, 1f)
                 }
-                .dissolve(0.52f, 0.99f)
         ) {
             NetImage(app.imageUrl(face?.id, "Backdrop", 1080), null, Modifier.fillMaxSize(), 0.dp)
             Box(
@@ -467,6 +468,18 @@ private fun LibraryHead(
                 )
             )
         }
+        // 使用绘制阶段渐变叠层替代 Offscreen+DstIn dissolve，避免每帧离屏渲染开销
+        Box(
+            Modifier.fillMaxSize().drawBehind {
+                val edge = androidx.compose.ui.graphics.lerp(baseBg, toneState.value, 0.11f)
+                drawRect(
+                    Brush.verticalGradient(
+                        0.52f to Color.Transparent,
+                        0.99f to edge,
+                    )
+                )
+            }
+        )
         Column(
             Modifier.align(Alignment.BottomStart)
                 .padding(start = hPad, end = hPad, top = topClear, bottom = Sp.x12)

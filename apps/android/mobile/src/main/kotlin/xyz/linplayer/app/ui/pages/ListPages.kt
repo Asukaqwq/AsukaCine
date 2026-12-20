@@ -46,6 +46,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavController
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -125,15 +127,6 @@ fun FavoritesPage(nav: NavController) {
             else -> Block.Loading
         }
     }
-    LaunchedEffect(Unit) {
-        app.invalidate.collect {
-            if (it == "library" || it == "all") {
-                seenLibVer = app.libraryVersion.value
-                reload++
-            }
-        }
-    }
-
     val c = Lp.colors
     val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
     val cols = when {
@@ -178,7 +171,11 @@ fun FavoritesPage(nav: NavController) {
                     horizontalArrangement = Arrangement.spacedBy(gapX),
                     verticalArrangement = Arrangement.spacedBy(Sp.x16),
                 ) {
-                    item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                    item(
+                        key = "fav_sort",
+                        contentType = "sort_chips",
+                        span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) },
+                    ) {
                         Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
                                 .padding(bottom = Sp.x6),
@@ -187,7 +184,7 @@ fun FavoritesPage(nav: NavController) {
                             FAV_SORTS.forEach { s -> ToneChip(s, on = s == sort) { sort = s } }
                         }
                     }
-                    items(items, key = { it.id }) { favItem ->
+                    items(items, key = { it.id }, contentType = { "media_card" }) { favItem ->
                         val favMenu = cardActions(app, scope, favItem).map { act ->
                             if (act.label == "收藏") {
                                 xyz.linplayer.app.ui.components.CardAction("取消收藏") {
@@ -295,16 +292,19 @@ fun DownloadsPage(nav: NavController) {
         tasks = parse(runCatching { app.call("download.list") }.getOrNull())
     }
 
-    LaunchedEffect(Unit) {
-        refreshTasks()
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
         val cur = runCatching { app.call("download.setThreads") }.getOrNull().obj()
         threads = (cur.long("threads") ?: 2L).toDouble()
-        loaded = true
-        // 核心层下载器采用主动轮询 List()（core/download/download.go）：有活跃任务时每秒刷新，空闲时低频检查
-        while (true) {
-            val active = tasks.any { it.status == "downloading" || it.status == "queued" }
-            kotlinx.coroutines.delay(if (active) 1000L else 4000L)
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             refreshTasks()
+            loaded = true
+            // 核心层下载器采用主动轮询 List()（core/download/download.go）：仅前台 RESUMED 时轮询
+            while (true) {
+                val active = tasks.any { it.status == "downloading" || it.status == "queued" }
+                kotlinx.coroutines.delay(if (active) 1000L else 4000L)
+                refreshTasks()
+            }
         }
     }
 
@@ -612,6 +612,7 @@ fun HistoryPage(nav: NavController) {
     val list = rememberLazyListState()
     var onlyCurrent by remember { mutableStateOf(true) }
     var recs by remember { mutableStateOf<List<JsonObject>?>(null) }
+    val dateFmt = remember { java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()) }
     LaunchedEffect(onlyCurrent) {
         recs = runCatching { app.call("emby.watchHistoryList", args("current_only" to onlyCurrent)) }
             .getOrNull().arr().mapNotNull { it.obj() }
@@ -648,8 +649,7 @@ fun HistoryPage(nav: NavController) {
                     val sid = (rec.str("scope_key") ?: "").substringBeforeLast(':', "")
                     // last_played_at 是**毫秒**(core/history/store.go 的 nowMs),当秒读日期会跳到五万年后
                     val whenMs = rec.long("last_played_at") ?: 0L
-                    val whenText = if (whenMs > 0) java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
-                        .format(java.util.Date(whenMs)) else ""
+                    val whenText = if (whenMs > 0) dateFmt.format(java.util.Date(whenMs)) else ""
                     LpCell(if (series.isEmpty()) title else "$series · $title", sub = whenText, value = right, onClick = {
                         if (itemId.isNullOrEmpty()) { app.toast("这条记录没有对应的条目,换服务器后要先在设置里「扫描恢复」"); return@LpCell }
                         scope.launch {

@@ -249,6 +249,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     LaunchedEffect(activeItemId) { startDanmakuFor(app, activeItemId) }
     /** 跟手 seek 的预览值。**松手才发命令** —— 跟着滑发是每帧一条,把核心层的 seek 闩打乱。 */
     var seekPreview by remember { mutableStateOf<Double?>(null) }
+    var dragStartPos by remember { mutableDoubleStateOf(0.0) }
     var volume by remember { mutableFloatStateOf(1f) }
     /* 亮度自己存一份。**不能每次去读 `window.attributes`** —— 没设过时它是 -1
        (「跟随系统」),拿 -1 当起点算增量的话第一下会直接跳到最暗。 */
@@ -463,13 +464,16 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             when (ev) {
                 androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
                     app.inPip.value = activity?.isInPictureInPictureMode == true
+                    PlaybackService.setForegroundState(false, xyz.linplayer.app.data.UiPrefs.backgroundPlay.value)
                     if (!app.inPip.value) hideBars()
                 }
                 androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
                     val nowPip = activity?.isInPictureInPictureMode == true
                     app.inPip.value = nowPip
+                    val bgPlay = xyz.linplayer.app.data.UiPrefs.backgroundPlay.value
+                    PlaybackService.setForegroundState(!nowPip, bgPlay)
                     // 仅在非画中画且未开启「熄屏 / 后台播放」时自动暂停；开启后台播放则保持纯音频继续播放
-                    if (!nowPip && !xyz.linplayer.app.data.UiPrefs.backgroundPlay.value) {
+                    if (!nowPip && !bgPlay) {
                         if (exo != null) exo.playWhenReady = false
                         else app.bg.launch { runCatching { app.call("player.setPause", args("paused" to true)) } }
                     }
@@ -480,6 +484,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(obs)
+            PlaybackService.setForegroundState(false, xyz.linplayer.app.data.UiPrefs.backgroundPlay.value)
             app.inPip.value = false
             ctl?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
         }
@@ -618,11 +623,12 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 if (exo != null && url != null) {
                     exo.load(url, r.dbl("resume_secs") ?: 0.0, r?.get("external_subs"))
                     if (speed != 1.0) exo.setPlaybackSpeed(speed.toFloat())
+                    switchingEpisode = false
+                    if (!subOff) launch { loadExternalAss(app, r?.get("external_subs")) }
+                    launch { loadEmbeddedFonts(url) }
                 } else if (exo == null && speed != 1.0) {
                     runCatching { app.call("player.setSpeed", args("speed" to speed)) }
                 }
-                if (exo != null && !subOff) loadExternalAss(app, r?.get("external_subs"))
-                if (exo != null && url != null) loadEmbeddedFonts(url)
             }.onFailure { app.report(it); if (route.src != null) srcSwitch = true }
         } finally {
             switchingEpisode = false
@@ -675,7 +681,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 }
                 return@LaunchedEffect
             }
-            delay(250)
+            delay(if (paused) 1000 else 250)
         }
     }
 
@@ -849,9 +855,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 runCatching {
                     app.call("player.stopPlayback", args("pos" to finalReported))
                 }
-                // 上报完成后标记单集与整季分集缓存为待后台 SWR 静默校对（不删本地缓存，0 闪烁）
+                // 上报完成后标记单集与整季分集缓存为待后台 SWR 静默校对（不删本地缓存，0 闪烁；不再重复触发第二次 library 刷新）
                 app.invalidateItemMeta(finalId, resolvedSeason)
-                app.notifyInvalidate("library")
             }
         }
     }
@@ -879,9 +884,11 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                     runCatching { app.call("prefs.setPrefs", args("player_volume" to (v * 100.0))) }
                 }
             }
-        } else if (persist) {
+        } else {
             scope.launch {
-                runCatching { app.call("player.setVolume", args("volume" to (v * 100).toInt())) }
+                runCatching {
+                    app.call("player.setVolume", args("volume" to (v * 100).toInt(), "persist" to persist))
+                }
             }
         }
     }
@@ -989,7 +996,11 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
        不需要打开再统计再显示,跟随状态栏显隐就行了」】。
        原来它长在 [Osd] 里,而 OSD 是 `AnimatedVisibility` —— 收起来整个退出组合,
        协程被取消;每叫出一次顶栏都是从零开始数一秒,先空着再跳出一个数。 */
-    LaunchedEffect(Unit) { sampleNetSpeed { clock.netSpeed.value = it } }
+    val needNetSpeed = (osd || showStats) && !inPip
+    LaunchedEffect(needNetSpeed) {
+        if (!needNetSpeed) return@LaunchedEffect
+        sampleNetSpeed { clock.netSpeed.value = it }
+    }
 
     // 实时播放统计（仅在浮层开启时 1Hz 采样，关闭零开销；同时兼容 mpv 与 ExoPlayer）
     LaunchedEffect(showStats, engine, exo, activeItemId) {
@@ -1099,7 +1110,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         /* 弹幕层。**画在这儿而不是交给 mpv** —— 两个内核下都要有,
            而 mpv 的 osd-overlay 在 Exo 那条路上根本不存在(见 DanmakuLayer 顶上那段)。 */
         if (DanmakuStyle.enabled.value) DanmakuLayer(
-            DanmakuStyle.layout.value, { clock.position.doubleValue }, paused, speed, Modifier.fillMaxSize())
+            DanmakuStyle.layout.value, { clock.position.doubleValue }, paused, speed, Modifier.fillMaxSize(), buffering = buffering)
 
         /* 插件覆盖层 · 不拦交互的那批。**摆在手势层底下就是穿透**:
            Compose 的命中测试到不了被上层全屏手势盖住的节点,插件里有没有
@@ -1213,6 +1224,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                         }
                         startX = p.x
                         pos0 = clock.position.doubleValue
+                        dragStartPos = pos0
                         vol0 = gestureVol
                         bri0 = if (gestureBri >= 0f) {
                             gestureBri
@@ -1238,12 +1250,12 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                     },
                 ) { change, drag ->
                     if (edgeIgnored || longPressBoost) return@detectDragGestures
-                    change.consume()
                     ax += drag.x
                     ay += drag.y
                     if (axis == null) {
                         axis = lockAxis(ax, ay, slop) ?: return@detectDragGestures
                     }
+                    change.consume()
                     if (axis == DragAxis.H) {
                         val dur = gestureDur
                         if (dur > 0) {
@@ -1267,7 +1279,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                                 val now = android.os.SystemClock.elapsedRealtime()
                                 if (now - lastMpvVolMs >= 80L) {
                                     lastMpvVolMs = now
-                                    doVolume(volume, persist = true)
+                                    doVolume(volume, persist = false)
                                 }
                             }
                             hud = false to volume
@@ -1360,7 +1372,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "${if (t >= clock.position.doubleValue) "+" else "−"}${fmtTime(kotlin.math.abs(t - clock.position.doubleValue))}",
+                        "${if (t >= dragStartPos) "+" else "−"}${fmtTime(kotlin.math.abs(t - dragStartPos))}",
                         color = Color(0xFF0A84FF),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
@@ -1518,7 +1530,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             PlayerPanel(
                 it, activeItemId, exo,
                 fit = videoFit,
-                position = clock.position.doubleValue,
+                positionProvider = { clock.position.doubleValue },
                 duration = duration,
                 speed = speed,
                 episodes = seasonEpisodes,
@@ -1547,8 +1559,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                                 Libass.reset()
                                 exo.load(url, keepPos, r?.get("external_subs"))
                                 if (speed != 1.0) exo.setPlaybackSpeed(speed.toFloat())
-                                if (!subOff) loadExternalAss(app, r?.get("external_subs"))
-                                loadEmbeddedFonts(url)
+                                if (!subOff) launch { loadExternalAss(app, r?.get("external_subs")) }
+                                launch { loadEmbeddedFonts(url) }
                             } else if (exo == null) {
                                 if (keepPos > 2.0) app.call("player.seek", args("pos" to keepPos))
                                 if (speed != 1.0) app.call("player.setSpeed", args("speed" to speed))

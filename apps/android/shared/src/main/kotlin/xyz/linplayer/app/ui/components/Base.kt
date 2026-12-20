@@ -624,9 +624,28 @@ fun Skeleton(m: Modifier = Modifier, corner: androidx.compose.ui.unit.Dp = R.md)
     val motion = xyz.linplayer.app.ui.theme.LocalMotionScale.current
     val composeScope = rememberCoroutineScope()
     val frameClock = remember(composeScope) { composeScope.coroutineContext[MonotonicFrameClock] }
-    DisposableEffect(motion, frameClock) {
-        SharedShimmer.acquire(motion, frameClock)
-        onDispose { SharedShimmer.release() }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var started by remember(lifecycle) {
+        mutableStateOf(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycle) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_START -> started = true
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> started = false
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(obs)
+        onDispose { lifecycle.removeObserver(obs) }
+    }
+    DisposableEffect(motion, frameClock, started) {
+        if (started) {
+            SharedShimmer.acquire(motion, frameClock)
+            onDispose { SharedShimmer.release() }
+        } else {
+            onDispose {}
+        }
     }
     Box(
         m.clip(RoundedCornerShape(corner)).drawWithCache {

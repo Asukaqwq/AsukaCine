@@ -62,10 +62,15 @@ object Shot {
         val frame = grab(v) ?: run { Logs.w(TAG, "PixelCopy 没成功"); return null }
         val logo = if (UiPrefs.shotLogo.value) fetchLogo(app, itemId) else null
         return withContext(Dispatchers.IO) {
-            runCatching {
-                overlay(frame, logo)
-                save(ctx, frame)
-            }.onFailure { Logs.e(TAG, "存图失败: " + it) }.getOrNull()
+            try {
+                runCatching {
+                    overlay(frame, logo)
+                    save(ctx, frame)
+                }.onFailure { Logs.e(TAG, "存图失败: " + it) }.getOrNull()
+            } finally {
+                if (logo != null && !logo.isRecycled) logo.recycle()
+                if (!frame.isRecycled) frame.recycle()
+            }
         }
     }
 
@@ -73,9 +78,17 @@ object Shot {
         val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
         runCatching {
             PixelCopy.request(v, b, { rc ->
-                if (cont.isActive) cont.resume(if (rc == PixelCopy.SUCCESS) b else null)
+                if (rc == PixelCopy.SUCCESS && cont.isActive) {
+                    cont.resume(b)
+                } else {
+                    if (!b.isRecycled) b.recycle()
+                    if (cont.isActive) cont.resume(null)
+                }
             }, Handler(Looper.getMainLooper()))
-        }.onFailure { if (cont.isActive) cont.resume(null) }
+        }.onFailure {
+            if (!b.isRecycled) b.recycle()
+            if (cont.isActive) cont.resume(null)
+        }
     }
 
     /**

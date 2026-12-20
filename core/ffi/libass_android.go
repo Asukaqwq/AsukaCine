@@ -61,6 +61,7 @@ extern void          ass_library_done(ASS_Library *);
 extern void          ass_set_fonts_dir(ASS_Library *, const char *);
 extern void          ass_set_extract_fonts(ASS_Library *, int);
 extern void          ass_add_font(ASS_Library *, const char *, const char *, int);
+extern void          ass_clear_fonts(ASS_Library *);
 extern ASS_Renderer *ass_renderer_init(ASS_Library *);
 extern void          ass_renderer_done(ASS_Renderer *);
 extern void          ass_set_frame_size(ASS_Renderer *, int, int);
@@ -413,8 +414,6 @@ JNIEXPORT jint JNICALL Java_xyz_linplayer_app_core_Native_assAddFont(
     }
     if (g_lib) {
         ass_add_font(g_lib, nm, (const char *)p, (int)n);
-        if (g_rend) ass_set_fonts(g_rend, NULL, "sans-serif",
-                                  LPA_FONTPROVIDER_NONE, NULL, 1);
     } else {
         rc = -1;
     }
@@ -422,6 +421,23 @@ JNIEXPORT jint JNICALL Java_xyz_linplayer_app_core_Native_assAddFont(
     (*e)->ReleaseByteArrayElements(e, data, p, JNI_ABORT);
     (*e)->ReleaseStringUTFChars(e, name, nm);
     return rc;
+}
+
+// 批量灌完内嵌字体后统一刷新一次字体选择器，避免 N 个附件字体触发 N 次全表重建。
+JNIEXPORT void JNICALL Java_xyz_linplayer_app_core_Native_assFlushFonts(JNIEnv *e, jclass c) {
+    (void)e; (void)c;
+    pthread_mutex_lock(&g_mu);
+    if (g_rend) ass_set_fonts(g_rend, NULL, "sans-serif",
+                              LPA_FONTPROVIDER_NONE, NULL, 1);
+    pthread_mutex_unlock(&g_mu);
+}
+
+// 切集/重置时清理上一集灌入的附件字体内存，保留 g_lib 实例以避免重扫 /system/fonts。
+JNIEXPORT void JNICALL Java_xyz_linplayer_app_core_Native_assClearFonts(JNIEnv *e, jclass c) {
+    (void)e; (void)c;
+    pthread_mutex_lock(&g_mu);
+    if (g_lib) ass_clear_fonts(g_lib);
+    pthread_mutex_unlock(&g_mu);
 }
 
 // 这个构建里的 libass 能不能用。0 = 不可用。给 UI 决定要不要亮「特效字幕」这一项。

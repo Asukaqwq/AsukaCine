@@ -200,7 +200,13 @@ fun folderName(path: String): String =
     path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
         .ifBlank { path.ifBlank { "本机文件夹" } }
 
-val iconCache = HashMap<String, ImageBitmap?>()
+private const val ICON_CACHE_MAX = 32
+val iconCache: MutableMap<String, ImageBitmap?> = java.util.Collections.synchronizedMap(
+    object : LinkedHashMap<String, ImageBitmap?>(ICON_CACHE_MAX, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap?>?): Boolean =
+            size > ICON_CACHE_MAX
+    }
+)
 
 @Composable
 fun rememberServerIcon(serverId: String): ImageBitmap? {
@@ -210,11 +216,13 @@ fun rememberServerIcon(serverId: String): ImageBitmap? {
         if (iconCache.containsKey(serverId)) return@LaunchedEffect
         val uri = runCatching { app.call("account.icon", args("server_id" to serverId)) }
             .getOrNull().obj().str("data_uri")
-        val bmp = uri?.substringAfter("base64,", "")?.takeIf { it.isNotEmpty() }?.let { b64 ->
-            runCatching {
-                val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-            }.getOrNull()
+        val bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            uri?.substringAfter("base64,", "")?.takeIf { it.isNotEmpty() }?.let { b64 ->
+                runCatching {
+                    val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }.getOrNull()
+            }
         }
         iconCache[serverId] = bmp
         img = bmp

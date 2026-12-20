@@ -26,7 +26,11 @@ import androidx.compose.runtime.remember
  * ★ 键要**带参数**:媒体库 A 和媒体库 B 是两页,共用一个键会串数据。
  */
 object PageCache {
-    private val slots = HashMap<String, Any?>()
+    private const val MAX_ENTRIES = 32
+    private val slots = object : LinkedHashMap<String, Any?>(MAX_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Any?>?): Boolean =
+            size > MAX_ENTRIES
+    }
 
     @Suppress("UNCHECKED_CAST")
     fun <T> get(key: String): T? = slots[key] as T?

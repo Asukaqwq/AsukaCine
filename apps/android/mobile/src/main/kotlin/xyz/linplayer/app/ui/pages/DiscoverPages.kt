@@ -319,20 +319,21 @@ private fun Pod(r: Rank, m: Modifier, open: (Rank) -> Unit) {
     val first = r.rank == 1
     val medal = medals.getOrElse(r.rank - 1) { medals[2] }
 
-    val t = rememberInfiniteTransition(label = "pod")
-    val breathe by t.animateFloat(
-        0.55f, 1f,
-        infiniteRepeatable(tween(6000, easing = LpEasing.standard), RepeatMode.Reverse),
-        label = "breathe",
-    )
-
     // 第一名整体上浮半层 —— 三张卡不在同一条线上,**错落本身就是动势**
     Column(m.offset(y = if (first) (-14).dp else 0.dp)) {
         Box {
-            // 金色辉光只给第一名,6 秒一次呼吸。**整页唯一的循环动效**,慢到不会烦
-            if (first) Box(
-                Modifier.matchParentSize().graphicsLayer { alpha = breathe }.glow(GOLD, .45f)
-            )
+            // 金色辉光只给第一名,6 秒一次呼吸。仅 first 创建 InfiniteTransition，draw 阶段读取零重组
+            if (first) {
+                val t = rememberInfiniteTransition(label = "pod")
+                val breathe = t.animateFloat(
+                    0.55f, 1f,
+                    infiniteRepeatable(tween(6000, easing = LpEasing.standard), RepeatMode.Reverse),
+                    label = "breathe",
+                )
+                Box(
+                    Modifier.matchParentSize().graphicsLayer { alpha = breathe.value }.glow(GOLD, .45f)
+                )
+            }
             Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).pressable({ open(r) })) {
                 NetImage(r.image, r.title, Modifier.fillMaxSize(), 12.dp)
             }
@@ -617,12 +618,6 @@ private fun Timeline(rows: List<Air>, isToday: Boolean, pad: PaddingValues, spon
 @Composable
 private fun Slot(hhmm: String, list: List<Air>, isNext: Boolean, now: java.time.Instant) {
     val c = Lp.colors
-    val t = rememberInfiniteTransition(label = "pulse")
-    val p by t.animateFloat(
-        0f, 1f,
-        infiniteRepeatable(tween(2600, easing = LpEasing.standardDecelerate), RepeatMode.Restart),
-        label = "pulseP",
-    )
     /* ★ 高度走 `IntrinsicSize.Min` 让那道光自己撑满整段。
        写成「卡片数 × 猜一个高度」的话,标题换行多一行就露出一截或短一截 ——
        而那种错位只有在真机上、恰好那一部片名字长的时候才看得见。 */
@@ -641,13 +636,22 @@ private fun Slot(hhmm: String, list: List<Air>, isNext: Boolean, now: java.time.
             )
             Spacer(Modifier.height(Sp.x6))
             Box(contentAlignment = Alignment.Center) {
-                // 脉冲:一圈从节点扩出去再化掉
-                if (isNext) Box(
-                    Modifier.size(26.dp).graphicsLayer {
-                        val s = 0.3f + p * 0.7f
-                        scaleX = s; scaleY = s; alpha = (1f - p) * 0.55f
-                    }.clip(RoundedCornerShape(R.pill)).background(c.acc)
-                )
+                // 脉冲:仅 isNext 创建 InfiniteTransition，draw 阶段读取零重组
+                if (isNext) {
+                    val t = rememberInfiniteTransition(label = "pulse")
+                    val p = t.animateFloat(
+                        0f, 1f,
+                        infiniteRepeatable(tween(2600, easing = LpEasing.standardDecelerate), RepeatMode.Restart),
+                        label = "pulseP",
+                    )
+                    Box(
+                        Modifier.size(26.dp).graphicsLayer {
+                            val pv = p.value
+                            val s = 0.3f + pv * 0.7f
+                            scaleX = s; scaleY = s; alpha = (1f - pv) * 0.55f
+                        }.clip(RoundedCornerShape(R.pill)).background(c.acc)
+                    )
+                }
                 Box(
                     Modifier.size(8.dp).clip(RoundedCornerShape(R.pill))
                         .background(if (isNext) c.acc else c.line2)

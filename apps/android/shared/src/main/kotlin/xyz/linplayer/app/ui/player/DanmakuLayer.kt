@@ -9,6 +9,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -131,21 +133,44 @@ fun DanmakuLayer(
     paused: Boolean,
     speed: Double,
     modifier: Modifier = Modifier,
+    buffering: Boolean = false,
 ) {
     if (layout == null || layout.items.isEmpty()) return
 
     val clock = remember { mutableDoubleStateOf(positionProvider()) }
-    LaunchedEffect(paused, speed) {
-        if (paused) {
-            // 暂停时时钟停走，仅当用户拖动进度条使 positionProvider() 变化时硬对表
+    LaunchedEffect(layout, paused, buffering, speed) {
+        if (paused || buffering) {
+            // 暂停或缓冲时时钟停走，仅当用户拖动进度条使 positionProvider() 变化时硬对表
             snapshotFlow { positionProvider() }.collect { clock.doubleValue = it }
             return@LaunchedEffect
         }
+        val life = maxOf(layout.rollSeconds, layout.fixSeconds)
         var last = withFrameNanos { it }
         while (true) {
+            val now = clock.doubleValue
+            val idx = dmFirstAtOrAfter(layout.items, now - life)
+            val next = layout.items.getOrNull(idx)
+            if (next == null) {
+                // 后方已无弹幕：挂起直到用户 seek 回有弹幕的位置
+                val jumped = snapshotFlow { positionProvider() }.first { abs(it - now) > 0.5 }
+                clock.doubleValue = jumped
+                last = withFrameNanos { it }
+                continue
+            }
+            if (next.t > now) {
+                val waitMs = ((next.t - now) / speed.coerceAtLeast(0.1) * 1000.0).toLong()
+                if (waitMs > 50L) {
+                    withTimeoutOrNull(waitMs) {
+                        snapshotFlow { positionProvider() }.first { abs(it - now) > 0.5 }
+                    }
+                    clock.doubleValue = positionProvider()
+                    last = withFrameNanos { it }
+                    continue
+                }
+            }
             withFrameNanos { n ->
-                clock.doubleValue = dmTick(
-                    clock.doubleValue, positionProvider(), (n - last) / 1_000_000_000.0, speed)
+                val dt = ((n - last) / 1_000_000_000.0).coerceIn(0.0, 0.1)
+                clock.doubleValue = dmTick(clock.doubleValue, positionProvider(), dt, speed)
                 last = n
             }
         }
@@ -166,9 +191,10 @@ fun DanmakuLayer(
     paused: Boolean,
     speed: Double,
     modifier: Modifier = Modifier,
+    buffering: Boolean = false,
 ) {
     val latestPos = androidx.compose.runtime.rememberUpdatedState(position)
-    DanmakuLayer(layout, { latestPos.value }, paused, speed, modifier)
+    DanmakuLayer(layout, { latestPos.value }, paused, speed, modifier, buffering)
 }
 
 /**

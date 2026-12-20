@@ -46,17 +46,20 @@ import xyz.linplayer.app.data.str
  */
 @SuppressLint("SetJavaScriptEnabled")
 object WebShell {
-    private var host: FrameLayout? = null
+    private var hostRef: java.lang.ref.WeakReference<FrameLayout>? = null
+    private val host: FrameLayout? get() = hostRef?.get()
     // 隐藏 WebView 全局最多 3 个,超出排队(排队时间计入调用超时,D497)
     private val slots = Semaphore(3)
     private val defaultMedia = Regex("""\.(m3u8|mp4|flv)(\?|$)|/m3u8\b""", RegexOption.IGNORE_CASE)
 
-    fun available(ctx: Context): Boolean = runCatching { android.webkit.WebSettings.getDefaultUserAgent(ctx); true }.getOrDefault(false)
+    // 仅查询系统特性避免冷启动调用 WebSettings.getDefaultUserAgent 拉起 Chromium 进程占用几十 MB 内存
+    fun available(ctx: Context): Boolean =
+        runCatching { ctx.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_WEBVIEW) }.getOrDefault(false)
 
     fun attach(activity: Activity) {
         val f = FrameLayout(activity)
         activity.addContentView(f, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        host = f
+        hostRef = java.lang.ref.WeakReference(f)
     }
 
     private class Page(val web: WebView, val frame: FrameLayout)

@@ -52,6 +52,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavController
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
@@ -207,21 +209,6 @@ fun HomePage(nav: NavController) {
         }
     }
 
-    // 播放结束或状态变更后刷新续播进度；换服/手动刷新时才强制全量重拉（版本流已覆盖离屏期间的变更）
-    LaunchedEffect(Unit) {
-        app.invalidate.collect {
-            if (it == "accounts" || it == "all") {
-                seenAccVer = app.accountsVersion.value
-                seenLibVer = app.libraryVersion.value
-                refreshing = true
-                forceTick++
-            } else if (it == "library") {
-                seenLibVer = app.libraryVersion.value
-                reload++
-            }
-        }
-    }
-
     val open: (Item) -> Unit = { nav.navigate(Route.Detail(it.id, it.type)) }
     val menu: (Item) -> List<CardAction> = { cardActions(app, scope, it) }
     // 继续观看多一项「取消观看记录」(用户 2026-09-18:「我不想看 我也不想标记为已观看」)。
@@ -319,7 +306,7 @@ fun HomePage(nav: NavController) {
             },
         ) {
         LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
-            item("hero") {
+            item("hero", contentType = "hero") {
                 Hero(
                     block = hero,
                     list = list,
@@ -330,14 +317,14 @@ fun HomePage(nav: NavController) {
             }
 
             // 顺序:Hero → 继续观看 → 接下来看 → 媒体库 → 各库最新
-            item("resume") {
+            item("resume", contentType = "row_thumb") {
                 RowBlock("继续观看", resume, thumb = true, app = app, open = open, menu = resumeMenu)
             }
-            item("nextup") {
+            item("nextup", contentType = "row_poster") {
                 RowBlock("接下来看", nextUp, thumb = false, app = app, open = open, menu = menu)
             }
 
-            item("views") {
+            item("views", contentType = "views") {
                 when (v) {
                     is Block.Loading -> LpRowSkeleton("媒体库")
                     is Block.Ok -> if (v.value.isEmpty()) EmptyState(
@@ -349,7 +336,7 @@ fun HomePage(nav: NavController) {
 
             // 每个媒体库一条「最新」轨。未到的画骨架 —— 否则首屏下半是空的
             v.valueOrNull.orEmpty().forEach { view ->
-                item("latest-${view.id}") {
+                item("latest-${view.id}", contentType = "row_poster") {
                     /* ☠ 影片轨道用 **2:3 竖版海报**,`thumb` 是「16:9 剧照卡」的开关,
                        只有分集(继续观看)才该开。传成 true 的话首页下半整片变横图,
                        而 Emby 给的 Primary 本来就是竖的,横过来是被 Crop 裁掉一条。 */
@@ -366,10 +353,14 @@ fun HomePage(nav: NavController) {
                 }
             }
             // 插件栏目排在官方栏目**后面**(D156:新装的追加到末尾)
-            items(pluginSections, key = { "ps:" + it.str("plugin_id") + ":" + it.str("id") }) { sec ->
+            items(
+                pluginSections,
+                key = { "ps:" + it.str("plugin_id") + ":" + it.str("id") },
+                contentType = { "plugin_section" },
+            ) { sec ->
                 PluginHomeSection(sec, nav)
             }
-            item("tail") { Spacer(Modifier.height(Sp.x26)) }
+            item("tail", contentType = "spacer") { Spacer(Modifier.height(Sp.x26)) }
         }
         }
     }
@@ -721,13 +712,18 @@ private fun Hero(
                大图翻页时那条曲线尾巴很长、还会回弹 —— 用户原话「最垃圾的推拉效果」。
                换成一条 350ms 的 emphasized:推过去,到位,结束。 */
             val push = lpTween<Float>(T.T7, LpEasing.emphasized)
-            LaunchedEffect(items, manual, push) {
+            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+            LaunchedEffect(items, manual, push, lifecycleOwner) {
                 if (manual) return@LaunchedEffect
-                while (true) {
-                    kotlinx.coroutines.delay(7000)
-                    pager.animateScrollToPage(
-                        (pager.currentPage + 1) % items.size, animationSpec = push,
-                    )
+                lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    while (true) {
+                        kotlinx.coroutines.delay(7000)
+                        if (list.firstVisibleItemIndex == 0) {
+                            pager.animateScrollToPage(
+                                (pager.currentPage + 1) % items.size, animationSpec = push,
+                            )
+                        }
+                    }
                 }
             }
         }

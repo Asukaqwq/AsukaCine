@@ -65,7 +65,10 @@ class PlaybackService : Service() {
     private var lastPaused: Boolean = false
     private var lastMetaTitle: String = ""
     private var lastMetaDurMs: Long = -1L
-    private var lastNotiKey: String = ""
+    private var lastNotiTitle: String? = null
+    private var lastNotiPaused: Boolean = false
+    private var lastNotiPrev: Boolean = false
+    private var lastNotiNext: Boolean = false
     private var lastStateSyncMs: Long = 0L
     private var resumeOnGain: Boolean = false
     private var noisyRegistered: Boolean = false
@@ -160,8 +163,7 @@ class PlaybackService : Service() {
         if (durationMs > 0L) curDurationMs = durationMs
         lastPaused = paused
 
-        // 播放中持有 CPU + Wi-Fi 锁保障熄屏不断流；暂停时释放省电
-        if (!paused) acquireLocks() else releaseLocks()
+        syncLocksLocked()
 
         if (resolvedTitle != lastMetaTitle || curDurationMs != lastMetaDurMs) {
             lastMetaTitle = resolvedTitle
@@ -196,11 +198,24 @@ class PlaybackService : Service() {
             )
         }
 
-        // 仅标题 / 暂停态 / 上下集按钮变化时更新系统通知，避免 4Hz 刷通知触发系统限流
-        val notiKey = "$resolvedTitle|$paused|$hasPrevEpisode|$hasNextEpisode"
-        if (forceNotify || notiKey != lastNotiKey) {
-            lastNotiKey = notiKey
+        // 仅标题 / 暂停态 / 上下集按钮变化时更新系统通知，直接比较字段避免 4Hz 字符串拼接分配
+        if (forceNotify || resolvedTitle != lastNotiTitle || paused != lastNotiPaused ||
+            hasPrevEpisode != lastNotiPrev || hasNextEpisode != lastNotiNext
+        ) {
+            lastNotiTitle = resolvedTitle
+            lastNotiPaused = paused
+            lastNotiPrev = hasPrevEpisode
+            lastNotiNext = hasNextEpisode
             notify(resolvedTitle, paused)
+        }
+    }
+
+    private fun syncLocksLocked() {
+        // ExoPlayer 已自带 C.WAKE_MODE_NETWORK；仅 mpv 在后台且开启后台播放时持有 CPU/Wi-Fi 锁
+        if (!lastPaused && inBackground && backgroundPlayEnabled && activeBridge == null) {
+            acquireLocks()
+        } else {
+            releaseLocks()
         }
     }
 
@@ -233,7 +248,7 @@ class PlaybackService : Service() {
         if (activeBridge == null && focusRequest == null && legacyFocusListener == null) {
             requestFocus()
         }
-        if (!lastPaused) acquireLocks()
+        syncLocksLocked()
         return START_NOT_STICKY
     }
 
@@ -436,6 +451,12 @@ class PlaybackService : Service() {
 
         @Volatile private var instance: PlaybackService? = null
         @Volatile var activeBridge: ControlBridge? = null
+        @Volatile private var inBackground: Boolean = false
+        @Volatile private var backgroundPlayEnabled: Boolean = true
+        @Volatile private var lastExtTitle: String = ""
+        @Volatile private var lastExtPaused: Boolean = false
+        @Volatile private var lastExtDurMs: Long = -1L
+        @Volatile private var lastExtDispatchMs: Long = 0L
         @Volatile private var mpvTitleOverride: String = ""
         @Volatile private var hasPrevEpisode: Boolean = false
         @Volatile private var hasNextEpisode: Boolean = false
@@ -443,7 +464,23 @@ class PlaybackService : Service() {
         @Volatile private var episodeNext: (() -> Unit)? = null
         @Volatile private var onStopCallback: (() -> Unit)? = null
 
+        fun setForegroundState(inBg: Boolean, bgPlay: Boolean) {
+            if (inBackground == inBg && backgroundPlayEnabled == bgPlay) return
+            inBackground = inBg
+            backgroundPlayEnabled = bgPlay
+            instance?.let { svc ->
+                svc.scope.launch { svc.syncLocksLocked() }
+            }
+        }
+
         fun updateExternalState(title: String, paused: Boolean, posMs: Long, durationMs: Long = 0L) {
+            val nowMs = SystemClock.elapsedRealtime()
+            val changed = title != lastExtTitle || paused != lastExtPaused || durationMs != lastExtDurMs
+            if (!changed && nowMs - lastExtDispatchMs < 1000L) return
+            lastExtTitle = title
+            lastExtPaused = paused
+            lastExtDurMs = durationMs
+            lastExtDispatchMs = nowMs
             instance?.let { svc ->
                 svc.scope.launch { svc.updateSessionAndNoti(title, paused, posMs, durationMs) }
             }
@@ -493,6 +530,10 @@ class PlaybackService : Service() {
 
         fun stop(ctx: Context) {
             activeBridge = null
+            inBackground = false
+            lastExtTitle = ""
+            lastExtDurMs = -1L
+            lastExtDispatchMs = 0L
             mpvTitleOverride = ""
             hasPrevEpisode = false
             hasNextEpisode = false
