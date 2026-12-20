@@ -64,7 +64,7 @@ jobs:
         run: |
           set -euo pipefail
           cd mpva/buildscripts
-          for arch in arm64 armv7l; do
+          for arch in arm64; do
             ./buildall.sh --only-deps mpv --arch "$arch"
             ./buildall.sh -n mpv --arch "$arch" || { cat "deps/mpv/_build_$arch/meson-logs/meson-log.txt" | tail -80; exit 1; }
           done
@@ -77,7 +77,7 @@ jobs:
           TC=$(echo "$NDK"/toolchains/llvm/prebuilt/*)
           NM="$TC/bin/llvm-nm"; RE="$TC/bin/llvm-readelf"
           mkdir -p out
-          for pair in arm64:arm64-v8a:aarch64-linux-android armv7l:armeabi-v7a:arm-linux-androideabi; do
+          for pair in arm64:arm64-v8a:aarch64-linux-android; do
             IFS=: read arch abi triple <<<"$pair"
             d="out/$abi"; mkdir -p "$d"
             cp -L "$B"/prefix/$arch/lib/libmpv.so "$B"/prefix/$arch/lib/libav*.so "$B"/prefix/$arch/lib/libsw*.so "$d"/
@@ -98,6 +98,7 @@ jobs:
             grep -qw av_jni_set_java_vm syms-avcodec.txt || { echo "!! $abi 没有 av_jni_set_java_vm"; exit 1; }
             # 补帧滤镜真的编进去了(名字在滤镜表里)
             grep -aq "lpinterp" "$d/libmpv.so" || { echo "!! $abi libmpv.so 里没有 lpinterp 滤镜"; exit 1; }
+            grep -aq "LPI_ECO" "$d/libmpv.so" || { echo "!! $abi libmpv.so 里没有新版 LPI_ECO 功耗上限支持"; exit 1; }
             cp -r "$B"/prefix/$arch/include/mpv "$d/include-mpv"
             tar -czf "libmpv-android-$abi.tar.gz" -C "$d" .
           done
