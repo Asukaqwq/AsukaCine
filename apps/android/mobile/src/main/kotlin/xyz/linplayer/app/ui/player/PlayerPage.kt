@@ -1,8 +1,12 @@
 package xyz.linplayer.app.ui.player
 
 import android.app.Activity
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -207,6 +211,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var panel by remember { mutableStateOf<String?>(null) }
     var showStats by remember { mutableStateOf(false) }
     var statsRows by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var surfaceTargetFps by remember { mutableStateOf(0f) }
+    var interpChangeTick by remember { mutableIntStateOf(0) }
     var dmSearch by remember { mutableStateOf(false) }
     var srcSwitch by remember { mutableStateOf(false) }
 
@@ -673,12 +679,69 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         }
     }
 
-    // 补帧跑不动 / 这一集不该补:核心层撤档后发这条,原因原样给用户
+    // 补帧跑不动 / 这一集不该补:核心层撤档后发这条,原因原样给用户；同时同步刷新率目标
     LaunchedEffect(engine) {
         if (exo != null) return@LaunchedEffect
         app.core.events.collect { ev ->
-            if (ev.name != "player.interpReverted") return@collect
-            app.toast((ev.data as? JsonObject).str("note") ?: "补帧已关闭", ToastKind.Error)
+            when (ev.name) {
+                "player.fileLoaded" -> interpChangeTick++
+                "player.interpReverted" -> {
+                    interpChangeTick++
+                    app.toast((ev.data as? JsonObject).str("note") ?: "补帧已关闭", ToastKind.Error)
+                }
+            }
+        }
+    }
+
+    // 监听当前屏幕真实刷新率并上报核心层（供 mpv 原生平滑 override-display-fps 使用）
+    val playerView = androidx.compose.ui.platform.LocalView.current
+    val matchFrameRate = xyz.linplayer.app.data.UiPrefs.matchFrameRate.value
+    DisposableEffect(engine, playerView) {
+        if (exo != null) return@DisposableEffect onDispose { }
+        val dm = playerView.context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val reportHz = {
+            val hz = playerView.display?.refreshRate ?: 0f
+            if (hz > 1f) {
+                scope.launch {
+                    runCatching { app.call("player.setDisplayHz", args("display_hz" to hz.toDouble())) }
+                }
+            }
+        }
+        reportHz()
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                val curId = playerView.display?.displayId
+                if (curId == null || curId == displayId) reportHz()
+            }
+        }
+        dm?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+        onDispose { dm?.unregisterDisplayListener(listener) }
+    }
+
+    // Android 11+ Surface.setFrameRate 目标帧率同步：有 OpenCL 倍数时按倍频，否则按源帧率交由 LTPO 整倍锁定
+    LaunchedEffect(engine, activeItemId, matchFrameRate, interpChangeTick) {
+        if (exo != null) return@LaunchedEffect
+        if (!matchFrameRate) {
+            surfaceTargetFps = 0f
+            return@LaunchedEffect
+        }
+        val delays = longArrayOf(0L, 300L, 600L, 1200L)
+        for (waitMs in delays) {
+            if (waitMs > 0L) delay(waitMs)
+            val opts = runCatching { app.call("player.opts") }.getOrNull().obj() ?: continue
+            val srcFps = optDouble(opts, "container-fps")
+            if (srcFps > 1.0) {
+                val vf = cleanOpt(opts, "vf")
+                val multi = if (vf.contains("lpinterp", ignoreCase = true)) {
+                    Regex("""multi=([2-4])""").find(vf)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+                } else {
+                    1
+                }
+                surfaceTargetFps = (srcFps * multi).toFloat()
+                break
+            }
         }
     }
 
@@ -937,7 +1000,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 buildExoStatsRows(exo, speed, spd)
             } else {
                 val opts = runCatching { app.call("player.opts") }.getOrNull().obj()
-                buildMpvStatsRows(opts, speed, spd)
+                buildMpvStatsRows(opts, speed, spd, matchFrameRate)
             }
             delay(1_000)
         }
@@ -1026,7 +1089,12 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         if (exo != null)
             ExoSurface(exo, subOff = subOff, fit = videoFit, hintAr = srcAr,
                 m = Modifier.fillMaxSize())
-        else VideoSurface(app.core, Modifier.fillMaxSize())
+        else VideoSurface(
+            app.core,
+            Modifier.fillMaxSize(),
+            targetFps = surfaceTargetFps,
+            matchFrameRate = matchFrameRate,
+        )
 
         /* 弹幕层。**画在这儿而不是交给 mpv** —— 两个内核下都要有,
            而 mpv 的 osd-overlay 在 Exo 那条路上根本不存在(见 DanmakuLayer 顶上那段)。 */
@@ -1498,6 +1566,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 },
                 showStats = showStats,
                 onToggleStats = { showStats = !showStats },
+                onInterpChanged = { interpChangeTick++ },
                 onFit = { f ->
                     videoFit = f
                     if (exo == null) scope.launch {
@@ -2200,7 +2269,12 @@ private fun cleanOpt(o: JsonObject?, key: String): String =
 private fun optDouble(o: JsonObject?, key: String): Double =
     o.dbl(key) ?: o.str(key)?.trim()?.toDoubleOrNull() ?: 0.0
 
-private fun buildMpvStatsRows(o: JsonObject?, speed: Double, netSpeed: String): List<Pair<String, String>> = buildList {
+private fun buildMpvStatsRows(
+    o: JsonObject?,
+    speed: Double,
+    netSpeed: String,
+    matchFrameRate: Boolean = false,
+): List<Pair<String, String>> = buildList {
     val hwdec = cleanOpt(o, "hwdec-current")
     val vo = cleanOpt(o, "current-vo")
     val dec = if (hwdec.isNotEmpty()) "$hwdec (硬解)" else "软解 (CPU)"
@@ -2241,6 +2315,13 @@ private fun buildMpvStatsRows(o: JsonObject?, speed: Double, netSpeed: String): 
         add("帧率 (原→实)" to fpsText)
     }
 
+    val dispHz = optDouble(o, "display-fps")
+    val hzText = buildList {
+        if (dispHz > 0.0) add(String.format(java.util.Locale.US, "%.1f Hz", dispHz))
+        add(if (matchFrameRate) "自适应已开" else "自适应已关")
+    }.joinToString(" · ")
+    add("屏幕刷新率" to hzText)
+
     val dropVo = optDouble(o, "frame-drop-count").toLong()
     val dropDec = optDouble(o, "decoder-frame-drop-count").toLong()
     add("丢帧统计" to "渲染 $dropVo · 解码 $dropDec")
@@ -2267,13 +2348,17 @@ private fun buildMpvStatsRows(o: JsonObject?, speed: Double, netSpeed: String): 
 
     val shaders = cleanOpt(o, "glsl-shaders")
     val vf = cleanOpt(o, "vf")
+    val interpOn = cleanOpt(o, "interpolation") == "yes"
+    val tscale = cleanOpt(o, "tscale")
     val enh = buildList {
         if (shaders.isNotEmpty()) {
             val cnt = shaders.split(';', ',').count { it.trim().isNotEmpty() }
             add(if (shaders.contains("anime4k", ignoreCase = true)) "Anime4K ($cnt 链)" else "着色器 ($cnt)")
         }
-        if (vf.isNotEmpty()) {
-            add(if (vf.contains("interp", ignoreCase = true) || vf.contains("rife", ignoreCase = true)) "补帧运行中" else vf)
+        when {
+            vf.contains("lpinterp", ignoreCase = true) || vf.contains("rife", ignoreCase = true) -> add("OpenCL 光流")
+            vf.isNotEmpty() -> add(vf)
+            interpOn -> add(if (tscale.isNotEmpty()) "原生平滑 · $tscale" else "原生平滑")
         }
     }.joinToString(" + ").ifEmpty { "未开启" }
     add("画质 / 补帧" to enh)

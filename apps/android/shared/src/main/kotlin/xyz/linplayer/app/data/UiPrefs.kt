@@ -31,6 +31,10 @@ object UiPrefs {
     private const val K_MOBILE_SEEK_STEP = "mobile_seek_step"
     private const val K_MOBILE_HOLD_SPEED = "mobile_hold_speed"
     private const val K_MOBILE_AUTO_NEXT = "mobile_auto_next"
+    private const val K_MATCH_FRAME_RATE = "match_frame_rate"
+
+    /** Android 11+ Surface.setFrameRate 屏幕刷新率自适应（LTPO 降频省电 + 消除 24p/25p 抖动）。 */
+    val matchFrameRate = mutableStateOf(true)
 
     /**
      * 熄屏 / 切后台继续播放音频（非画中画小窗）。
@@ -158,6 +162,7 @@ object UiPrefs {
         mobileSeekStep.value = sp.getInt(K_MOBILE_SEEK_STEP, 10).coerceIn(5, 60)
         mobileHoldSpeed.value = sp.getFloat(K_MOBILE_HOLD_SPEED, 2f).toDouble().coerceIn(1.25, 4.0)
         mobileAutoNext.value = sp.getBoolean(K_MOBILE_AUTO_NEXT, true)
+        matchFrameRate.value = sp.getBoolean(K_MATCH_FRAME_RATE, true)
         hasPluginThemeHint = if (sp.contains(K_HAS_PLUGIN_THEME)) sp.getBoolean(K_HAS_PLUGIN_THEME, false) else null
     }
 
@@ -186,6 +191,11 @@ object UiPrefs {
     fun setMobileAutoNext(ctx: Context, v: Boolean) {
         mobileAutoNext.value = v
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(K_MOBILE_AUTO_NEXT, v).apply()
+    }
+
+    fun setMatchFrameRate(ctx: Context, v: Boolean) {
+        matchFrameRate.value = v
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(K_MATCH_FRAME_RATE, v).apply()
     }
 
     fun setHasPluginThemeHint(ctx: Context, active: Boolean) {

@@ -10,6 +10,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "common/common.h"
@@ -30,6 +31,7 @@
 
 struct lpinterp_opts {
     int multi;
+    int eco;  // -1 = 读取环境变量 LPI_ECO（未设回退 0=quality）；0=quality / 1=balanced / 2=ultra
 };
 
 struct priv {
@@ -39,13 +41,18 @@ struct priv {
     struct lpi_ctx *ocl;
     int ocl_w, ocl_h, ocl_stride;
     struct mp_image *prev;
+    bool prev_pushed;         // prev 是否已经上传到 OpenCL 缓冲（懒上传）
+    int dup_streak;           // 连续重复帧计数，超阈值时主动失效 prev_pushed 防长渐变漂移
+    int eco;
+    int max_radius;
+    int best_win;
+    double up_ratio;
     struct mp_image *queue[MAX_QUEUE];
     int qn, qi;
     struct mp_frame pending;  // 冲刷完队列之后要写出去的信号帧(EOF 等)
     bool broken;              // 这台设备跑不了,之后原样放行
     int slow_runs;            // 连续超预算的源帧数
     double cost;              // 每个源帧耗时的指数滑动平均(秒)
-    double t_push;            // 本帧开始上传的时刻 —— 预算要从上传算起,不是从光流算起
     uint8_t *tmp;             // 输出图 stride 和源不一致时的中转
     size_t tmp_size;
 };
@@ -62,6 +69,8 @@ static void f_reset(struct mp_filter *f)
     struct priv *p = f->priv;
     clear_queue(p);
     mp_image_unrefp(&p->prev);
+    p->prev_pushed = false;
+    p->dup_streak = 0;
     mp_frame_unref(&p->pending);
 }
 
@@ -84,6 +93,19 @@ static void give_up(struct mp_filter *f, const char *why)
     p->ocl = NULL;
 }
 
+static int resolve_eco(const struct lpinterp_opts *opts)
+{
+    if (opts->eco >= LPI_ECO_QUALITY && opts->eco <= LPI_ECO_ULTRA)
+        return opts->eco;
+    const char *env = getenv("LPI_ECO");
+    if (!env || !*env)
+        return LPI_ECO_QUALITY;
+    int v = atoi(env);
+    if (v < LPI_ECO_QUALITY) return LPI_ECO_QUALITY;
+    if (v > LPI_ECO_ULTRA) return LPI_ECO_ULTRA;
+    return v;
+}
+
 static bool ensure_ocl(struct mp_filter *f, struct mp_image *img)
 {
     struct priv *p = f->priv;
@@ -91,12 +113,16 @@ static bool ensure_ocl(struct mp_filter *f, struct mp_image *img)
         return true;
     lpi_destroy(p->ocl);
     mp_image_unrefp(&p->prev);  // 尺寸变了,上一帧不能再拿来算光流
+    p->prev_pushed = false;
+    p->dup_streak = 0;
     char err[640];
     p->ocl = lpi_create(img->stride[0], img->w, img->h, err, sizeof(err));
     if (!p->ocl) {
         give_up(f, err);
         return false;
     }
+    p->eco = resolve_eco(p->opts);
+    lpi_eco_caps(p->eco, &p->max_radius, &p->best_win, &p->up_ratio);
     // 从最省的一档起步,再按耗时往上爬。
     // ☠ 核心层有第二道闸(guardInterp):起播 8 秒窗口里丢帧超 10% 就整个撤掉补帧。
     //   从默认档起步的话,慢机器要花十几个源帧才降到位,而那十几帧的卡顿足够触发那道闸 ——
@@ -107,7 +133,9 @@ static bool ensure_ocl(struct mp_filter *f, struct mp_image *img)
     p->ocl_w = img->w;
     p->ocl_h = img->h;
     p->ocl_stride = img->stride[0];
-    MP_INFO(f, "lpinterp: %s,%dx%d,补到 %d 倍\n", lpi_device_name(p->ocl), img->w, img->h, p->opts->multi);
+    MP_INFO(f, "lpinterp: %s,%dx%d,补到 %d 倍,eco=%d(上限 R=%d/W=%d)\n",
+            lpi_device_name(p->ocl), img->w, img->h, p->opts->multi,
+            p->eco, p->max_radius, p->best_win);
     return true;
 }
 
@@ -167,12 +195,12 @@ static void adapt(struct mp_filter *f, double spent, double budget)
         }
     } else {
         p->slow_runs = 0;
-        if (p->cost < budget * 0.5) {  // 回升门槛留出滞回,免得在两档之间来回跳
+        if (p->cost < budget * p->up_ratio) {  // 按功耗档位设置回升门槛与上限,避免移动端顶满高电压频点
             if (s > s0)
                 lpi_set_res_shift(p->ocl, s - 1);
-            else if (r < LPI_RADIUS_MAX)
+            else if (r < p->max_radius)
                 lpi_set_radius(p->ocl, r + 1);
-            else if (w > LPI_MIN_WIN_BEST)
+            else if (w > p->best_win)
                 lpi_set_min_win(p->ocl, w / 2);
         }
     }
@@ -185,20 +213,26 @@ static void interpolate(struct mp_filter *f, struct mp_image *cur)
     int multi = p->opts->multi;
     struct mp_image *prev = p->prev;
     p->prev = cur;
-    if (!prev)
+    if (!prev) {
+        p->prev_pushed = false;
+        p->dup_streak = 0;
         return;
+    }
 
     double fps = cur->nominal_fps > 0 ? cur->nominal_fps : 24000.0 / 1001;
     double dt = cur->pts - prev->pts;
     prev->nominal_fps = fps * multi;
     p->queue[p->qn++] = prev;
     // 跳变(seek 后第一对、可变帧率里的长间隔)不补:光流会把两个不相干的画面硬拉在一起
-    if (!(dt > 0 && dt < 2.5 / fps) || p->broken)
+    if (!(dt > 0 && dt < 2.5 / fps) || p->broken) {
+        p->prev_pushed = false;
+        p->dup_streak = 0;
         return;
+    }
     // 预算用标称帧距而不是 dt:可变帧率下 dt 会抖,而档位不该跟着单帧抖动跳
     const double budget = 1.0 / fps;
 
-    // 一次 CPU 扫描(9216 个取样点,微秒级)同时回答两个问题,两个都能省掉整个光流。
+    // 一次 CPU 扫描(9216 个取样点,微秒级)先于 OpenCL 上传:切镜和按住帧直接 0 拷贝、0 GPU 唤醒。
     struct lpi_pair st;
     lpi_pair_stats(prev->planes[0], prev->stride[0], cur->planes[0], cur->stride[0],
                    prev->w, prev->h, &st);
@@ -206,12 +240,14 @@ static void interpolate(struct mp_filter *f, struct mp_image *cur)
     // 切镜:上面那条 dt 判据只挡得住 seek 和可变帧率的长间隔,挡不住正常帧距的硬切。
     // 硬切的两帧内容毫不相干,光流会把它们拉成一团烂泥。
     if (lpi_is_scene_cut(&st)) {
-        adapt(f, mp_time_sec() - p->t_push, budget);
+        p->prev_pushed = false;
+        p->dup_streak = 0;
+        adapt(f, 0.0, budget);
         return;
     }
 
     // 按住的同一张原画(动画的一拍二 / 一拍三)。中间帧就是 prev 本身 ——
-    // 跑光流只会算出同一张图。这里只加引用计数,不拷像素。
+    // 跑光流只会算出同一张图。这里只加引用计数,不拷像素、不唤醒 OpenCL。
     if (lpi_is_duplicate(&st)) {
         for (int k = 1; k < multi; k++) {
             struct mp_image *out = mp_image_new_ref(prev);
@@ -221,9 +257,27 @@ static void interpolate(struct mp_filter *f, struct mp_image *cur)
             out->nominal_fps = fps * multi;
             p->queue[p->qn++] = out;
         }
-        adapt(f, mp_time_sec() - p->t_push, budget);
+        // 连续多帧静止/极慢渐变时主动刷新基准帧,防止长期累加误差漂移
+        if (++p->dup_streak >= 8)
+            p->prev_pushed = false;
+        adapt(f, 0.0, budget);
         return;
     }
+
+    p->dup_streak = 0;
+    // 仅在真运动帧对时懒上传：计时从上传开始,避免把 ensure_ocl 编译耗时算进预算
+    const double t0 = mp_time_sec();
+    if (!p->prev_pushed) {
+        if (lpi_push(p->ocl, prev->planes[0], prev->planes[1])) {
+            give_up(f, "OpenCL 上传上一帧失败");
+            return;
+        }
+    }
+    if (lpi_push(p->ocl, cur->planes[0], cur->planes[1])) {
+        give_up(f, "OpenCL 上传画面失败");
+        return;
+    }
+    p->prev_pushed = true;
 
     if (lpi_flow(p->ocl)) {
         give_up(f, "OpenCL 光流计算失败");
@@ -242,7 +296,7 @@ static void interpolate(struct mp_filter *f, struct mp_image *cur)
         }
         p->queue[p->qn++] = out;
     }
-    adapt(f, mp_time_sec() - p->t_push, budget);
+    adapt(f, mp_time_sec() - t0, budget);
 }
 
 static void f_process(struct mp_filter *f)
@@ -286,13 +340,9 @@ static void f_process(struct mp_filter *f)
                 img->stride[1] == img->stride[0] && img->w <= 4096 && img->h <= 2176;
     if (fits && !ensure_ocl(f, img))
         fits = false;
-    // 计时从这里开始:ensure_ocl 头一次要编 kernel(几百毫秒),算进预算会当场把档位打到底
-    p->t_push = mp_time_sec();
-    if (fits && lpi_push(p->ocl, img->planes[0], img->planes[1])) {
-        give_up(f, "OpenCL 上传画面失败");
-        fits = false;
-    }
     if (!fits) {
+        p->prev_pushed = false;
+        p->dup_streak = 0;
         // 原样放行。手上压着上一个源帧的话得先把它交出去,不然这一帧会插到它前面
         if (p->prev) {
             p->queue[p->qn++] = p->prev;
@@ -339,11 +389,13 @@ static struct mp_filter *f_create(struct mp_filter *parent, void *options)
 #define OPT_BASE_STRUCT struct lpinterp_opts
 static const m_option_t f_opts_list[] = {
     {"multi", OPT_INT(multi), M_RANGE(2, MAX_QUEUE)},
+    {"eco", OPT_INT(eco), M_RANGE(-1, 2)},
     {0}
 };
 
 static const struct lpinterp_opts f_opts_def = {
     .multi = 2,
+    .eco = -1,
 };
 
 const struct mp_user_filter_entry vf_lpinterp = {

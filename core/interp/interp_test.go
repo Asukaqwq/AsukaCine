@@ -102,3 +102,25 @@ func TestDownloadRanged落在对的偏移(t *testing.T) {
 		t.Fatal("区段 sha256 不对")
 	}
 }
+
+func TestEcoMode规范化与映射(t *testing.T) {
+	cases := []struct {
+		in   string
+		norm string
+		lvl  int
+	}{
+		{"", "balanced", 1},
+		{"unknown", "balanced", 1},
+		{"ULTRA", "ultra", 2},
+		{" balanced ", "balanced", 1},
+		{"Quality", "quality", 0},
+	}
+	for _, c := range cases {
+		if got := NormalizeEcoMode(c.in); got != c.norm {
+			t.Errorf("NormalizeEcoMode(%q)=%q, 期望 %q", c.in, got, c.norm)
+		}
+		if got := EcoModeLevel(c.in); got != c.lvl {
+			t.Errorf("EcoModeLevel(%q)=%d, 期望 %d", c.in, got, c.lvl)
+		}
+	}
+}

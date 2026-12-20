@@ -4,6 +4,12 @@ package interp
 
 import "errors"
 
+// IsAndroid 当前是否为安卓构建。
+const IsAndroid = false
+
+// SetEcoMode 其他平台不使用安卓 OpenCL 滤镜环境变量。
+func SetEcoMode(string) {}
+
 // Supported Linux 还没有补帧(PC 的 vapoursynth 方案要换 Linux 运行时,没做)。
 const Supported = false
 

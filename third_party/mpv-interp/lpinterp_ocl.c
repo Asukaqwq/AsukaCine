@@ -182,6 +182,24 @@ bool lpi_is_duplicate(const struct lpi_pair *st) {
     return st->mean <= LPI_DUP_MEAN_TH && st->max_block <= LPI_DUP_BLOCK_TH;
 }
 
+void lpi_eco_caps(int eco, int *max_radius, int *best_win, double *up_ratio) {
+    int mr = LPI_RADIUS_MAX;
+    int bw = LPI_MIN_WIN_BEST;
+    double ur = 0.50;
+    if (eco == LPI_ECO_ULTRA) {
+        mr = 6;
+        bw = 16;
+        ur = 0.25;
+    } else if (eco == LPI_ECO_BALANCED) {
+        mr = 8;
+        bw = 16;
+        ur = 0.35;
+    }
+    if (max_radius) *max_radius = mr;
+    if (best_win) *best_win = bw;
+    if (up_ratio) *up_ratio = ur;
+}
+
 const char *lpi_device_name(struct lpi_ctx *c) { return c->device; }
 void lpi_set_radius(struct lpi_ctx *c, int r) {
     c->radius = r < LPI_RADIUS_MIN ? LPI_RADIUS_MIN : r > LPI_RADIUS_MAX ? LPI_RADIUS_MAX : r;
@@ -299,8 +317,9 @@ int lpi_push(struct lpi_ctx *c, const uint8_t *y, const uint8_t *uv) {
     e |= cl->EnqueueWriteBuffer(c->q, c->frame[c->cur], CL_TRUE, ysz, ysz / 2, uv, 0, NULL, NULL);
     // 降采样一次,给搜索用。放在这里而不是 lpi_flow 里:按住的原画会跳过整个 lpi_flow,
     // 但每帧都要 push —— 放 flow 里就得对前后两帧各来一次,反而多。
-    // 分辨率档位刚变过的话,前一帧的降采样版是按老档降的,对不上,一起重降
-    const int both = c->small_shift != c->res_shift;
+    // 分辨率档位刚变过的话,前一帧的降采样版是按老档降的,对不上,一起重降；
+    // 首帧(pushed==0)前槽尚未写入像素,跳过多余的一次 lpi_shrink。
+    const int both = (c->pushed > 0) && (c->small_shift != c->res_shift);
     c->small_shift = c->res_shift;
     cl_kernel k = c->k_shrink;
     size_t g[2] = {c->low_w, c->low_h};
@@ -413,7 +432,8 @@ int lpi_warp(struct lpi_ctx *c, float t, uint8_t *y, uint8_t *uv) {
         e |= cl->EnqueueNDRangeKernel(c->q, k, 2, NULL, g, NULL, 0, NULL, NULL);
     }
     size_t ysz = (size_t)c->stride * c->height;
-    e |= cl->EnqueueReadBuffer(c->q, c->out, CL_TRUE, 0, ysz, y, 0, NULL, NULL);
+    // Y 不阻塞:队列有序,等 UV 那次阻塞回读返回即说明两次拷贝都已完成,每张中间帧少一次同步等待
+    e |= cl->EnqueueReadBuffer(c->q, c->out, CL_FALSE, 0, ysz, y, 0, NULL, NULL);
     e |= cl->EnqueueReadBuffer(c->q, c->out, CL_TRUE, ysz, ysz / 2, uv, 0, NULL, NULL);
     return e;
 }

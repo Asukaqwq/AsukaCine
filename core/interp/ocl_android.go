@@ -6,7 +6,12 @@ package interp
 #cgo LDFLAGS: -ldl
 #include <dlfcn.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
+
+static void lp_set_env(const char *k, const char *v) {
+    setenv(k, v, 1);
+}
 
 // 和 third_party/mpv-interp/lpinterp_ocl.c 同一份名单、同一个挑卡规则:
 // 这里只是「开档之前先问一句」,真正跑的是 libmpv 里的滤镜。两边说法不一致的话,
@@ -56,11 +61,15 @@ import "C"
 
 import (
 	"errors"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"unsafe"
 )
+
+// IsAndroid 当前是否为安卓构建（用于区分平台专属省电策略与无 OpenCL 降级行为）。
+const IsAndroid = true
 
 // Supported 安卓走自编 libmpv 里的 OpenCL 光流滤镜。设备有没有 OpenCL 由 Device() 说。
 const Supported = true
@@ -70,6 +79,17 @@ const NeedsRuntime = false
 
 // SupportsTargetFPS 安卓 OpenCL 光流滤镜仅支持整数倍。
 const SupportsTargetFPS = false
+
+// SetEcoMode 同时通过 C setenv 与 Go os.Setenv 注入 LPI_ECO（兼容旧 libmpv 与新版 vf_lpinterp）。
+func SetEcoMode(mode string) {
+	val := strconv.Itoa(EcoModeLevel(mode))
+	ck := C.CString("LPI_ECO")
+	cv := C.CString(val)
+	C.lp_set_env(ck, cv)
+	C.free(unsafe.Pointer(ck))
+	C.free(unsafe.Pointer(cv))
+	_ = os.Setenv("LPI_ECO", val)
+}
 
 // algos 只有一种算法。高度交给滤镜(光流固定在 270p 上算,输出原分辨率)。
 var algos = []algo{

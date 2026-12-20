@@ -201,6 +201,12 @@ type Prefs struct {
 	// InterpLevel / InterpBySeries 补帧档位,和画面增强同一套记法(全局 + 按剧)。
 	InterpLevel    string            `json:"interp_level"`
 	InterpBySeries map[string]string `json:"interp_by_series"`
+	// InterpEcoMode 安卓端补帧功耗档位:"ultra"(极省电) / "balanced"(均衡省电,默认) / "quality"(画质优先)。
+	InterpEcoMode string `json:"interp_eco_mode"`
+	// InterpSkip4K 安卓端高分辨率片源(>1080p)自动跳过 OpenCL 改走零拷贝原生平滑。
+	InterpSkip4K bool `json:"interp_skip_4k"`
+	// InterpPauseShader 安卓端开启 OpenCL 光流补帧时自动暂停 Anime4K 超分着色器。
+	InterpPauseShader bool `json:"interp_pause_shader"`
 	// 自动跳过片头 / 片尾。依赖**服务端章节**,没刮削章节的库自动静默不工作。
 	//
 	// ★ 片头片尾是**两个**开关:播放页「更多」面板里就是两行,
@@ -664,6 +670,9 @@ func DefaultPrefs() Prefs {
 		Hwdec:                        "auto-safe",
 		VideoRenderer:                "gpu-next",
 		DefaultSpeed:                 1.0,
+		InterpEcoMode:                "balanced",
+		InterpSkip4K:                 true,
+		InterpPauseShader:            true,
 		PreviewThumbs:                true,
 		SkipUseOnline:                true,
 		DolbyAutoSW:                  true,

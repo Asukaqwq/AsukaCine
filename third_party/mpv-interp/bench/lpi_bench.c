@@ -88,8 +88,19 @@ int main(int argc, char **argv) {
     }
     printf("设备:%s  初始化(含 kernel 编译)%.0f ms\n", lpi_device_name(c), (now() - t0) * 1000);
 
-    for (int radius = LPI_RADIUS_MIN; radius <= LPI_RADIUS_MAX; radius += 11) {
-        lpi_set_radius(c, radius);
+    const struct {
+        const char *name;
+        int eco;
+    } presets[] = {
+        {"ultra", LPI_ECO_ULTRA},
+        {"balanced", LPI_ECO_BALANCED},
+        {"quality", LPI_ECO_QUALITY},
+    };
+    for (int pi = 0; pi < 3; pi++) {
+        int max_r = LPI_RADIUS_MAX, best_w = LPI_MIN_WIN_BEST;
+        lpi_eco_caps(presets[pi].eco, &max_r, &best_w, NULL);
+        lpi_set_radius(c, max_r);
+        lpi_set_min_win(c, best_w);
         double flow_ms = 0, warp_ms = 0, up_ms = 0;
         const int rounds = 12;
         for (int r = 0; r < rounds; r++) {
@@ -102,18 +113,19 @@ int main(int argc, char **argv) {
             if (lpi_flow(c)) { printf("flow 失败\n"); return 1; }
             lpi_finish(c);
             { struct lpi_stats st; lpi_flow_stats(c, &st);
-              fprintf(stderr, "  光流场 平均|v|=%.2f 最大=%d 遮挡掩膜 %.1f%%\n",
-                      st.mean_abs, st.max_abs, st.occ_pct); }
+              fprintf(stderr, "  [%s] 光流场 平均|v|=%.2f 最大=%d 遮挡掩膜 %.1f%%\n",
+                      presets[pi].name, st.mean_abs, st.max_abs, st.occ_pct); }
             double b = now();
             if (lpi_warp(c, 0.5f, oy, ouv)) { printf("warp 失败\n"); return 1; }
             double d = now();
             if (r >= 2) { up_ms += (a - u) * 1000; flow_ms += (b - a) * 1000; warp_ms += (d - b) * 1000; }  // 前两轮算预热
         }
-        printf("半径 %2d:上传两帧 %.1f ms | 光流 %.1f ms | 一张中间帧(含读回)%.1f ms\n", radius,
+        printf("%-8s (R=%2d/W=%2d):上传两帧 %.1f ms | 光流 %.1f ms | 一张中间帧(含读回)%.1f ms\n",
+               presets[pi].name, max_r, best_w,
                up_ms / (rounds - 2), flow_ms / (rounds - 2), warp_ms / (rounds - 2));
         render(ty, tuv, w, h, dx * 11.5, dy * 11.5);
         for (size_t i = 0; i < ys; i++) by[i] = (unsigned char)((py[i] + ny[i] + 1) / 2);
-        printf("         PSNR:光流补帧 %.2f dB | 直接混合 %.2f dB | 只重复上一帧 %.2f dB\n",
+        printf("                    PSNR:光流补帧 %.2f dB | 直接混合 %.2f dB | 只重复上一帧 %.2f dB\n",
                psnr(oy, ty, w, h), psnr(by, ty, w, h), psnr(py, ty, w, h));
     }
     lpi_destroy(c);

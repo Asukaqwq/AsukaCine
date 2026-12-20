@@ -565,12 +565,21 @@ private fun PlayerPrefsPanel() {
     val scope = rememberCoroutineScope()
     var prefs by remember { mutableStateOf<JsonObject?>(null) }
     var shaders by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var interpState by remember { mutableStateOf<JsonObject?>(null) }
     var pickSpeed by remember { mutableStateOf(false) }
     var pickShader by remember { mutableStateOf(false) }
+    var pickInterp by remember { mutableStateOf(false) }
+    val view = androidx.compose.ui.platform.LocalView.current
+    val displayHz = view.display?.refreshRate ?: 0f
 
     LaunchedEffect(Unit) {
         launch { prefs = runCatching { app.call("player.getPlaybackPrefs") }.getOrNull().obj() }
         launch { shaders = runCatching { app.call("player.shaderLevels") }.getOrNull().arr().mapNotNull { it.obj() } }
+        launch {
+            interpState = runCatching {
+                app.call("player.interpLevels", args("display_hz" to displayHz.toDouble()))
+            }.getOrNull().obj()
+        }
     }
 
     fun flip(key: String, v: Boolean) {
@@ -609,6 +618,16 @@ private fun PlayerPrefsPanel() {
     val watchedPct = (prefs.long("watched_threshold_percent") ?: 90L).toDouble().coerceIn(50.0, 100.0)
     val shaderLevels = shaders.filter { it.str("id") == "off" || it.bool("will_run") || !it.containsKey("will_run") }
     val curShader = shaderLevels.firstOrNull { it.bool("selected") }
+    val interpLevels = interpState?.get("levels").arr().mapNotNull { it.obj() }
+    val curInterpObj = interpLevels.firstOrNull { it.bool("selected") }
+    val ecoMode = prefs.str("interp_eco_mode")?.ifBlank { "balanced" } ?: "balanced"
+    val ecoLabel = when (ecoMode) {
+        "ultra" -> "极省电"
+        "quality" -> "画质优先"
+        else -> "均衡省电"
+    }
+    val interpSkip4k = prefs?.let { if (it.containsKey("interp_skip_4k")) it.bool("interp_skip_4k") else true } ?: true
+    val interpPauseShader = prefs?.let { if (it.containsKey("interp_pause_shader")) it.bool("interp_pause_shader") else true } ?: true
 
     Column {
         GroupLabel("内核与后台播放")
@@ -650,6 +669,54 @@ private fun PlayerPrefsPanel() {
                     onClick = { pickShader = true },
                 )
             }
+        }
+
+        GroupLabel("补帧与省电")
+        Panel(Modifier.padding(horizontal = Sp.x16)) {
+            if (interpLevels.isNotEmpty()) {
+                LpCell(
+                    "默认视频补帧",
+                    value = curInterpObj.str("name") ?: "关闭",
+                    sub = "原生平滑全程零拷贝最省电；OpenCL 光流为真运动补偿（仅 mpv 内核生效）",
+                    onClick = { pickInterp = true },
+                )
+                Hairline()
+            }
+            SegRow(
+                "补帧功耗档位",
+                listOf("极省电", "均衡省电", "画质优先"),
+                ecoLabel,
+                { label ->
+                    val mode = when (label) {
+                        "极省电" -> "ultra"
+                        "画质优先" -> "quality"
+                        else -> "balanced"
+                    }
+                    pick("interp_eco_mode", mode)
+                },
+                sub = "极省电与均衡省电会限制光流上限并启用轻量化渲染以降低 GPU 频点与发热；画质优先开放完整档位",
+            )
+            Hairline()
+            LpCell(
+                "屏幕刷新率自适应",
+                sub = "播放时声明内容帧率（Android 11+），让 LTPO 屏自动降频省电并消除 24p/25p 节奏顿挫",
+                switch = uiPrefs.matchFrameRate.value,
+                onSwitch = { uiPrefs.setMatchFrameRate(ctx, it) },
+            )
+            Hairline()
+            LpCell(
+                "高分片源（>1080p）自动改走原生平滑",
+                sub = "播 4K 片源时自动跳过高带宽 OpenCL 拷贝，避免手机/平板发热掉电",
+                switch = interpSkip4k,
+                onSwitch = { v -> flip("interp_skip_4k", v) },
+            )
+            Hairline()
+            LpCell(
+                "开启光流补帧时自动暂停超分",
+                sub = "防止 Anime4K 在 48/72fps 下成倍消耗 GPU 算力",
+                switch = interpPauseShader,
+                onSwitch = { v -> flip("interp_pause_shader", v) },
+            )
         }
 
         GroupLabel("播放行为与手势")
@@ -731,6 +798,40 @@ private fun PlayerPrefsPanel() {
                         "${s}×",
                         selected = kotlin.math.abs(defSpeed - s) < 0.01,
                         onClick = { setNum("default_speed", s); pickSpeed = false },
+                    )
+                }
+            }
+        }
+    }
+
+    if (pickInterp) {
+        val curId = curInterpObj.str("id") ?: "off"
+        LpDialog({ pickInterp = false }, "默认视频补帧") {
+            Column {
+                interpLevels.forEach { lv ->
+                    val id = lv.str("id").orEmpty()
+                    val name = lv.str("name") ?: id
+                    val grp = lv.str("group").orEmpty()
+                    val label = if (grp.isNotEmpty() && id != "off") "$name ($grp)" else name
+                    xyz.linplayer.app.ui.components.OptRow(
+                        label,
+                        selected = id == curId,
+                        onClick = {
+                            pickInterp = false
+                            scope.launch {
+                                val r = runCatching {
+                                    app.call("player.setInterpLevel", args("level" to id, "display_hz" to displayHz.toDouble()))
+                                }.onFailure { app.report(it) }.getOrNull().obj()
+                                val note = r.str("note")
+                                when {
+                                    r.bool("reverted") -> app.toast(note ?: "补帧开不了，已退回关闭", ToastKind.Error)
+                                    !note.isNullOrBlank() -> app.toast(note, ToastKind.Ok)
+                                }
+                                interpState = runCatching {
+                                    app.call("player.interpLevels", args("display_hz" to displayHz.toDouble()))
+                                }.getOrNull().obj()
+                            }
+                        },
                     )
                 }
             }

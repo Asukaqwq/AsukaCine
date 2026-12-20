@@ -16,6 +16,7 @@ import (
 	"linplayer/core/bus"
 	"linplayer/core/config"
 	"linplayer/core/emby"
+	"linplayer/core/interp"
 	"linplayer/core/media"
 	"linplayer/core/segments"
 	"linplayer/core/paths"
@@ -34,6 +35,9 @@ type PlaybackPrefs struct {
 	VideoRenderer           string            `json:"video_renderer"`
 	ShaderTier              string            `json:"shader_tier"`
 	DefaultSpeed            float64           `json:"default_speed"`
+	InterpEcoMode           string            `json:"interp_eco_mode"`
+	InterpSkip4K            bool              `json:"interp_skip_4k"`
+	InterpPauseShader       bool              `json:"interp_pause_shader"`
 	SkipIntro               bool              `json:"skip_intro"`
 	SkipOutro               bool              `json:"skip_outro"`
 	SkipAuto                bool              `json:"skip_auto"`
@@ -338,7 +342,10 @@ func registerPrefsCommands(version string) {
 		}
 		return PlaybackPrefs{
 			Hwdec: p.Hwdec, VideoRenderer: vr, ShaderTier: currentShaderTier().String(), DefaultSpeed: p.DefaultSpeed,
-			SkipIntro: p.SkipIntro, SkipOutro: p.SkipOutro,
+			InterpEcoMode:     interp.NormalizeEcoMode(p.InterpEcoMode),
+			InterpSkip4K:      p.InterpSkip4K,
+			InterpPauseShader: p.InterpPauseShader,
+			SkipIntro:         p.SkipIntro, SkipOutro: p.SkipOutro,
 			SkipAuto: p.SkipAuto, SkipUseOnline: p.SkipUseOnline,
 			PreviewThumbs: p.PreviewThumbs, DolbyAutoSW: p.DolbyAutoSW,
 			ExternalPlayer:          p.ExternalPlayer,
@@ -435,6 +442,29 @@ func registerPrefsCommands(version string) {
 		if v, ok := s["dolby_auto_sw"].(bool); ok {
 			p.DolbyAutoSW = v
 		}
+		interpEcoChanged := false
+		if v, ok := s["interp_eco_mode"].(string); ok {
+			m := strings.ToLower(strings.TrimSpace(v))
+			if m != "ultra" && m != "balanced" && m != "quality" {
+				return nil, bus.NewErr(bus.EInvalid, "未知的补帧功耗档位: %s(仅支持 ultra / balanced / quality)", v)
+			}
+			if interp.NormalizeEcoMode(p.InterpEcoMode) != m {
+				interpEcoChanged = true
+			}
+			p.InterpEcoMode = m
+		}
+		if v, ok := s["interp_skip_4k"].(bool); ok {
+			if p.InterpSkip4K != v {
+				interpEcoChanged = true
+			}
+			p.InterpSkip4K = v
+		}
+		if v, ok := s["interp_pause_shader"].(bool); ok {
+			if p.InterpPauseShader != v {
+				interpEcoChanged = true
+			}
+			p.InterpPauseShader = v
+		}
 		/* ★ 观看阈值。**拒而不是夹** —— 静默夹紧的话用户设 10% 看到的是
 		   「已保存」,实际生效 50%。
 		   ★ 下限 50 不是随手定的:再低就不是「看完」,看一半退出会被标已看完,
@@ -454,6 +484,9 @@ func registerPrefsCommands(version string) {
 			if cur, _ := curShader.Load().(string); cur != "" && cur != "off" {
 				applySavedShader(cur)
 			}
+		}
+		if interpEcoChanged && interp.IsAndroid && hasActiveMpv() && curInterpMounted() {
+			applySavedInterp(currentInterpLevel())
 		}
 		return p, nil
 	})

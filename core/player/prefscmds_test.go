@@ -282,3 +282,38 @@ func TestShaderTierPrefs(t *testing.T) {
 		t.Fatal("非法 shader_tier=ultra 应被拒绝")
 	}
 }
+
+func TestInterpEcoPrefs(t *testing.T) {
+	setup(t)
+	r := call(t, 601, "player.getPlaybackPrefs", nil)
+	if !r.OK {
+		t.Fatal(r.Msg)
+	}
+	var got PlaybackPrefs
+	if err := json.Unmarshal(r.Data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.InterpEcoMode != "balanced" || !got.InterpSkip4K || !got.InterpPauseShader {
+		t.Fatalf("补帧省电默认值不对: %+v", got)
+	}
+	r = call(t, 602, "player.setPlaybackPrefs", map[string]any{
+		"settings": map[string]any{
+			"interp_eco_mode":     "ultra",
+			"interp_skip_4k":      false,
+			"interp_pause_shader": false,
+		},
+	})
+	if !r.OK {
+		t.Fatal(r.Msg)
+	}
+	pf := config.Current().PrefsOf()
+	if pf.InterpEcoMode != "ultra" || pf.InterpSkip4K || pf.InterpPauseShader {
+		t.Fatalf("补帧省电设置未持久化: %+v", pf)
+	}
+	r = call(t, 603, "player.setPlaybackPrefs", map[string]any{
+		"settings": map[string]any{"interp_eco_mode": "turbo"},
+	})
+	if r.OK {
+		t.Fatal("非法 interp_eco_mode=turbo 应被拒绝")
+	}
+}

@@ -31,6 +31,17 @@ int lpi_warp(struct lpi_ctx *c, float t, uint8_t *y, uint8_t *uv);
 #define LPI_MIN_WIN_BEST 8
 #define LPI_MIN_WIN_DEF  16
 #define LPI_MIN_WIN_WORST 32
+
+// 功耗上限档位（可通过滤镜选项 eco 或环境变量 LPI_ECO 传入）：
+//   0 = quality（完整上限 R=16/W=8）
+//   1 = balanced（甜点上限 R=8/W=16）
+//   2 = ultra（极省电上限 R=6/W=16）
+enum lpi_eco_mode {
+    LPI_ECO_QUALITY  = 0,
+    LPI_ECO_BALANCED = 1,
+    LPI_ECO_ULTRA    = 2,
+};
+void lpi_eco_caps(int eco, int *max_radius, int *best_win, double *up_ratio);
 void lpi_set_radius(struct lpi_ctx *c, int radius);
 int lpi_radius(struct lpi_ctx *c);
 // 一对相邻源帧的粗略统计。16×9 个块、每块固定取 8×8 个点 —— 和分辨率无关,

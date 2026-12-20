@@ -198,7 +198,7 @@ func registerSubtitleCommands() {
 			"audio-params/channel-count", "audio-params/samplerate",
 			"frame-drop-count", "decoder-frame-drop-count",
 			"demuxer-cache-duration", "avsync", "file-format",
-			"glsl-shaders", "vf",
+			"glsl-shaders", "vf", "interpolation", "tscale",
 			"sub-scale", "sub-pos", "secondary-sub-ass-override", "speed", "volume",
 		} {
 			out[k] = Prop(k)

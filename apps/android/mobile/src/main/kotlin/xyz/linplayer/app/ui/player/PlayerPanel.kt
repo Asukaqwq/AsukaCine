@@ -99,6 +99,7 @@ fun PlayerPanel(
     onSkipChanged: () -> Unit = {},
     showStats: Boolean = false,
     onToggleStats: () -> Unit = {},
+    onInterpChanged: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     val app = LocalApp.current
@@ -213,6 +214,7 @@ fun PlayerPanel(
                                     onPickVersion = onPickVersion,
                                     onSkipChanged = onSkipChanged,
                                     onToggleStats = onToggleStats,
+                                    onInterpChanged = onInterpChanged,
                                     onOpenPlugin = { pKind -> onOpen(pKind) },
                                 )
                                 "audio" -> AudioTabContent(app, scope, itemId, exo)
@@ -251,11 +253,13 @@ private fun VideoTabContent(
     onPickVersion: (String) -> Unit,
     onSkipChanged: () -> Unit,
     onToggleStats: () -> Unit,
+    onInterpChanged: () -> Unit,
     onOpenPlugin: (String) -> Unit,
 ) {
     var skipIntro by remember { mutableStateOf(false) }
     var skipOutro by remember { mutableStateOf(false) }
     var skipAuto by remember { mutableStateOf(false) }
+    var interpEcoMode by remember(itemId, exo) { mutableStateOf("balanced") }
     var introEnd by remember(itemId) { mutableStateOf(0) }
     var outroLen by remember(itemId) { mutableStateOf(0) }
     var versions by remember(itemId) { mutableStateOf<List<Triple<String, String?, String>>>(emptyList()) }
@@ -269,6 +273,7 @@ private fun VideoTabContent(
         skipIntro = pf.bool("skip_intro")
         skipOutro = pf.bool("skip_outro")
         skipAuto = pf.bool("skip_auto")
+        interpEcoMode = pf.str("interp_eco_mode")?.ifBlank { "balanced" } ?: "balanced"
 
         val sr = runCatching { app.call("player.getSkipRange", args("item_id" to itemId)) }.getOrNull().obj()
         val r = sr?.get("range").obj()
@@ -462,9 +467,77 @@ private fun VideoTabContent(
             }
         }
 
-        // 7) 画面增强 & 补帧（仅 mpv 内核）
-        if (exo == null && (shaders.isNotEmpty() || interps.isNotEmpty())) {
+        // 7) 补帧省电策略 & 画面增强（仅 mpv 内核；补帧优先置前）
+        if (exo == null && (interps.isNotEmpty() || shaders.isNotEmpty())) {
             item("div_enh") { DrawerLine() }
+            if (interps.isNotEmpty()) {
+                item("interps") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("视频补帧", color = Color.White.copy(alpha = 0.56f), fontSize = 13.sp)
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            interps.forEach { (id, _, label) ->
+                                val on = id == curInterp
+                                DrawerPillChip(label, on) {
+                                    curInterp = id
+                                    scope.launch {
+                                        val res = runCatching {
+                                            app.call("player.setInterpLevel", args("level" to id, "display_hz" to displayHz.toDouble()))
+                                        }.getOrNull().obj()
+                                        val note = res.str("note")
+                                        when {
+                                            res.bool("reverted") -> app.toast(note ?: "补帧开不了", ToastKind.Error)
+                                            !note.isNullOrBlank() -> {
+                                                curInterp = res.str("level") ?: id
+                                                app.toast(note, ToastKind.Ok)
+                                            }
+                                            id == "mpv_smooth" -> app.toast("已开启原生平滑补帧（零拷贝极省电）", ToastKind.Ok)
+                                            id != "off" -> app.toast("OpenCL 光流已开启（约 1–2 秒生效）", ToastKind.Ok)
+                                        }
+                                        onInterpChanged()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                item("interp_eco") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("补帧功耗档位", color = Color.White.copy(alpha = 0.56f), fontSize = 13.sp)
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(
+                                "ultra" to "极省电",
+                                "balanced" to "均衡省电",
+                                "quality" to "画质优先",
+                            ).forEach { (mode, label) ->
+                                DrawerPillChip(label, interpEcoMode == mode) {
+                                    interpEcoMode = mode
+                                    scope.launch {
+                                        runCatching {
+                                            app.call("player.setPlaybackPrefs", args("interp_eco_mode" to mode))
+                                        }.onSuccess {
+                                            onInterpChanged()
+                                        }.onFailure { app.report(it) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item("match_fps") {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                VidHubSwitchRow("屏幕刷新率自适应", xyz.linplayer.app.data.UiPrefs.matchFrameRate.value) {
+                    xyz.linplayer.app.data.UiPrefs.setMatchFrameRate(ctx, it)
+                    onInterpChanged()
+                    app.toast(if (it) "已开启屏幕刷新率自适应" else "已关闭刷新率自适应", ToastKind.Ok)
+                }
+            }
             if (shaders.isNotEmpty()) {
                 item("shaders") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -483,31 +556,6 @@ private fun VideoTabContent(
                                         if (res.bool("reverted")) {
                                             app.toast(res.str("note") ?: "这档在当前设备上跑不起来", ToastKind.Error)
                                         }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if (interps.isNotEmpty()) {
-                item("interps") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("视频补帧", color = Color.White.copy(alpha = 0.56f), fontSize = 13.sp)
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            interps.forEach { (id, _, label) ->
-                                val on = id == curInterp
-                                DrawerPillChip(label, on) {
-                                    curInterp = id
-                                    scope.launch {
-                                        val res = runCatching {
-                                            app.call("player.setInterpLevel", args("level" to id, "display_hz" to displayHz.toDouble()))
-                                        }.getOrNull().obj()
-                                        if (res.bool("reverted")) app.toast(res.str("note") ?: "补帧开不了", ToastKind.Error)
-                                        else if (id != "off") app.toast("补帧已开启，光流启动需要一两秒", ToastKind.Ok)
                                     }
                                 }
                             }

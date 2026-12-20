@@ -100,6 +100,38 @@ int main(void) {
     lpi_pair_stats(a, W, b, W, 80, 40, &st);  // 比 16×9 块还小
     check("画面太小分不出块 → 不判为按住(照常补)", lpi_is_duplicate(&st), false, st);
 
+    printf("\n功耗档位上限:\n");
+    int mr = 0, bw = 0;
+    double ur = 0;
+    lpi_eco_caps(LPI_ECO_ULTRA, &mr, &bw, &ur);
+    if (mr != 6 || bw != 16 || ur != 0.25) {
+        printf("  ✗ ultra 上限错误 (mr=%d bw=%d ur=%.2f)\n", mr, bw, ur);
+        fails++;
+    } else {
+        printf("  ✓ ultra (R=%d W=%d up=%.2f)\n", mr, bw, ur);
+    }
+    lpi_eco_caps(LPI_ECO_BALANCED, &mr, &bw, &ur);
+    if (mr != 8 || bw != 16 || ur != 0.35) {
+        printf("  ✗ balanced 上限错误 (mr=%d bw=%d ur=%.2f)\n", mr, bw, ur);
+        fails++;
+    } else {
+        printf("  ✓ balanced (R=%d W=%d up=%.2f)\n", mr, bw, ur);
+    }
+    lpi_eco_caps(LPI_ECO_QUALITY, &mr, &bw, &ur);
+    if (mr != LPI_RADIUS_MAX || bw != LPI_MIN_WIN_BEST || ur != 0.50) {
+        printf("  ✗ quality 上限错误 (mr=%d bw=%d ur=%.2f)\n", mr, bw, ur);
+        fails++;
+    } else {
+        printf("  ✓ quality (R=%d W=%d up=%.2f)\n", mr, bw, ur);
+    }
+    lpi_eco_caps(99, &mr, &bw, &ur);
+    if (mr != LPI_RADIUS_MAX || bw != LPI_MIN_WIN_BEST || ur != 0.50) {
+        printf("  ✗ 越界档位未回落 quality (mr=%d bw=%d ur=%.2f)\n", mr, bw, ur);
+        fails++;
+    } else {
+        printf("  ✓ 越界档位安全回落 quality\n");
+    }
+
     free(a);
     free(b);
     printf("\n%s\n", fails ? "有用例失败" : "全部通过");

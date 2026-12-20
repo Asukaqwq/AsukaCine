@@ -12,6 +12,12 @@ import (
 	"unsafe"
 )
 
+// IsAndroid 当前是否为安卓构建。
+const IsAndroid = false
+
+// SetEcoMode 桌面端不使用安卓 OpenCL 滤镜环境变量。
+func SetEcoMode(string) {}
+
 // Supported 这个平台有补帧。
 const Supported = true
 

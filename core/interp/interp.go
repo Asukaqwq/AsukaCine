@@ -67,6 +67,31 @@ type algo struct {
 // NativeSmoothID mpv 原生 GPU 时域平滑补帧档位（免下载运行库，零伪影，适配任意分辨率与高刷显示器）。
 const NativeSmoothID = "mpv_smooth"
 
+// NormalizeEcoMode 规范化安卓端补帧功耗档位，非法或空值回落到 "balanced"。
+func NormalizeEcoMode(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "ultra":
+		return "ultra"
+	case "quality":
+		return "quality"
+	default:
+		return "balanced"
+	}
+}
+
+// EcoModeLevel 将功耗档位映射为滤镜环境变量 LPI_ECO 的整数码：
+// 0 = quality（画质优先），1 = balanced（均衡省电，默认），2 = ultra（极省电）。
+func EcoModeLevel(s string) int {
+	switch NormalizeEcoMode(s) {
+	case "quality":
+		return 0
+	case "ultra":
+		return 2
+	default:
+		return 1
+	}
+}
+
 // Levels 全部档位。平台不支持时只有「关闭」。
 func Levels() []Level {
 	out := []Level{

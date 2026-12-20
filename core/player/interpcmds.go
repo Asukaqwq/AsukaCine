@@ -46,6 +46,8 @@ type InterpState struct {
 	// Backend 现在补帧走哪条:"trt"(N 卡加速包 + 引擎都就绪)/ "dml" / 安卓为空
 	Backend   string  `json:"backend,omitempty"`
 	DisplayHz float64 `json:"display_hz,omitempty"`
+	// EcoMode 安卓端当前补帧功耗档位:"ultra" / "balanced" / "quality"
+	EcoMode string `json:"eco_mode,omitempty"`
 	// Current 当前生效(或已记住)的档位 id,含自定义目标帧率如 "drba_fps120" / "rife_fps60"
 	Current string `json:"current,omitempty"`
 	// TRT 只有 N 卡才给;A 卡 / I 卡为 null,界面上不提这件事
@@ -159,6 +161,31 @@ func rememberInterp(level string) {
 	}
 }
 
+// applyAndroidRenderEco 安卓端补帧时切换低开销 GLES 渲染参数，降低 48/72fps 下像素填充与抖动消耗。
+func applyAndroidRenderEco(on bool) {
+	if !interp.IsAndroid {
+		return
+	}
+	if on {
+		setProp("dscale", "bilinear")
+		setProp("dither-depth", "no")
+		setProp("deband", "no")
+		setProp("correct-downscaling", "no")
+	} else {
+		setProp("dscale", "mitchell")
+		setProp("dither-depth", "auto")
+	}
+}
+
+// videoHeight 当前视频真实高度（取 video-params/h 与 dheight 的较大值）。
+func videoHeight() float64 {
+	h := propF("video-params/h")
+	if d := propF("dheight"); d > h {
+		h = d
+	}
+	return h
+}
+
 // interpOff 撤掉滤镜并恢复正常同步与硬解模式。vf / interpolation 会跨文件粘连,关的时候必须真的清掉。
 func interpOff() {
 	interpGen.Add(1)
@@ -168,6 +195,10 @@ func interpOff() {
 	setProp("tscale-clamp", "0.0")
 	setProp("video-sync", "audio")
 	setProp("hr-seek-framedrop", "yes")
+	if interp.IsAndroid {
+		setProp("override-display-fps", "0")
+		applyAndroidRenderEco(false)
+	}
 	hw := config.Current().PrefsOf().Hwdec
 	if hw != "" {
 		setProp("hwdec", hw)
@@ -181,12 +212,34 @@ func mountInterp(level string) string {
 	if err != nil {
 		return err.Error()
 	}
-	// 原生 mpv GPU 时域平滑补帧：tscale-clamp=1.0 夹紧 catmull_rom 负瓣，防止硬切镜与亮暗突变振铃闪屏。
+	// 原生 mpv GPU 时域平滑补帧：桌面端维持 catmull_rom + tscale-clamp=1.0；
+	// 安卓端额外同步真实刷新率 override-display-fps，且省电/均衡档走极轻 2 帧 oversample + GLES 减负。
 	if spec.Algo == "mpv" {
 		interpGen.Add(1)
 		setProp("vf", "")
 		setProp("hr-seek-framedrop", "yes")
 		setProp("video-sync", "display-resample")
+		if interp.IsAndroid {
+			if hz := interp.DisplayHz(); hz > 0 {
+				setProp("override-display-fps", fmt.Sprintf("%.3f", hz))
+			} else {
+				setProp("override-display-fps", "0")
+			}
+			eco := interp.NormalizeEcoMode(config.Current().PrefsOf().InterpEcoMode)
+			if eco == "quality" {
+				setProp("tscale", "catmull_rom")
+				setProp("tscale-clamp", "1.0")
+				applyAndroidRenderEco(false)
+			} else {
+				setProp("tscale", "oversample")
+				setProp("tscale-clamp", "0.0")
+				applyAndroidRenderEco(true)
+			}
+			setProp("interpolation", "yes")
+			curInterp.Store(level)
+			bus.Logf("info", "补帧:安卓开启原生平滑补帧(eco=%s, display_hz=%.2f)", eco, interp.DisplayHz())
+			return ""
+		}
 		setProp("tscale", "catmull_rom")
 		setProp("tscale-clamp", "1.0")
 		setProp("interpolation", "yes")
@@ -208,15 +261,28 @@ func mountInterp(level string) string {
 	if err != nil {
 		return err.Error()
 	}
+	prefs := config.Current().PrefsOf()
+	if interp.IsAndroid && spec.Algo == "ocl" {
+		interp.SetEcoMode(prefs.InterpEcoMode)
+		if prefs.InterpPauseShader {
+			setProp("glsl-shader-opts", "")
+			setProp("glsl-shaders", "")
+			bus.Logf("info", "补帧:已按省电策略自动暂停超分着色器")
+		}
+		applyAndroidRenderEco(interp.EcoModeLevel(prefs.InterpEcoMode) > 0)
+	}
 	takeInterpErr()
 	gen := interpGen.Add(1)
 	// VapourSynth 需要把硬解帧回传给 Python/DirectML/TensorRT，零拷贝 d3d11va 下切 auto-copy；
 	// AI 补帧保持 video-sync=audio 且关 interpolation，避免 display-resample+无插帧 在非整倍刷新率下强行重复/丢弃帧导致画面闪烁。
-	if config.Current().PrefsOf().Hwdec != "no" {
+	if prefs.Hwdec != "no" {
 		setProp("hwdec", "auto-copy")
 	}
 	setProp("interpolation", "no")
 	setProp("video-sync", "audio")
+	if interp.IsAndroid {
+		setProp("override-display-fps", "0")
+	}
 	// 不设成 no 的话 seek 之后画面和时间轴会错开一段(mpv_PlayKit #123 里的配置)
 	setProp("hr-seek-framedrop", "no")
 	if spec.Algo == "fxfg" || spec.Algo == "fxfgp" {
@@ -303,6 +369,10 @@ func guardInterp(gen int64, level string, spec interp.Spec) {
 		if src <= 0 {
 			continue // 文件还没装好
 		}
+		if interp.IsAndroid && spec.Algo == "ocl" && config.Current().PrefsOf().InterpSkip4K && videoHeight() > 1152 {
+			fallbackToSmooth(gen, level, "高分辨率片源（>1080p）已自动切为零拷贝原生平滑以降低功耗")
+			return
+		}
 		if why := interp.WhyNot(spec, src, interp.DisplayHz()); why != "" {
 			// 这一片不该补:撤掉但**不改记住的档位**,下一集照样挂回来
 			revertInterp(gen, level, why+",这一集先不补帧")
@@ -360,6 +430,20 @@ func (c *dropCounter) add(now float64) float64 {
 	return c.carry + now
 }
 
+// fallbackToSmooth 4K 等场景原子回退为零拷贝原生平滑补帧，不覆盖持久化的 InterpLevel。
+func fallbackToSmooth(gen int64, level, note string) {
+	if !interpGen.CompareAndSwap(gen, gen+1) {
+		return
+	}
+	setProp("vf", "")
+	if hw := config.Current().PrefsOf().Hwdec; hw != "" {
+		setProp("hwdec", hw)
+	}
+	_ = mountInterp(interp.NativeSmoothID)
+	bus.Logf("info", "补帧:%s 回退原生平滑 —— %s", level, note)
+	bus.Emit("player.interpReverted", InterpApplied{Level: interp.NativeSmoothID, Reverted: true, Note: note}, "")
+}
+
 // revertInterp 闸撤档。代数不对说明用户已经换了档,什么都不做。
 func revertInterp(gen int64, level, note string) {
 	if !interpGen.CompareAndSwap(gen, gen+1) {
@@ -371,6 +455,10 @@ func revertInterp(gen int64, level, note string) {
 	setProp("tscale-clamp", "0.0")
 	setProp("video-sync", "audio")
 	setProp("hr-seek-framedrop", "yes")
+	if interp.IsAndroid {
+		setProp("override-display-fps", "0")
+		applyAndroidRenderEco(false)
+	}
 	if hw := config.Current().PrefsOf().Hwdec; hw != "" {
 		setProp("hwdec", hw)
 	}
@@ -397,6 +485,10 @@ func applySavedInterp(level string) {
 		return
 	}
 	if spec.Algo == "mpv" || !interp.NeedsRuntime {
+		if interp.IsAndroid && spec.Algo == "ocl" && config.Current().PrefsOf().InterpSkip4K && videoHeight() > 1152 {
+			_ = mountInterp(interp.NativeSmoothID)
+			return
+		}
 		if why := mountInterp(level); why != "" {
 			interpOff()
 			bus.Logf("warn", "记住的补帧档位 %s 挂不上:%s", level, why)
@@ -434,6 +526,15 @@ func noteDisplayHz(a map[string]any) {
 }
 
 func registerInterp() {
+	bus.Register("player.setDisplayHz", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+		noteDisplayHz(a)
+		hz := interp.DisplayHz()
+		if interp.IsAndroid && hasActiveMpv() && currentInterpLevel() == interp.NativeSmoothID && hz > 0 {
+			setProp("override-display-fps", fmt.Sprintf("%.3f", hz))
+		}
+		return map[string]any{"display_hz": hz}, nil
+	})
+
 	bus.Register("player.interpLevels", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		noteDisplayHz(a)
 		st := InterpState{Supported: interp.Supported, Installed: !interp.NeedsRuntime || interp.Installed(),
@@ -445,13 +546,20 @@ func registerInterp() {
 			st.Reason = "这个平台还没有补帧"
 			return st, nil
 		}
+		openclOK := true
 		name, _, err := interp.Device()
 		if err != nil {
-			st.Supported, st.Reason = false, err.Error()
-			return st, nil
+			if !interp.IsAndroid {
+				st.Supported, st.Reason = false, err.Error()
+				return st, nil
+			}
+			openclOK = false
+			st.Reason = err.Error()
+		} else {
+			st.GPU = name
 		}
-		st.GPU = name
 		st.DisplayHz = interp.DisplayHz()
+		st.EcoMode = interp.NormalizeEcoMode(config.Current().PrefsOf().InterpEcoMode)
 		if interp.NeedsRuntime {
 			st.Backend = "dml"
 			if interp.TRTReady() {
@@ -471,6 +579,9 @@ func registerInterp() {
 		st.Current = cur
 		src, hz := propF("container-fps"), interp.DisplayHz()
 		for _, l := range interp.Levels() {
+			if !openclOK && l.ID != "off" && l.ID != interp.NativeSmoothID {
+				continue
+			}
 			one := InterpLevel{ID: l.ID, Name: l.Name, Group: l.Group, Multi: l.Multi, Selected: l.ID == cur,
 				FPS: interp.FPSNote(l.Multi, src)}
 			if spec, err := interp.SpecOf(l.ID); err == nil && src > 0 {
@@ -495,6 +606,11 @@ func registerInterp() {
 		spec, err := interp.SpecOf(level)
 		if err != nil {
 			return nil, bus.NewErr(bus.EInvalid, "%v", err)
+		}
+		if interp.IsAndroid && spec.Algo == "ocl" && config.Current().PrefsOf().InterpSkip4K && videoHeight() > 1152 {
+			note := "高分辨率片源（>1080p）已自动切为零拷贝原生平滑以降低功耗"
+			_ = mountInterp(interp.NativeSmoothID)
+			return InterpApplied{Level: interp.NativeSmoothID, Note: note}, nil
 		}
 		if src := propF("container-fps"); src > 0 {
 			if why := interp.WhyNot(spec, src, interp.DisplayHz()); why != "" {

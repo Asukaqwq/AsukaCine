@@ -1,12 +1,45 @@
 package xyz.linplayer.app.ui.player
 
+import android.os.Build
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import xyz.linplayer.app.core.CorePort
+
+private fun applySurfaceFrameRate(surface: Surface?, fps: Float, enabled: Boolean) {
+    if (surface == null || !surface.isValid) return
+    val useFps = enabled && fps > 1f
+    runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (useFps) {
+                surface.setFrameRate(
+                    fps,
+                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+                )
+            } else {
+                surface.setFrameRate(
+                    0f,
+                    Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+                )
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (useFps) {
+                surface.setFrameRate(fps, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+            } else {
+                surface.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+            }
+        }
+    }
+}
 
 /**
  * 视频层(SPEC §7.2 通道 A)。
@@ -21,7 +54,22 @@ import xyz.linplayer.app.core.CorePort
  * 这是 `SPEC.md` 点名的「安卓端最容易漏的一条」,旧栈就漏着(TODO N5)。
  */
 @Composable
-fun VideoSurface(core: CorePort, m: Modifier = Modifier) {
+fun VideoSurface(
+    core: CorePort,
+    m: Modifier = Modifier,
+    targetFps: Float = 0f,
+    matchFrameRate: Boolean = false,
+) {
+    val activeSurface = remember { mutableStateOf<Surface?>(null) }
+    val fpsState = remember { mutableStateOf(targetFps) }
+    val matchState = remember { mutableStateOf(matchFrameRate) }
+    fpsState.value = targetFps
+    matchState.value = matchFrameRate
+
+    LaunchedEffect(activeSurface.value, targetFps, matchFrameRate) {
+        applySurfaceFrameRate(activeSurface.value, targetFps, matchFrameRate)
+    }
+
     AndroidView(
         modifier = m,
         factory = { ctx ->
@@ -35,10 +83,14 @@ fun VideoSurface(core: CorePort, m: Modifier = Modifier) {
                     }
 
                     override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) {
+                        activeSurface.value = h.surface
+                        applySurfaceFrameRate(h.surface, fpsState.value, matchState.value)
                         core.setSurface(h.surface, w, ht)
                     }
 
                     override fun surfaceDestroyed(h: SurfaceHolder) {
+                        activeSurface.value = null
+                        applySurfaceFrameRate(h.surface, 0f, false)
                         core.setSurface(null, 0, 0)   // ★ 同步阻塞,别挪走
                     }
                 })
@@ -47,5 +99,13 @@ fun VideoSurface(core: CorePort, m: Modifier = Modifier) {
     )
     // Activity 被杀时兜一次:surfaceDestroyed 在正常路径上一定会来,
     // 但「先 lp_set_surface(0) 再销毁」这条顺序不能只指望正常路径(U1.22 判据)
-    DisposableEffect(Unit) { onDispose { Shot.bind(null); core.setSurface(null, 0, 0) } }
+    DisposableEffect(Unit) {
+        onDispose {
+            val s = activeSurface.value
+            activeSurface.value = null
+            applySurfaceFrameRate(s, 0f, false)
+            Shot.bind(null)
+            core.setSurface(null, 0, 0)
+        }
+    }
 }
