@@ -494,6 +494,7 @@ fn patch_home_shelf_posters(
     prio: Priority,
     missing_urls: Vec<(usize, String)>,
 ) {
+    let expected_gen = images::current_generation(Scope::Home);
     let pending: std::sync::Arc<std::sync::Mutex<(Vec<(usize, images::DecodedImage)>, bool)>> =
         std::sync::Arc::new(std::sync::Mutex::new((Vec::new(), false)));
     images::batch_load_for_indices_scoped(
@@ -529,7 +530,7 @@ fn patch_home_shelf_posters(
                     guard.1 = false;
                     std::mem::take(&mut guard.0)
                 };
-                if batch.is_empty() {
+                if batch.is_empty() || images::current_generation(Scope::Home) != expected_gen {
                     return;
                 }
                 let Some(ui) = ui_w.upgrade() else {

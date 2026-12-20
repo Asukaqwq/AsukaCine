@@ -3421,6 +3421,7 @@ fn parse_people(val: Option<&Value>, server: &str) -> (Vec<PersonDto>, Vec<(usiz
 
 fn patch_season_posters(ctx: &AppCtx, urls: Vec<(usize, String)>) {
     let ui_weak = ctx.ui.clone();
+    let expected_gen = images::current_generation(Scope::Detail);
     let pending: Arc<std::sync::Mutex<(Vec<(usize, images::DecodedImage)>, bool)>> =
         Arc::new(std::sync::Mutex::new((Vec::new(), false)));
     images::batch_load_for_indices_scoped(
@@ -3456,7 +3457,7 @@ fn patch_season_posters(ctx: &AppCtx, urls: Vec<(usize, String)>) {
                         g.1 = false;
                         std::mem::take(&mut g.0)
                     };
-                    if batch.is_empty() {
+                    if batch.is_empty() || images::current_generation(Scope::Detail) != expected_gen {
                         return;
                     }
                     let Some(ui) = ui_weak.upgrade() else {
@@ -3550,6 +3551,7 @@ fn patch_episode_thumbs(ctx: &AppCtx, slice_gen: u64, urls: Vec<(usize, String)>
 
 fn patch_people_avatars(ctx: &AppCtx, urls: Vec<(usize, String)>) {
     let ui_weak = ctx.ui.clone();
+    let expected_gen = images::current_generation(Scope::Detail);
     let pending: Arc<std::sync::Mutex<(Vec<(usize, images::DecodedImage)>, bool)>> =
         Arc::new(std::sync::Mutex::new((Vec::new(), false)));
     images::batch_load_for_indices_scoped(
@@ -3585,7 +3587,7 @@ fn patch_people_avatars(ctx: &AppCtx, urls: Vec<(usize, String)>) {
                         g.1 = false;
                         std::mem::take(&mut g.0)
                     };
-                    if batch.is_empty() {
+                    if batch.is_empty() || images::current_generation(Scope::Detail) != expected_gen {
                         return;
                     }
                     let Some(ui) = ui_weak.upgrade() else {

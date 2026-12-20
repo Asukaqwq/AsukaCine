@@ -136,6 +136,10 @@ impl VideoSurfaceHost {
         self.video_hwnd
     }
 
+    pub fn parent_hwnd(&self) -> isize {
+        self.parent
+    }
+
     pub fn sync_bounds(&self, x: i32, y: i32, w: i32, h: i32) {
         if self.video_hwnd != 0 {
             let next = (x, y, w.max(1), h.max(1));

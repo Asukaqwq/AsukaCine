@@ -1701,8 +1701,9 @@ export component DetailPage inherits Rectangle {
                 }
                 ResponsivePosterGrid {
                     items: root.collection-movies;
-                    viewport-top: detail-scroll.vis-top;
-                    viewport-bottom: detail-scroll.vis-bottom;
+                    viewport-top: root.collection-movies.length > 48 ? detail-scroll.vis-top : 0px;
+                    viewport-bottom: root.collection-movies.length > 48 ? detail-scroll.vis-bottom : 0px;
+                    grid-offset-y: 620px;
                     scrolling: detail-scroll.is-scrolling;
                     open-item(id) => { root.open-item(id); }
                     play-item(id) => { root.play-episode(id); }
@@ -1720,8 +1721,9 @@ export component DetailPage inherits Rectangle {
                 }
                 ResponsivePosterGrid {
                     items: root.collection-series;
-                    viewport-top: detail-scroll.vis-top;
-                    viewport-bottom: detail-scroll.vis-bottom;
+                    viewport-top: root.collection-series.length > 48 ? detail-scroll.vis-top : 0px;
+                    viewport-bottom: root.collection-series.length > 48 ? detail-scroll.vis-bottom : 0px;
+                    grid-offset-y: 620px;
                     scrolling: detail-scroll.is-scrolling;
                     open-item(id) => { root.open-item(id); }
                     play-item(id) => { root.play-episode(id); }

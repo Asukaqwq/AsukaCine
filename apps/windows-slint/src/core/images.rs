@@ -472,6 +472,25 @@ impl ImageScheduler {
         }
     }
 
+    fn trim_memory_cache(&self, max_bytes: usize) {
+        if let Ok(mut st) = self.state.lock() {
+            while st.mem_bytes > max_bytes && !st.entries.is_empty() {
+                if let Some(oldest_key) = st
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, (_, t))| *t)
+                    .map(|(k, _)| k.clone())
+                {
+                    if let Some((evicted, _)) = st.entries.remove(&oldest_key) {
+                        st.mem_bytes = st.mem_bytes.saturating_sub(evicted.byte_len());
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
     fn insert_entry_locked(st: &mut SchedulerState, key: String, img: DecodedImage) {
         let new_bytes = img.byte_len();
         if let Some((old, _)) = st.entries.remove(&key) {
@@ -774,14 +793,13 @@ impl ImageScheduler {
                     let listeners = {
                         let mut st = self.state.lock().unwrap();
                         st.in_progress.remove(&item.cache_key);
-                        Self::insert_entry_locked(&mut st, item.cache_key.clone(), img.clone());
-                        if is_raw {
-                            Self::insert_entry_locked(
-                                &mut st,
-                                format!("{}#raw", item.canon_url),
-                                img.clone(),
-                            );
-                        }
+                        // raw 图只按 canon_url#raw 存一份（lookup_best_locked 最先查 #raw），避免重复计费缩水缓存
+                        let store_key = if is_raw {
+                            format!("{}#raw", item.canon_url)
+                        } else {
+                            item.cache_key.clone()
+                        };
+                        Self::insert_entry_locked(&mut st, store_key, img.clone());
                         st.inflight.remove(&item.cache_key).unwrap_or_default()
                     };
                     for l in listeners {
@@ -870,14 +888,12 @@ impl ImageScheduler {
                         if !cache_hit {
                             self.record_network_miss_locked(&mut st);
                         }
-                        Self::insert_entry_locked(&mut st, item.cache_key.clone(), img.clone());
-                        if is_raw {
-                            Self::insert_entry_locked(
-                                &mut st,
-                                format!("{}#raw", item.canon_url),
-                                img.clone(),
-                            );
-                        }
+                        let store_key = if is_raw {
+                            format!("{}#raw", item.canon_url)
+                        } else {
+                            item.cache_key.clone()
+                        };
+                        Self::insert_entry_locked(&mut st, store_key, img.clone());
                         st.inflight.remove(&item.cache_key).unwrap_or_default()
                     };
                     for l in listeners {
@@ -1144,6 +1160,11 @@ pub fn set_origin_alias(active_server: &str, canonical_server: &str) {
 /// 清空前端进程内解码图片与负缓存（在设置页点击「清除缓存」时与核心层磁盘缓存同步清空）。
 pub fn clear_memory_cache() {
     scheduler().clear_memory_cache();
+}
+
+/// 隐藏到托盘或看片期间按 LRU 裁剪前端已解码 RGBA 缓存（磁盘 L2 仍在，恢复时秒重建）。
+pub fn trim_memory_cache(max_bytes: usize) {
+    scheduler().trim_memory_cache(max_bytes);
 }
 
 /// 查内存缓存（支持精确/高档位复用，以及低档位零闪烁预览）。
@@ -1569,6 +1590,8 @@ fn fetch_once_conn(
         return FetchOutcome::Failed;
     }
 
+    // 限制同时解码/缩放并发度为 4，防止 14 个工作线程并发硬解+CatmullRom 缩放造成 CPU 尖峰
+    let _decode_guard = acquire_decode_slot();
     let Ok(mut dyn_img) = image::load_from_memory(&bytes) else {
         return FetchOutcome::Failed;
     };
@@ -1591,13 +1614,36 @@ fn fetch_once_conn(
         dyn_img = dyn_img.resize_exact(new_w, target_h, image::imageops::FilterType::CatmullRom);
     }
     let (w, h) = dyn_img.dimensions();
-    let rgba = dyn_img.to_rgba8();
+    let rgba = dyn_img.into_rgba8();
     let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba.as_raw(), w, h);
     FetchOutcome::Ok {
         img: DecodedImage { buf },
         cache_hit,
         is_raw,
     }
+}
+
+struct DecodeSlotGuard(&'static (Mutex<usize>, Condvar));
+
+impl Drop for DecodeSlotGuard {
+    fn drop(&mut self) {
+        let (lock, cv) = self.0;
+        let mut active = lock.lock().unwrap();
+        *active = active.saturating_sub(1);
+        cv.notify_one();
+    }
+}
+
+fn acquire_decode_slot() -> DecodeSlotGuard {
+    static SEM: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
+    let sem = SEM.get_or_init(|| (Mutex::new(0), Condvar::new()));
+    let (lock, cv) = sem;
+    let mut active = lock.lock().unwrap();
+    while *active >= 4 {
+        active = cv.wait(active).unwrap();
+    }
+    *active += 1;
+    DecodeSlotGuard(sem)
 }
 
 fn pct_encode(s: &str) -> String {

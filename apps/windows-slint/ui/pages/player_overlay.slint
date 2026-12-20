@@ -3072,9 +3072,6 @@ export component PlayerOverlayWindow inherits Window {
                     mouse-cursor: root.duration-secs > 0 ? pointer : default;
                     clicked => {
                         root.pointer-activity();
-                        if root.duration-secs > 0 {
-                            root.seek(clamp(self.mouse-x / self.width, 0, 1) * root.duration-secs);
-                        }
                     }
                     moved => {
                         root.pointer-activity();
@@ -3086,6 +3083,10 @@ export component PlayerOverlayWindow inherits Window {
                         if ev.kind == PointerEventKind.move {
                             root.pointer-activity();
                         } else if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                            root.pointer-activity();
+                            if root.duration-secs > 0 {
+                                root.seek(clamp(self.mouse-x / self.width, 0, 1) * root.duration-secs);
+                            }
                             root.set-seek-dragging(true);
                         } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
                             root.set-seek-dragging(false);

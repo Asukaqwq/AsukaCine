@@ -508,14 +508,14 @@ pub fn open_view(ctx: &AppCtx, parent_id: String, sort_by: String) {
                         {
                             metacache::put(&fk, fresh.clone());
                             if fresh != old_v {
-                                let same_view = c_bg
-                                    .ui
-                                    .upgrade()
-                                    .map(|u| u.get_library_active_view().as_str() == pid_bg)
-                                    .unwrap_or(false);
-                                if same_view {
-                                    apply_filters_to_ui(&c_bg, &fresh);
-                                }
+                                let ui_w = c_bg.ui.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(ui) = ui_w.upgrade() {
+                                        if ui.get_library_active_view().as_str() == pid_bg {
+                                            apply_filters_to_ui(&c_bg, &fresh);
+                                        }
+                                    }
+                                });
                             }
                         }
                     });
@@ -729,43 +729,39 @@ pub fn query_page(
                             if fresh != old_v
                                 && images::current_generation(Scope::Library) == lib_gen
                             {
-                                // 仅当用户还未翻到第 2 页以上时平滑更新首屏，避免打断下翻滚动位置
-                                let still_page0 = c_bg
-                                    .ui
-                                    .upgrade()
-                                    .map(|u| u.get_library_items().row_count() <= 48)
-                                    .unwrap_or(false);
-                                if still_page0 {
-                                    let total = fresh
-                                        .get("total")
-                                        .or_else(|| fresh.get("total_count"))
-                                        .and_then(Value::as_i64)
-                                        .unwrap_or(0) as i32;
-                                    let (its, u) = json_array_to_media_items(&fresh, &s_bg.server, false);
-                                    let loaded = its.len() as i32;
-                                    let eff_total = if total > 0 { total } else { loaded };
-                                    let (prefilled, missing_urls) =
-                                        split_prefilled_posters(its, u, 450);
-                                    let ui_weak = c_bg.ui.clone();
-                                    let _ = slint::invoke_from_event_loop(move || {
-                                        if let Some(ui) = ui_weak.upgrade() {
+                                // 仅当用户还未翻到第 2 页以上时平滑更新首屏（必须在 UI 线程升级 Weak<MainWindow>）
+                                let total = fresh
+                                    .get("total")
+                                    .or_else(|| fresh.get("total_count"))
+                                    .and_then(Value::as_i64)
+                                    .unwrap_or(0) as i32;
+                                let (its, u) = json_array_to_media_items(&fresh, &s_bg.server, false);
+                                let loaded = its.len() as i32;
+                                let eff_total = if total > 0 { total } else { loaded };
+                                let (prefilled, missing_urls) =
+                                    split_prefilled_posters(its, u, 450);
+                                let ui_weak = c_bg.ui.clone();
+                                let c_patch = c_bg.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(ui) = ui_weak.upgrade() {
+                                        if ui.get_library_items().row_count() <= 48 {
                                             ui.set_library_items(build_prefilled_model(prefilled));
                                             ui.set_library_total_count(eff_total.max(loaded));
                                             ui.set_library_can_load_more(loaded > 0 && loaded < eff_total);
+                                            if !missing_urls.is_empty() {
+                                                patch_model_poster_scoped(
+                                                    c_patch.ui.clone(),
+                                                    Scope::Library,
+                                                    Priority::Primary,
+                                                    missing_urls,
+                                                    &c_patch.core,
+                                                    450,
+                                                    |ui| ui.get_library_items(),
+                                                );
+                                            }
                                         }
-                                    });
-                                    if !missing_urls.is_empty() {
-                                        patch_model_poster_scoped(
-                                            c_bg.ui.clone(),
-                                            Scope::Library,
-                                            Priority::Primary,
-                                            missing_urls,
-                                            &c_bg.core,
-                                            450,
-                                            |ui| ui.get_library_items(),
-                                        );
                                     }
-                                }
+                                });
                             }
                         }
                     });

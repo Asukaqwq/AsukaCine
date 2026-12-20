@@ -67,6 +67,7 @@ pub struct AppCtx {
     pub is_admin: Arc<RwLock<bool>>,
     pub can_download: Arc<RwLock<bool>>,
     pub context_target: Arc<RwLock<ContextTarget>>,
+    pub main_visible: Arc<std::sync::atomic::AtomicBool>,
     pub app_version: String,
 }
 
@@ -1130,6 +1131,7 @@ pub fn patch_model_poster_scoped<F>(
     F: Fn(&MainWindow) -> ModelRc<MediaItemData> + Send + Sync + 'static,
 {
     let getter = Arc::new(get_model);
+    let expected_gen = images::current_generation(scope);
     // 同帧合批队列：快通道并发命中磁盘缓存时，把同帧到达的多张封面合并在一次 UI 事件循环回调里批量写入 VecModel，
     // 避免滚屏翻页瞬间连续唤醒 48 次事件循环打断 180Hz 帧节奏；慢速单张回源仍保持 0ms 零延迟上屏。
     let pending: Arc<std::sync::Mutex<(Vec<(usize, images::DecodedImage)>, bool)>> =
@@ -1168,7 +1170,7 @@ pub fn patch_model_poster_scoped<F>(
                         guard.1 = false;
                         std::mem::take(&mut guard.0)
                     };
-                    if batch.is_empty() {
+                    if batch.is_empty() || images::current_generation(scope) != expected_gen {
                         return;
                     }
                     let Some(ui) = ui_weak.upgrade() else {

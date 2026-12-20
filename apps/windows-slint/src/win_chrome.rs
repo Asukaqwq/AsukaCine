@@ -599,25 +599,38 @@ fn is_rect_fullscreen(hwnd: HWND) -> bool {
     rc.left <= m.left && rc.top <= m.top && rc.right >= m.right && rc.bottom >= m.bottom
 }
 
+static HIGH_RES_TIMER_ON: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// 将 Windows 系统定时器精度提高到 1ms（默认 15.625ms 会把 Slint 高刷 180Hz/5ms 帧调度节流成 ~30-60fps），
-/// 退出时通过 Drop 自动调用 `timeEndPeriod(1)` 归还系统功耗。
-pub struct HighResTimerGuard {
-    active: bool,
-}
+/// 退出时通过 Drop 自动调用 `timeEndPeriod(1)` 归还系统功耗；支持托盘/隐藏态按需释放。
+pub struct HighResTimerGuard;
 
 impl Drop for HighResTimerGuard {
     fn drop(&mut self) {
-        if self.active {
+        set_high_res_timer(false);
+    }
+}
+
+pub fn set_high_res_timer(enabled: bool) {
+    if enabled {
+        if !HIGH_RES_TIMER_ON.swap(true, std::sync::atomic::Ordering::SeqCst) {
             unsafe {
-                let _ = timeEndPeriod(1);
+                if timeBeginPeriod(1) != 0 {
+                    HIGH_RES_TIMER_ON.store(false, std::sync::atomic::Ordering::SeqCst);
+                }
             }
+        }
+    } else if HIGH_RES_TIMER_ON.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        unsafe {
+            let _ = timeEndPeriod(1);
         }
     }
 }
 
 pub fn enable_high_res_timer() -> HighResTimerGuard {
-    let ok = unsafe { timeBeginPeriod(1) == 0 };
-    HighResTimerGuard { active: ok }
+    set_high_res_timer(true);
+    HighResTimerGuard
 }
 
 fn mark_caption_drag(key: isize) {

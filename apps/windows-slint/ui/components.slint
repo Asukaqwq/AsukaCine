@@ -131,12 +131,11 @@ export component CinemaPlayButton inherits Rectangle {
             : (root.force-dark-hero
                 ? (ta.pressed ? #C8C8CE : (ta.has-hover ? #F0F0F5 : #FFFFFF))
                 : (ta.pressed ? Theme.primary-hover : (ta.has-hover ? Theme.primary-hover : Theme.primary-bg)));
-        drop-shadow-blur: ta.pressed ? 4px : (ta.has-hover ? 20px : 8px);
-        drop-shadow-offset-y: ta.pressed ? 1px : (ta.has-hover ? 6px : 2px);
+        drop-shadow-blur: 10px;
+        drop-shadow-offset-y: ta.pressed ? 1px : (ta.has-hover ? 5px : 2px);
         drop-shadow-color: Theme.shadow-card;
         animate y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
         animate background { duration: Theme.dur-fast; }
-        animate drop-shadow-blur { duration: 160ms; }
 
         HorizontalLayout {
             padding-left: 20px;
@@ -191,11 +190,11 @@ export component AccentButton inherits Rectangle {
         background: !root.enabled
             ? Theme.surface-pill
             : (ta.pressed ? Theme.primary-hover : (ta.has-hover ? Theme.primary-hover : Theme.primary-bg));
-        drop-shadow-blur: ta.has-hover && root.enabled ? 12px : 0px;
-        drop-shadow-color: Theme.shadow-card;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: ta.has-hover && root.enabled ? Theme.shadow-card : transparent;
         animate y { duration: 140ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
         animate background { duration: Theme.dur-fast; }
-        animate drop-shadow-blur { duration: Theme.dur-fast; }
+        animate drop-shadow-color { duration: Theme.dur-fast; }
 
         HorizontalLayout {
             padding-left: 16px;

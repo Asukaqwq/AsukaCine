@@ -411,7 +411,8 @@ impl MetaCache {
     }
 
     pub fn invalidate_prefix(&self, prefix: &str) {
-        let dir = {
+        let prefix_owned = prefix.to_string();
+        let (dir, removed) = {
             let mut st = self.state.lock().unwrap();
             let removed: Vec<String> = st
                 .mem
@@ -422,29 +423,29 @@ impl MetaCache {
             for k in &removed {
                 st.mem.remove(k);
             }
-            let dir = st.dir.clone();
-            drop(st);
+            (st.dir.clone(), removed)
+        };
+        // 磁盘遍历与反序列化清理移至后台线程，避免 F5 刷新卡顿 UI 主线程
+        std::thread::spawn(move || {
             for k in removed {
                 let _ = fs::remove_file(file_for(&dir, &k));
             }
-            dir
-        };
-        // 同步清掉尚未加载进内存的磁盘同前缀记录
-        if let Ok(rd) = fs::read_dir(&dir) {
-            for ent in rd.flatten() {
-                let p = ent.path();
-                if p.extension().and_then(|s| s.to_str()) != Some("json") {
-                    continue;
-                }
-                if let Ok(raw) = fs::read_to_string(&p) {
-                    if let Ok(rec) = serde_json::from_str::<DiskRecord>(&raw) {
-                        if rec.k.starts_with(prefix) {
-                            let _ = fs::remove_file(&p);
+            if let Ok(rd) = fs::read_dir(&dir) {
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    if p.extension().and_then(|s| s.to_str()) != Some("json") {
+                        continue;
+                    }
+                    if let Ok(raw) = fs::read_to_string(&p) {
+                        if let Ok(rec) = serde_json::from_str::<DiskRecord>(&raw) {
+                            if rec.k.starts_with(&prefix_owned) {
+                                let _ = fs::remove_file(&p);
+                            }
                         }
                     }
                 }
             }
-        }
+        });
     }
 
     pub fn clear_all(&self) {

@@ -145,6 +145,7 @@ fn run_player_window_mode(core: CoreClient, data_dir: PathBuf, spec_path: PathBu
         is_admin: Arc::new(RwLock::new(false)),
         can_download: Arc::new(RwLock::new(true)),
         context_target: Arc::new(RwLock::new(ContextTarget::default())),
+        main_visible: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         app_version: LP_VERSION.to_string(),
     };
     if spec.mode == "local_file" {
@@ -408,6 +409,7 @@ fn main() -> Result<()> {
         is_admin: Arc::new(RwLock::new(false)),
         can_download: Arc::new(RwLock::new(true)),
         context_target: Arc::new(RwLock::new(ContextTarget::default())),
+        main_visible: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         app_version: LP_VERSION.to_string(),
     };
 
@@ -590,6 +592,10 @@ fn main() -> Result<()> {
                     let _ = c.core.prefs_set_prefs(p);
                 }
                 let _ = ui.hide();
+                c.main_visible.store(false, std::sync::atomic::Ordering::Relaxed);
+                win_chrome::set_high_res_timer(false);
+                crate::core::images::set_active_route("");
+                crate::core::images::trim_memory_cache(16 * 1024 * 1024);
             }
         })
     };
@@ -597,13 +603,18 @@ fn main() -> Result<()> {
     let is_snap = std::env::args().any(|a| a == "--snap-out" || a.starts_with("--snap-out="));
     let _tray_guard = if !is_snap {
         let show_ui = main_ui.as_weak();
+        let show_c = ctx.clone();
         let quit_c = ctx.clone();
         let quit_pc = Arc::clone(&player_ctrl);
         Some(tray::start(
             move || {
                 let ui_w = show_ui.clone();
+                let c_show = show_c.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_w.upgrade() {
+                        c_show.main_visible.store(true, std::sync::atomic::Ordering::Relaxed);
+                        win_chrome::set_high_res_timer(true);
+                        crate::core::images::set_active_route(ui.get_current_route().as_str());
                         let _ = ui.show();
                         win_chrome::restore_and_focus(ui.window());
                     }
@@ -2058,6 +2069,37 @@ fn main() -> Result<()> {
     crate::core::images::set_display_scale(main_ui.window().scale_factor());
     main_ui.invoke_focus_root();
     {
+        let bind_back_nav = |ui: &MainWindow, c_back: AppCtx| {
+            let ui_back = ui.as_weak();
+            win_chrome::set_back_nav_callback(ui.window(), move || {
+                let c_nav = c_back.clone();
+                let ui_nav = ui_back.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let (route, in_person, lib_view, lib_local_dir) = ui_nav
+                        .upgrade()
+                        .map(|u| {
+                            (
+                                u.get_current_route().to_string(),
+                                u.get_search_person_mode(),
+                                u.get_library_active_view().to_string(),
+                                u.get_library_local_dir().to_string(),
+                            )
+                        })
+                        .unwrap_or_default();
+                    if route == "detail" {
+                        detail::go_back(&c_nav);
+                    } else if route == "search" && in_person {
+                        search::clear_person_mode(&c_nav);
+                    } else if route == "library" && !lib_local_dir.is_empty() {
+                        library::local_dir_up(&c_nav);
+                    } else if route == "library" && !lib_view.is_empty() {
+                        library::open_overview(&c_nav);
+                    } else {
+                        c_nav.go_back();
+                    }
+                });
+            });
+        };
         let install_once = |ui: &MainWindow,
                             c_drop: AppCtx,
                             pc_drop: Arc<PlayerController>,
@@ -2085,35 +2127,7 @@ fn main() -> Result<()> {
                 },
             );
             if ok {
-                let ui_back = ui.as_weak();
-                win_chrome::set_back_nav_callback(ui.window(), move || {
-                    let c_nav = c_back.clone();
-                    let ui_nav = ui_back.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        let (route, in_person, lib_view, lib_local_dir) = ui_nav
-                            .upgrade()
-                            .map(|u| {
-                                (
-                                    u.get_current_route().to_string(),
-                                    u.get_search_person_mode(),
-                                    u.get_library_active_view().to_string(),
-                                    u.get_library_local_dir().to_string(),
-                                )
-                            })
-                            .unwrap_or_default();
-                        if route == "detail" {
-                            detail::go_back(&c_nav);
-                        } else if route == "search" && in_person {
-                            search::clear_person_mode(&c_nav);
-                        } else if route == "library" && !lib_local_dir.is_empty() {
-                            library::local_dir_up(&c_nav);
-                        } else if route == "library" && !lib_view.is_empty() {
-                            library::open_overview(&c_nav);
-                        } else {
-                            c_nav.go_back();
-                        }
-                    });
-                });
+                bind_back_nav(ui, c_back);
                 if let Some((wx, wy)) = want_pos {
                     win_chrome::restore_window_pos(ui.window(), wx, wy);
                 }
@@ -2139,6 +2153,7 @@ fn main() -> Result<()> {
                     let _ = slint::invoke_from_event_loop(move || {
                         let done = if let Some(ui) = uw.upgrade() {
                             let ui_weak_max = ui.as_weak();
+                            let c_back = cd.clone();
                             let ok = win_chrome::install_frameless_chrome(
                                 ui.window(),
                                 move |zoomed| {
@@ -2158,6 +2173,7 @@ fn main() -> Result<()> {
                                 },
                             );
                             if ok {
+                                bind_back_nav(&ui, c_back);
                                 crate::core::images::set_display_scale(ui.window().scale_factor());
                                 if let Some((wx, wy)) = want_pos {
                                     win_chrome::restore_window_pos(ui.window(), wx, wy);
@@ -2197,12 +2213,14 @@ fn main() -> Result<()> {
     settings::load(&ctx, LP_VERSION);
     search::load_history(&ctx);
 
-    // 离线下载实时进度轮询（仅在下载页停留、非播放态且存在活跃下载/排队任务时按 800ms 轮询，空闲零开销）
+    // 离线下载实时进度轮询（仅在主窗可见、下载页停留、非播放态且存在活跃任务时按 800ms 轮询，空闲/托盘零开销）
     {
         let c = ctx.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_millis(800));
-            if !downloads::has_active_tasks() {
+            if !c.main_visible.load(std::sync::atomic::Ordering::Relaxed)
+                || !downloads::has_active_tasks()
+            {
                 continue;
             }
             let ui_weak = c.ui.clone();
@@ -2217,16 +2235,20 @@ fn main() -> Result<()> {
         });
     }
 
-    // 自动轮播首页 Hero(每 8 秒轻柔切换,仅在首页且未播放时)
+    // 自动轮播首页 Hero(每 8 秒轻柔切换,仅在主窗可见、首页且未播放时)
     {
         let c = ctx.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_secs(8));
+            if !c.main_visible.load(std::sync::atomic::Ordering::Relaxed) {
+                continue;
+            }
             let ui_weak = c.ui.clone();
             let c2 = c.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
-                    if ui.get_current_route().as_str() == "home"
+                    if c2.main_visible.load(std::sync::atomic::Ordering::Relaxed)
+                        && ui.get_current_route().as_str() == "home"
                         && !ui.get_playing_active()
                         && ui.get_home_hero_count() > 1
                         && ui.get_home_scroll_y() > -280.0

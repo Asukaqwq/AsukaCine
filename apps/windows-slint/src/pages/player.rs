@@ -318,7 +318,11 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
         g.push(child_pid);
     }
     ACTIVE_PLAYER_WINDOWS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    // 打开播放界面后主窗口自动隐藏到后台（仍可通过系统托盘随时手动唤出）
+    // 打开播放界面后主窗口自动隐藏到后台（仍可通过系统托盘随时手动唤出），释放时钟精度与多余纹理内存
+    ctx.main_visible.store(false, std::sync::atomic::Ordering::Relaxed);
+    win_chrome::set_high_res_timer(false);
+    crate::core::images::set_active_route("");
+    crate::core::images::trim_memory_cache(32 * 1024 * 1024);
     if let Some(ui) = ctx.ui.upgrade() {
         let _ = ui.hide();
     } else {
@@ -424,6 +428,9 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
                     crate::pages::detail::apply_playback_ui_patch(&ui, &c2, patch);
                 }
                 if remaining == 0 {
+                    c2.main_visible.store(true, std::sync::atomic::Ordering::Relaxed);
+                    win_chrome::set_high_res_timer(true);
+                    crate::core::images::set_active_route(ui.get_current_route().as_str());
                     let _ = ui.show();
                     win_chrome::restore_and_focus(ui.window());
                     if !exit_ok {
@@ -614,10 +621,47 @@ impl PlayerController {
             });
         }
 
-        // 进度跳转（即时更新进度条与时间戳；拖拽期间 90ms 节流防并发风暴，松手补发最终精确定位）
+        // 进度跳转（即时更新进度条与时间戳；单工作线程合批队列防拖拽乱序与双重 seek 竞态）
+        let abs_seek_queue: Arc<Mutex<(Option<f64>, bool)>> = Arc::new(Mutex::new((None, false)));
+        let enqueue_abs_seek = {
+            let ctx = ctx.clone();
+            let q = Arc::clone(&abs_seek_queue);
+            Arc::new(move |pos: f64| {
+                let start_worker = {
+                    let mut g = q.lock().unwrap();
+                    g.0 = Some(pos);
+                    if !g.1 {
+                        g.1 = true;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if start_worker {
+                    let c = ctx.clone();
+                    let pq = Arc::clone(&q);
+                    std::thread::spawn(move || loop {
+                        let next = {
+                            let mut g = pq.lock().unwrap();
+                            if let Some(p) = g.0.take() {
+                                Some(p)
+                            } else {
+                                g.1 = false;
+                                None
+                            }
+                        };
+                        let Some(p) = next else {
+                            break;
+                        };
+                        let _ = c.core.player_seek(json!({ "pos": p }));
+                    });
+                }
+            })
+        };
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
+            let enqueue = Arc::clone(&enqueue_abs_seek);
             overlay.on_seek(move |sec| {
                 let (clamped_pos, dur, cur_paused, cur_speed, should_send) = {
                     let mut ck = ctrl_c.clock.lock().unwrap();
@@ -646,10 +690,7 @@ impl PlayerController {
                 }
                 if should_send {
                     super::uhd::on_host_control(&ctx, clamped_pos, cur_paused, cur_speed);
-                    let c = ctx.clone();
-                    std::thread::spawn(move || {
-                        let _ = c.core.player_seek(json!({ "pos": clamped_pos }));
-                    });
+                    enqueue(clamped_pos);
                 }
             });
         }
@@ -2198,10 +2239,7 @@ impl PlayerController {
                 }
                 if let Some((pos, paused, speed)) = final_seek {
                     super::uhd::on_host_control(&ctx, pos, paused, speed);
-                    let c = ctx.clone();
-                    std::thread::spawn(move || {
-                        let _ = c.core.player_seek(json!({ "pos": pos }));
-                    });
+                    enqueue_abs_seek(pos);
                 }
             });
         }
@@ -2210,6 +2248,8 @@ impl PlayerController {
         {
             let ctrl_c = Arc::clone(&ctrl);
             let ctx_sub = ctx.clone();
+            let last_paused_snap: std::sync::Mutex<Option<(String, u32, u32, u32, Option<u32>, String, String)>> =
+                std::sync::Mutex::new(None);
             ctx.core.subscribe(move |ev| {
                 if ev.name == "player.interpReverted" {
                     let note = str_field(&ev.data, "note");
@@ -2360,42 +2400,67 @@ impl PlayerController {
                         .map(|t| t.elapsed() >= Duration::from_millis(600))
                         .unwrap_or(true)
                 });
-                let ov_weak = ctrl_c.overlay.clone();
-                let ctrl_sync = Arc::clone(&ctrl_c);
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ov) = ov_weak.upgrade() {
-                        let show_progress = ov.get_bottom_bar_visible() || ov.get_seek_hud_visible();
-                        if show_progress {
-                            if !is_seek_dragging {
-                                ov.set_position_secs(pos as f32);
-                                ov.set_time_text(time_text.into());
-                            }
-                            if (ov.get_buffered_secs() - buffered as f32).abs() > 0.25 {
-                                ov.set_buffered_secs(buffered as f32);
-                            }
-                        }
-                        if (ov.get_duration_secs() - dur as f32).abs() > 0.25 {
-                            ov.set_duration_secs(dur as f32);
-                        }
-                        if ov.get_paused() != paused {
-                            ov.set_paused(paused);
-                        }
-                        if let Some(v) = sync_vol {
-                            if (ov.get_volume() - v as f32).abs() > 0.25 {
-                                ov.set_volume(v as f32);
-                            }
-                        }
-                        if ov.get_top_bar_visible() && ov.get_net_speed_text().as_str() != net_text {
-                            ov.set_net_speed_text(net_text.into());
-                        }
-                        if ov.get_skip_prompt_text().as_str() != skip_label {
-                            ov.set_skip_prompt_text(skip_label.into());
-                        }
-                        if dur_unlocked {
-                            ctrl_sync.sync_skip_ui_to_overlay(&ov);
-                        }
+                let skip_ui_push = if paused && !dur_unlocked && !is_seek_dragging {
+                    let snap = (
+                        cur_item_id.clone(),
+                        (pos as f32).to_bits(),
+                        (dur as f32).to_bits(),
+                        (buffered as f32).to_bits(),
+                        sync_vol.map(|v| (v as f32).to_bits()),
+                        net_text.clone(),
+                        skip_label.clone(),
+                    );
+                    let mut guard = last_paused_snap.lock().unwrap();
+                    if guard.as_ref() == Some(&snap) {
+                        true
+                    } else {
+                        *guard = Some(snap);
+                        false
                     }
-                });
+                } else {
+                    if let Ok(mut guard) = last_paused_snap.lock() {
+                        *guard = None;
+                    }
+                    false
+                };
+                if !skip_ui_push {
+                    let ov_weak = ctrl_c.overlay.clone();
+                    let ctrl_sync = Arc::clone(&ctrl_c);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ov) = ov_weak.upgrade() {
+                            let show_progress = ov.get_bottom_bar_visible() || ov.get_seek_hud_visible();
+                            if show_progress {
+                                if !is_seek_dragging {
+                                    ov.set_position_secs(pos as f32);
+                                    ov.set_time_text(time_text.into());
+                                }
+                                if (ov.get_buffered_secs() - buffered as f32).abs() > 0.25 {
+                                    ov.set_buffered_secs(buffered as f32);
+                                }
+                            }
+                            if (ov.get_duration_secs() - dur as f32).abs() > 0.25 {
+                                ov.set_duration_secs(dur as f32);
+                            }
+                            if ov.get_paused() != paused {
+                                ov.set_paused(paused);
+                            }
+                            if let Some(v) = sync_vol {
+                                if (ov.get_volume() - v as f32).abs() > 0.25 {
+                                    ov.set_volume(v as f32);
+                                }
+                            }
+                            if ov.get_top_bar_visible() && ov.get_net_speed_text().as_str() != net_text {
+                                ov.set_net_speed_text(net_text.into());
+                            }
+                            if ov.get_skip_prompt_text().as_str() != skip_label {
+                                ov.set_skip_prompt_text(skip_label.into());
+                            }
+                            if dur_unlocked {
+                                ctrl_sync.sync_skip_ui_to_overlay(&ov);
+                            }
+                        }
+                    });
+                }
 
                 // UI_PC.md §8.4: 播完收尾传总时长(不是差零点几秒的当前位置) + 自动连播下一集
                 if should_finish {
@@ -3317,7 +3382,6 @@ impl PlayerController {
             //   彻底消除透明播放浮层空转重绘。
             let ctrl_tick = Arc::clone(self);
             std::thread::spawn(move || {
-                let mut frame_idx: u32 = 0;
                 let mut display_hz = win_chrome::monitor_refresh_hz(parent_hwnd);
                 let mut last_geo_sync = Instant::now() - Duration::from_secs(1);
                 let mut last_top: Option<bool> = None;
@@ -3329,10 +3393,6 @@ impl PlayerController {
 
                 while *ctrl_tick.playing.lock().unwrap() {
                     let tick_start = Instant::now();
-                    frame_idx = frame_idx.wrapping_add(1);
-                    if frame_idx % 120 == 0 {
-                        display_hz = win_chrome::monitor_refresh_hz(parent_hwnd);
-                    }
                     let poll_20hz = last_geo_sync.elapsed() >= Duration::from_millis(50);
                     if poll_20hz {
                         last_geo_sync = tick_start;
@@ -3370,6 +3430,23 @@ impl PlayerController {
                     } else {
                         false
                     };
+                    if geo_dirty {
+                        display_hz = win_chrome::monitor_refresh_hz(parent_hwnd);
+                    }
+                    let is_minimized = last_geo.map(|g| g.0).unwrap_or(false);
+                    if is_minimized {
+                        if geo_dirty {
+                            let ov_weak = ctrl_tick.overlay.clone();
+                            let ctrl_inner = Arc::clone(&ctrl_tick);
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ov) = ov_weak.upgrade() {
+                                    ctrl_inner.sync_overlay_geometry(parent_hwnd, &ov);
+                                }
+                            });
+                        }
+                        std::thread::sleep(Duration::from_millis(250));
+                        continue;
+                    }
 
                     // 20Hz 校验光标是否在顶部/底部热区与是否静止超 2.2s（即使光标未动也可主动隐藏）
                     let (want_top, want_bottom, want_cursor_hidden) = if poll_20hz {
@@ -5039,6 +5116,7 @@ impl PlayerController {
     }
 
     fn stop_inner(&self, ctx: &AppCtx, wait_report: bool) {
+        self.stats_visible.store(false, Ordering::SeqCst);
         let was_playing = {
             let mut g = self.playing.lock().unwrap();
             let w = *g;
@@ -5621,8 +5699,27 @@ impl PlayerController {
         let ctrl_c = Arc::clone(self);
         std::thread::spawn(move || {
             loop {
-                if !ctrl_c.stats_visible.load(Ordering::SeqCst) {
+                if !ctrl_c.stats_visible.load(Ordering::SeqCst)
+                    || !*ctrl_c.playing.lock().unwrap()
+                {
                     break;
+                }
+                let iconic = ctrl_c
+                    .host
+                    .lock()
+                    .ok()
+                    .and_then(|h| {
+                        let raw = h.parent_hwnd();
+                        if raw != 0 {
+                            Some(unsafe { IsIconic(HWND(raw as *mut std::ffi::c_void)).as_bool() })
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(false);
+                if iconic {
+                    std::thread::sleep(Duration::from_millis(500));
+                    continue;
                 }
                 let speed_cur = ctrl_c.clock.lock().map(|c| c.speed).unwrap_or(1.0);
                 let rows = match ctx_c.core.call("player.opts", json!({})) {
@@ -5634,6 +5731,23 @@ impl PlayerController {
                 let post_ok = slint::invoke_from_event_loop(move || {
                     if let Some(ov) = ov_w.upgrade() {
                         if ov.get_stats_visible() {
+                            let existing = ov.get_stats_rows();
+                            if let Some(vm) =
+                                existing.as_any().downcast_ref::<VecModel<MediaInfoKv>>()
+                            {
+                                if vm.row_count() == rows.len() {
+                                    for (i, (k, v)) in rows.into_iter().enumerate() {
+                                        let next = MediaInfoKv {
+                                            key: SharedString::from(k),
+                                            value: SharedString::from(v),
+                                        };
+                                        if vm.row_data(i).as_ref() != Some(&next) {
+                                            vm.set_row_data(i, next);
+                                        }
+                                    }
+                                    return;
+                                }
+                            }
                             let model: Vec<MediaInfoKv> = rows
                                 .into_iter()
                                 .map(|(k, v)| MediaInfoKv {
