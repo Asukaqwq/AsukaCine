@@ -45,6 +45,32 @@ fetch() { # $1=url $2=文件名 $3=期望 sha256
   echo "  校验通过: $2"
 }
 
+extract_zip() { # $1=zip路径 $2=目标目录
+  local zip="$1" dest="$2"
+  local wzip="$zip" wdest="$dest"
+  if command -v cygpath >/dev/null 2>&1; then
+    wzip="$(cygpath -w "$zip")"
+    wdest="$(cygpath -w "$dest")"
+  fi
+  local win_tar=""
+  if [ -n "${SYSTEMROOT:-}" ] && command -v cygpath >/dev/null 2>&1; then
+    win_tar="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
+  fi
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q "$zip" -d "$dest"
+  elif command -v 7z >/dev/null 2>&1; then
+    MSYS_NO_PATHCONV=1 7z x -y -bd "$wzip" "-o$wdest" >/dev/null
+  elif [ -n "$win_tar" ] && [ -x "$win_tar" ]; then
+    MSYS_NO_PATHCONV=1 "$win_tar" -xf "$wzip" -C "$wdest"
+  elif command -v powershell >/dev/null 2>&1; then
+    LP_ZIP="$wzip" LP_DEST="$wdest" powershell -NoProfile -Command \
+      'Expand-Archive -LiteralPath $env:LP_ZIP -DestinationPath $env:LP_DEST -Force'
+  else
+    echo "  !! 找不到 unzip / 7z / tar.exe / powershell，无法解压 $zip" >&2
+    exit 1
+  fi
+}
+
 mkdir -p "$DL"
 
 echo "== Go $GO_VER =="
@@ -52,7 +78,8 @@ if [ -x "$TC/go/bin/go.exe" ]; then
   echo "  已解压,跳过"
 else
   fetch "$GO_URL" "$GO_ZIP" "$GO_SHA"
-  unzip -q "$DL/$GO_ZIP" -d "$TC"
+  rm -rf "$TC/go"
+  extract_zip "$DL/$GO_ZIP" "$TC"
 fi
 
 echo "== zig $ZIG_VER(cgo 的 C 编译器)=="
@@ -60,7 +87,8 @@ if [ -x "$TC/zig/zig.exe" ]; then
   echo "  已解压,跳过"
 else
   fetch "$ZIG_URL" "$ZIG_ZIP" "$ZIG_SHA"
-  unzip -q "$DL/$ZIG_ZIP" -d "$TC"
+  rm -rf "$TC/$ZIG_DIR" "$TC/zig"
+  extract_zip "$DL/$ZIG_ZIP" "$TC"
   mv "$TC/$ZIG_DIR" "$TC/zig"
 fi
 

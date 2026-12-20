@@ -115,14 +115,19 @@ jobs:
           restore-keys: |
             gradle-android-${{ runner.os }}-
 
-      - name: Install Android SDK 37 / Build-Tools 37.0.0 / NDK r28
+      - name: Install Android SDK 37.0 / Build-Tools 37.0.0 / NDK r28
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKM="$(command -v sdkmanager || echo "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
           [ -x "$SDKM" ] || { echo "!! 找不到 sdkmanager ($SDKM)"; exit 1; }
-          yes | "$SDKM" --licenses >/dev/null || true
-          "$SDKM" "platforms;android-37" "build-tools;37.0.0" "ndk;28.2.13676358" >/dev/null
+          SDKM_VER="$("$SDKM" --version 2>/dev/null | awk 'NR==1{print}' || true)"
+          echo "sdkmanager: $SDKM ($SDKM_VER)"
+          yes 2>/dev/null | "$SDKM" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKM" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0" "ndk;28.2.13676358" >/dev/null
+          [ -d "$SDK_ROOT/platforms/android-37.0" ] || { echo "!! 缺少 $SDK_ROOT/platforms/android-37.0"; exit 1; }
+          [ -x "$SDK_ROOT/build-tools/37.0.0/apksigner" ] || { echo "!! 缺少 apksigner"; exit 1; }
+          [ -d "$SDK_ROOT/ndk/28.2.13676358" ] || { echo "!! 缺少 NDK 28.2.13676358"; exit 1; }
           {
             echo "ANDROID_HOME=$SDK_ROOT"
             echo "ANDROID_SDK_ROOT=$SDK_ROOT"
@@ -156,6 +161,13 @@ jobs:
           MDBLIST_API_KEY: ${{ secrets.MDBLIST_API_KEY }}
           DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
           DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
+          LP_SYNC_PROXY_BASE: ${{ secrets.LP_SYNC_PROXY_BASE }}
+          LP_SYNC_PROXY_KEY: ${{ secrets.LP_SYNC_PROXY_KEY }}
+          LP_ICON_LIBRARY_SOURCES: ${{ secrets.LP_ICON_LIBRARY_SOURCES }}
+          LP_CF_TEST_URL: ${{ secrets.LP_CF_TEST_URL }}
+          LP_BANGUMI_REDIRECT_URI: ${{ secrets.LP_BANGUMI_REDIRECT_URI }}
+          LP_AFDIAN_SPONSOR_URL: ${{ secrets.LP_AFDIAN_SPONSOR_URL }}
+          LP_PLUGIN_MARKET_URL: ${{ secrets.LP_PLUGIN_MARKET_URL }}
         run: bash scripts/build-core-android.sh arm64-v8a
 
       - name: Restore Android signing keystore
