@@ -274,30 +274,37 @@ func registerDanmakuStyle() {
 		return styleReply(config.Current().PrefsOf()), nil
 	})
 
-	// player.setDanmakuStyle 改一项或几项,落库 + 立即重排上屏。
+	// player.setDanmakuStyle 改一项或几项,落库 + 仅在布局字段变化时重排上屏。
 	bus.Register("player.setDanmakuStyle", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		c := config.Current()
 		p := c.PrefsOf()
-		if v, ok := numArg(a, "area"); ok {
+		needRelayout := false
+		if v, ok := numArg(a, "area"); ok && v != p.DanmakuArea {
 			p.DanmakuArea = v
+			needRelayout = true
 		}
-		if v, ok := numArg(a, "scale"); ok {
+		if v, ok := numArg(a, "scale"); ok && v != p.DanmakuScale {
 			p.DanmakuScale = v
+			needRelayout = true
 		}
 		if v, ok := numArg(a, "opacity"); ok {
 			p.DanmakuOpacity = v
 		}
-		if v, ok := numArg(a, "speed"); ok {
+		if v, ok := numArg(a, "speed"); ok && v != p.DanmakuSpeed {
 			p.DanmakuSpeed = v
+			needRelayout = true
 		}
-		if v, ok := numArg(a, "top_lines"); ok {
+		if v, ok := numArg(a, "top_lines"); ok && int(v) != p.DanmakuTopLines {
 			p.DanmakuTopLines = int(v)
+			needRelayout = true
 		}
-		if v, ok := numArg(a, "bottom_lines"); ok {
+		if v, ok := numArg(a, "bottom_lines"); ok && int(v) != p.DanmakuBottomLines {
 			p.DanmakuBottomLines = int(v)
+			needRelayout = true
 		}
-		if v, ok := a["merge"].(bool); ok {
+		if v, ok := a["merge"].(bool); ok && v != p.DanmakuMerge {
 			p.DanmakuMerge = v
+			needRelayout = true
 		}
 		if v, ok := a["bold"].(bool); ok {
 			p.DanmakuBold = v
@@ -311,7 +318,13 @@ func registerDanmakuStyle() {
 		if err := c.Save(); err != nil {
 			return nil, bus.NewErr(bus.EInternal, "配置保存失败: %v", err)
 		}
-		loadDanmakuStyle()
+		if needRelayout {
+			loadDanmakuStyle()
+		} else {
+			styMu.Lock()
+			sty = dmStyleOf(config.Current().PrefsOf())
+			styMu.Unlock()
+		}
 		// 回**钳过之后**的值:UI 照它刷读数,才不会显示一个核心层根本没接受的数
 		return styleReply(config.Current().PrefsOf()), nil
 	})
@@ -341,18 +354,27 @@ func registerDanmakuStyle() {
 // 字段名用单字母:一集上万条,`"time"` 换成 `"t"` 省掉的是几百 KB 的
 // 跨语言字符串。这是唯一一处这么写的地方,所以在这里说清楚:
 // t=时刻 m=模式(1滚 4底 5顶) l=轨道 w=估算宽 c=RGB u=正文
+type danmakuLayoutItem struct {
+	T float64 `json:"t"`
+	M int     `json:"m"`
+	L int     `json:"l"`
+	W float64 `json:"w"`
+	C uint32  `json:"c"`
+	U string  `json:"u"`
+}
+
 func danmakuLayoutReply() map[string]any {
 	s := curStyle()
 	dmMu.Lock()
 	items := dmItems
 	dmMu.Unlock()
 
-	out := make([]map[string]any, 0, len(items))
+	out := make([]danmakuLayoutItem, len(items))
 	for i := range items {
 		d := &items[i]
-		out = append(out, map[string]any{
-			"t": d.Time, "m": d.Mode, "l": d.lane, "w": d.w, "c": d.Color, "u": d.Text,
-		})
+		out[i] = danmakuLayoutItem{
+			T: d.Time, M: d.Mode, L: d.lane, W: d.w, C: d.Color, U: d.Text,
+		}
 	}
 	return map[string]any{
 		"res_x": danmakuResX, "res_y": danmakuResY,

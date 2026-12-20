@@ -224,6 +224,15 @@ func (c *Client) SeriesProviders(ctx context.Context, s *Session, seriesID strin
 	}
 
 	tmdbMu.Lock()
+	if len(provCache) >= 2048 {
+		for k := range provCache {
+			delete(provCache, k)
+			delete(animeCache, k)
+			if len(provCache) <= 1536 {
+				break
+			}
+		}
+	}
 	provCache[key] = found
 	animeCache[key] = isAnime
 	tmdbMu.Unlock()

@@ -92,8 +92,8 @@ func downscaleOversized(b []byte, wantH int) []byte {
 	return out.Bytes()
 }
 
-// resizeAreaNRGBA 两趟可分离面积平均缩小（水平 -> 垂直），天然抗混叠无摩尔纹，
-// 并对带透明通道的图像采用预乘 Alpha 平均以消除边缘黑边。
+// resizeAreaNRGBA 行优先流式两趟面积平均缩小（水平单行 -> 垂直累加行），数学与预乘 Alpha 完全一致；
+// 彻底消除 dstW×srcH×4（4K~7K 原图达 164MB+）巨型中间矩阵，改为 L1/L2 友好的顺序访存。
 func resizeAreaNRGBA(src image.Image, dstW, dstH int) *image.NRGBA {
 	sb := src.Bounds()
 	srcW := sb.Dx()
@@ -108,8 +108,13 @@ func resizeAreaNRGBA(src image.Image, dstW, dstH int) *image.NRGBA {
 		draw.Draw(nrgba, nrgba.Bounds(), src, sb.Min, draw.Src)
 	}
 
-	// 1. 水平方向：srcW x srcH -> dstW x srcH（保存预乘后的 float32 RGBA）
-	tmp := make([]float32, dstW*srcH*4)
+	// 预计算水平映射 span
+	type span struct {
+		i0, i1 int
+		w0, w1 float32
+		inv    float32
+	}
+	xSpans := make([]span, dstW)
 	xScale := float64(srcW) / float64(dstW)
 	for dx := 0; dx < dstW; dx++ {
 		x0 := float64(dx) * xScale
@@ -122,35 +127,54 @@ func resizeAreaNRGBA(src image.Image, dstW, dstH int) *image.NRGBA {
 		if ix1 >= srcW {
 			ix1 = srcW - 1
 		}
-		invW := float32(1.0 / (x1 - x0))
-		for sy := 0; sy < srcH; sy++ {
-			rowOff := sy * nrgba.Stride
+		w0 := float32(minF(x1, float64(ix0+1)) - maxF(x0, float64(ix0)))
+		w1 := float32(minF(x1, float64(ix1+1)) - maxF(x0, float64(ix1)))
+		xSpans[dx] = span{i0: ix0, i1: ix1, w0: w0, w1: w1, inv: float32(1.0 / (x1 - x0))}
+	}
+
+	// 仅保留单行水平缓冲 + 单行垂直累加缓冲（2560 宽仅 80KB）
+	rowBuf := make([]float32, dstW*4)
+	accRow := make([]float32, dstW*4)
+	dst := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
+	yScale := float64(srcH) / float64(dstH)
+
+	cachedSY := -1
+	shrinkRow := func(sy int) {
+		if sy == cachedSY {
+			return
+		}
+		cachedSY = sy
+		rowOff := sy * nrgba.Stride
+		pix := nrgba.Pix
+		for dx := 0; dx < dstW; dx++ {
+			sp := xSpans[dx]
 			var sr, sg, sbv, sa float32
-			for sx := ix0; sx <= ix1; sx++ {
-				w := float32(minF(x1, float64(sx+1)) - maxF(x0, float64(sx)))
+			for sx := sp.i0; sx <= sp.i1; sx++ {
+				var w float32 = 1.0
+				if sx == sp.i0 {
+					w = sp.w0
+				} else if sx == sp.i1 {
+					w = sp.w1
+				}
 				if w <= 0 {
 					continue
 				}
 				p := rowOff + sx*4
-				a := float32(nrgba.Pix[p+3])
-				af := a / 255.0
-				wa := w * af
-				sr += float32(nrgba.Pix[p]) * wa
-				sg += float32(nrgba.Pix[p+1]) * wa
-				sbv += float32(nrgba.Pix[p+2]) * wa
+				a := float32(pix[p+3])
+				wa := w * (a * (1.0 / 255.0))
+				sr += float32(pix[p]) * wa
+				sg += float32(pix[p+1]) * wa
+				sbv += float32(pix[p+2]) * wa
 				sa += a * w
 			}
-			to := (sy*dstW + dx) * 4
-			tmp[to] = sr * invW
-			tmp[to+1] = sg * invW
-			tmp[to+2] = sbv * invW
-			tmp[to+3] = sa * invW
+			to := dx * 4
+			rowBuf[to] = sr * sp.inv
+			rowBuf[to+1] = sg * sp.inv
+			rowBuf[to+2] = sbv * sp.inv
+			rowBuf[to+3] = sa * sp.inv
 		}
 	}
 
-	// 2. 垂直方向：dstW x srcH -> dstW x dstH（反预乘写回 NRGBA）
-	dst := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
-	yScale := float64(srcH) / float64(dstH)
 	for dy := 0; dy < dstH; dy++ {
 		y0 := float64(dy) * yScale
 		y1 := float64(dy+1) * yScale
@@ -163,21 +187,23 @@ func resizeAreaNRGBA(src image.Image, dstW, dstH int) *image.NRGBA {
 			iy1 = srcH - 1
 		}
 		invH := float32(1.0 / (y1 - y0))
+		for i := range accRow {
+			accRow[i] = 0
+		}
+		for sy := iy0; sy <= iy1; sy++ {
+			wy := float32(minF(y1, float64(sy+1)) - maxF(y0, float64(sy)))
+			if wy <= 0 {
+				continue
+			}
+			shrinkRow(sy)
+			for i := 0; i < len(rowBuf); i++ {
+				accRow[i] += rowBuf[i] * wy
+			}
+		}
 		dstRow := dy * dst.Stride
 		for dx := 0; dx < dstW; dx++ {
-			var sr, sg, sbv, sa float32
-			for sy := iy0; sy <= iy1; sy++ {
-				w := float32(minF(y1, float64(sy+1)) - maxF(y0, float64(sy)))
-				if w <= 0 {
-					continue
-				}
-				to := (sy*dstW + dx) * 4
-				sr += tmp[to] * w
-				sg += tmp[to+1] * w
-				sbv += tmp[to+2] * w
-				sa += tmp[to+3] * w
-			}
-			a := sa * invH
+			to := dx * 4
+			a := accRow[to+3] * invH
 			p := dstRow + dx*4
 			if a <= 0.5 {
 				dst.Pix[p] = 0
@@ -186,9 +212,9 @@ func resizeAreaNRGBA(src image.Image, dstW, dstH int) *image.NRGBA {
 				dst.Pix[p+3] = 0
 			} else {
 				invAlpha := 255.0 / a
-				dst.Pix[p] = clampU8(sr * invH * invAlpha)
-				dst.Pix[p+1] = clampU8(sg * invH * invAlpha)
-				dst.Pix[p+2] = clampU8(sbv * invH * invAlpha)
+				dst.Pix[p] = clampU8(accRow[to] * invH * invAlpha)
+				dst.Pix[p+1] = clampU8(accRow[to+1] * invH * invAlpha)
+				dst.Pix[p+2] = clampU8(accRow[to+2] * invH * invAlpha)
 				dst.Pix[p+3] = clampU8(a)
 			}
 		}

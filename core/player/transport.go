@@ -10,10 +10,52 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"linplayer/core/bus"
 	"linplayer/core/config"
 )
+
+var (
+	volSaveMu    sync.Mutex
+	volSaveTimer *time.Timer
+	volSaveVal   float64
+	volSaveDirty bool
+)
+
+func scheduleSaveVolume(v float64) {
+	volSaveMu.Lock()
+	volSaveVal = v
+	volSaveDirty = true
+	if volSaveTimer != nil {
+		volSaveTimer.Reset(400 * time.Millisecond)
+		volSaveMu.Unlock()
+		return
+	}
+	volSaveTimer = time.AfterFunc(400*time.Millisecond, flushPendingVolume)
+	volSaveMu.Unlock()
+}
+
+func flushPendingVolume() {
+	volSaveMu.Lock()
+	if !volSaveDirty {
+		volSaveMu.Unlock()
+		return
+	}
+	v := volSaveVal
+	volSaveDirty = false
+	if volSaveTimer != nil {
+		volSaveTimer.Stop()
+		volSaveTimer = nil
+	}
+	volSaveMu.Unlock()
+	c := config.ReloadIfDiskExists()
+	pf := c.PrefsOf()
+	fv := v
+	pf.PlayerVolume = &fv
+	_ = savePrefs(c, pf)
+}
 
 // registerTransport 由 RegisterCommands 调用。
 func registerTransport() {
@@ -135,11 +177,13 @@ func registerTransport() {
 			return nil, bus.NewErr(bus.EInvalid, "音量只支持 0~130")
 		}
 		setProp("volume", strconv.FormatFloat(v, 'f', -1, 64))
-		c := config.ReloadIfDiskExists()
-		pf := c.PrefsOf()
-		fv := v
-		pf.PlayerVolume = &fv
-		_ = savePrefs(c, pf)
+		persist := true
+		if pv, has := a["persist"].(bool); has {
+			persist = pv
+		}
+		if persist {
+			scheduleSaveVolume(v)
+		}
 		return map[string]any{"volume": v}, nil
 	})
 

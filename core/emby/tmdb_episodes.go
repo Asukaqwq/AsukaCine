@@ -63,12 +63,26 @@ type tmdbCacheEntry[T any] struct {
 	failed    bool
 }
 
+const tmdbMemMax = 128
+
 var (
 	tmdbEpMu      sync.Mutex
 	tmdbSeriesMem = map[string]tmdbCacheEntry[tmdbSeriesMeta]{}
 	tmdbSeasonMem = map[string]tmdbCacheEntry[tmdbSeasonCache]{}
 	tmdbInFlight  = map[string]chan struct{}{}
 )
+
+func putTMDBMemLocked[T any](m map[string]tmdbCacheEntry[T], key string, entry tmdbCacheEntry[T]) {
+	if len(m) >= tmdbMemMax {
+		for k := range m {
+			delete(m, k)
+			if len(m) <= tmdbMemMax*3/4 {
+				break
+			}
+		}
+	}
+	m[key] = entry
+}
 
 var (
 	reOnlyDigits   = regexp.MustCompile(`^[0-9]+$`)
@@ -232,7 +246,7 @@ func getTMDBSeriesMeta(ctx context.Context, tmdbID string) *tmdbSeriesMeta {
 			diskPath = filepath.Join(d, fmt.Sprintf("tv_%s.json", sanitizeFileToken(tmdbID)))
 			if v, ok := readDiskJSON[tmdbSeriesMeta](diskPath, tmdbEpCacheTTL); ok {
 				tmdbEpMu.Lock()
-				tmdbSeriesMem[tmdbID] = tmdbCacheEntry[tmdbSeriesMeta]{val: v, fetchedAt: time.Now()}
+				putTMDBMemLocked(tmdbSeriesMem, tmdbID, tmdbCacheEntry[tmdbSeriesMeta]{val: v, fetchedAt: time.Now()})
 				tmdbEpMu.Unlock()
 				result = v
 				return
@@ -242,7 +256,7 @@ func getTMDBSeriesMeta(ctx context.Context, tmdbID string) *tmdbSeriesMeta {
 		body, status, err := tmdbDoGet(ctx, fmt.Sprintf("/tv/%s?language=zh-CN", url.PathEscape(tmdbID)))
 		if err != nil || status < 200 || status >= 300 {
 			tmdbEpMu.Lock()
-			tmdbSeriesMem[tmdbID] = tmdbCacheEntry[tmdbSeriesMeta]{failed: true, fetchedAt: time.Now()}
+			putTMDBMemLocked(tmdbSeriesMem, tmdbID, tmdbCacheEntry[tmdbSeriesMeta]{failed: true, fetchedAt: time.Now()})
 			tmdbEpMu.Unlock()
 			return
 		}
@@ -251,7 +265,7 @@ func getTMDBSeriesMeta(ctx context.Context, tmdbID string) *tmdbSeriesMeta {
 		}
 		if err := json.Unmarshal(body, &raw); err != nil {
 			tmdbEpMu.Lock()
-			tmdbSeriesMem[tmdbID] = tmdbCacheEntry[tmdbSeriesMeta]{failed: true, fetchedAt: time.Now()}
+			putTMDBMemLocked(tmdbSeriesMem, tmdbID, tmdbCacheEntry[tmdbSeriesMeta]{failed: true, fetchedAt: time.Now()})
 			tmdbEpMu.Unlock()
 			return
 		}
@@ -270,7 +284,7 @@ func getTMDBSeriesMeta(ctx context.Context, tmdbID string) *tmdbSeriesMeta {
 			FetchedAt: time.Now().Unix(),
 		}
 		tmdbEpMu.Lock()
-		tmdbSeriesMem[tmdbID] = tmdbCacheEntry[tmdbSeriesMeta]{val: meta, fetchedAt: time.Now()}
+		putTMDBMemLocked(tmdbSeriesMem, tmdbID, tmdbCacheEntry[tmdbSeriesMeta]{val: meta, fetchedAt: time.Now()})
 		tmdbEpMu.Unlock()
 		writeDiskJSON(diskPath, meta)
 		result = meta
@@ -315,7 +329,7 @@ func getTMDBSeasonEpisodes(ctx context.Context, tmdbID string, seasonNo int) *tm
 			diskPath = filepath.Join(d, fmt.Sprintf("tv_%s_s%d_v2.json", sanitizeFileToken(tmdbID), seasonNo))
 			if v, ok := readDiskJSON[tmdbSeasonCache](diskPath, tmdbEpCacheTTL); ok {
 				tmdbEpMu.Lock()
-				tmdbSeasonMem[memKey] = tmdbCacheEntry[tmdbSeasonCache]{val: v, fetchedAt: time.Now()}
+				putTMDBMemLocked(tmdbSeasonMem, memKey, tmdbCacheEntry[tmdbSeasonCache]{val: v, fetchedAt: time.Now()})
 				tmdbEpMu.Unlock()
 				result = v
 				return
@@ -325,7 +339,7 @@ func getTMDBSeasonEpisodes(ctx context.Context, tmdbID string, seasonNo int) *tm
 		body, status, err := tmdbDoGet(ctx, fmt.Sprintf("/tv/%s/season/%d?language=zh-CN", url.PathEscape(tmdbID), seasonNo))
 		if err != nil || status < 200 || status >= 300 {
 			tmdbEpMu.Lock()
-			tmdbSeasonMem[memKey] = tmdbCacheEntry[tmdbSeasonCache]{failed: true, fetchedAt: time.Now()}
+			putTMDBMemLocked(tmdbSeasonMem, memKey, tmdbCacheEntry[tmdbSeasonCache]{failed: true, fetchedAt: time.Now()})
 			tmdbEpMu.Unlock()
 			return
 		}
@@ -334,7 +348,7 @@ func getTMDBSeasonEpisodes(ctx context.Context, tmdbID string, seasonNo int) *tm
 		}
 		if err := json.Unmarshal(body, &raw); err != nil {
 			tmdbEpMu.Lock()
-			tmdbSeasonMem[memKey] = tmdbCacheEntry[tmdbSeasonCache]{failed: true, fetchedAt: time.Now()}
+			putTMDBMemLocked(tmdbSeasonMem, memKey, tmdbCacheEntry[tmdbSeasonCache]{failed: true, fetchedAt: time.Now()})
 			tmdbEpMu.Unlock()
 			return
 		}
@@ -352,7 +366,7 @@ func getTMDBSeasonEpisodes(ctx context.Context, tmdbID string, seasonNo int) *tm
 			FetchedAt: time.Now().Unix(),
 		}
 		tmdbEpMu.Lock()
-		tmdbSeasonMem[memKey] = tmdbCacheEntry[tmdbSeasonCache]{val: sc, fetchedAt: time.Now()}
+		putTMDBMemLocked(tmdbSeasonMem, memKey, tmdbCacheEntry[tmdbSeasonCache]{val: sc, fetchedAt: time.Now()})
 		tmdbEpMu.Unlock()
 		writeDiskJSON(diskPath, sc)
 		result = sc

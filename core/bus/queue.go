@@ -92,6 +92,7 @@ type queue struct {
 	mu       sync.Mutex
 	notEmpty *sync.Cond
 	notFull  *sync.Cond
+	stallWake *sync.Cond
 	l        *list.List
 	closed   bool
 	// 已丢弃但还没被上报出去的 log 条数
@@ -104,6 +105,7 @@ func newQueue() *queue {
 	q := &queue{l: list.New(), lastPop: time.Now()}
 	q.notEmpty = sync.NewCond(&q.mu)
 	q.notFull = sync.NewCond(&q.mu)
+	q.stallWake = sync.NewCond(&q.mu)
 	go q.watchStall()
 	return q
 }
@@ -149,8 +151,12 @@ func (q *queue) push(e *Event) {
 		}
 	}
 
+	wasEmpty := q.l.Len() == 0
 	q.l.PushBack(e)
 	q.notEmpty.Signal()
+	if wasEmpty {
+		q.stallWake.Signal()
+	}
 }
 
 // pop 取一条事件。timeoutMs < 0 表示无限等;超时返回 nil。
@@ -162,22 +168,26 @@ func (q *queue) pop(timeoutMs int32) *Event {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	if timeoutMs >= 0 {
-		// Cond 没有带超时的 Wait,用一个定时器唤醒。
-		// ponytail: 每次 pop 起一个 timer。超时路径只在 UI 空闲时走,不是热路。
-		t := time.AfterFunc(time.Duration(timeoutMs)*time.Millisecond, func() {
-			q.mu.Lock()
-			q.notEmpty.Broadcast()
-			q.mu.Unlock()
-		})
-		defer t.Stop()
-		deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
-		for q.l.Len() == 0 && !q.closed && time.Now().Before(deadline) {
-			q.notEmpty.Wait()
+	if q.l.Len() == 0 && !q.closed {
+		if timeoutMs == 0 {
+			return nil
 		}
-	} else {
-		for q.l.Len() == 0 && !q.closed {
-			q.notEmpty.Wait()
+		if timeoutMs > 0 {
+			// Cond 没有带超时的 Wait,仅在真需阻塞等待时创建定时器（快速路径零分配）。
+			t := time.AfterFunc(time.Duration(timeoutMs)*time.Millisecond, func() {
+				q.mu.Lock()
+				q.notEmpty.Broadcast()
+				q.mu.Unlock()
+			})
+			defer t.Stop()
+			deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
+			for q.l.Len() == 0 && !q.closed && time.Now().Before(deadline) {
+				q.notEmpty.Wait()
+			}
+		} else {
+			for q.l.Len() == 0 && !q.closed {
+				q.notEmpty.Wait()
+			}
 		}
 	}
 
@@ -208,27 +218,46 @@ func (q *queue) close() {
 	q.l.PushBack(&Event{T: "eof", Ts: MonoMillis()})
 	q.notEmpty.Broadcast()
 	q.notFull.Broadcast()
+	q.stallWake.Broadcast()
 }
 
 func (q *queue) watchStall() {
-	tick := time.NewTicker(stallTick)
-	defer tick.Stop()
-	for range tick.C {
+	for {
+		// 队列为空时彻底休眠，避免空闲/后台 1Hz 定时器空转唤醒。
 		q.mu.Lock()
+		for q.l.Len() == 0 && !q.closed {
+			q.stallWake.Wait()
+		}
 		if q.closed {
 			q.mu.Unlock()
 			return
 		}
-		stall := q.l.Len() > 0 && time.Since(q.lastPop) > stallAfter && !q.stalled
-		if stall {
-			q.stalled = true
-		}
-		n := q.l.Len()
 		q.mu.Unlock()
-		if stall {
-			// 不走 q.push(否则可能自己把自己堵住),直接打到宿主日志通道
-			Logf("warn", "事件队列停滞:%d 条积压,已 %.0fs 没有被取过 —— UI 的事件线程被堵住了", n, stallAfter.Seconds())
+
+		tick := time.NewTicker(stallTick)
+		for range tick.C {
+			q.mu.Lock()
+			if q.closed {
+				q.mu.Unlock()
+				tick.Stop()
+				return
+			}
+			if q.l.Len() == 0 {
+				q.mu.Unlock()
+				break
+			}
+			stall := time.Since(q.lastPop) > stallAfter && !q.stalled
+			if stall {
+				q.stalled = true
+			}
+			n := q.l.Len()
+			q.mu.Unlock()
+			if stall {
+				// 不走 q.push(否则可能自己把自己堵住),直接打到宿主日志通道
+				Logf("warn", "事件队列停滞:%d 条积压,已 %.0fs 没有被取过 —— UI 的事件线程被堵住了", n, stallAfter.Seconds())
+			}
 		}
+		tick.Stop()
 	}
 }
 

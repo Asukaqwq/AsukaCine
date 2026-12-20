@@ -280,7 +280,7 @@ impl LinPlayerCommands for CoreClient {
 
 fn pump_loop(inner: Arc<Inner>) {
     while !inner.stopped.load(Ordering::Relaxed) {
-        let Some(raw) = inner.lib.next_event(250) else {
+        let Some(raw) = inner.lib.next_event(-1) else {
             continue;
         };
         let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
@@ -354,6 +354,7 @@ fn pump_loop(inner: Arc<Inner>) {
                     }
                 }
             }
+            "eof" => break,
             _ => {}
         }
     }

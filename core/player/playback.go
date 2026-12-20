@@ -420,13 +420,21 @@ func Stop(ctx context.Context, s *emby.Session, pos float64) error {
 // 先静音暂停、立刻落盘本地历史并向服务器完成停播上报（超时上限 2 秒），跳过阻塞 1–3 秒的 mpv/VapourSynth 卸载，
 // 随后由进程退出交还操作系统毫秒级回收句柄。
 func stopWithOptions(ctx context.Context, s *emby.Session, pos float64, fastExit bool) error {
+	flushPendingVolume()
 	cancelActiveTranslation()
 	cancelPendingInterp()
+	mpvPlaying.Store(false)
 	t := Current()
 	currentMu.Lock()
 	current = nil
 	pendingSubs = nil
 	currentMu.Unlock()
+	styMu.Lock()
+	dmRaw = nil
+	styMu.Unlock()
+	dmMu.Lock()
+	dmItems = nil
+	dmMu.Unlock()
 	setShaderScope("")
 	if fastExit {
 		setProp("mute", "yes")

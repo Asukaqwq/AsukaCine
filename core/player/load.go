@@ -66,6 +66,7 @@ func loadWith(url string, startSec float64, headers map[string]string, ua string
 	   一会儿说有一会儿说没有,进度条画着带子、点下去却没有图。
 	   我们本来就知道给出去的是什么,没有理由去问别人。 */
 	setPlayURL(url)
+	mpvPlaying.Store(true)
 	if pf := config.ReloadIfDiskExists().PrefsOf(); pf.PlayerVolume != nil && *pf.PlayerVolume >= 0 && *pf.PlayerVolume <= 130 {
 		setProp("volume", strconv.FormatFloat(*pf.PlayerVolume, 'f', -1, 64))
 	}

@@ -72,6 +72,15 @@ func (p *byHost) RoundTrip(r *http.Request) (*http.Response, error) {
 	return p.strict.RoundTrip(r)
 }
 
+func (p *byHost) CloseIdleConnections() {
+	if c, ok := p.strict.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+	if c, ok := p.lax.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+}
+
 // Transport 造一个按 host 分派的 RoundTripper。
 func Transport() http.RoundTripper { return TransportWith(nil) }
 

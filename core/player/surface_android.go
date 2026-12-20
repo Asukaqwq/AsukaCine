@@ -176,6 +176,9 @@ func platformOptions() [][2]string {
 		{"vd-lavc-skiploopfilter", "nonref"},
 		{"vd-lavc-fast", "yes"},
 		{"hdr-compute-peak", "no"},
+		// 移动端解复用缓存收紧（默认 150MiB+50MiB=200MiB），降低 4K 播放原生堆峰值并防 LMK；可被用户 mpv.conf 覆盖。
+		{"demuxer-max-bytes", "64MiB"},
+		{"demuxer-max-back-bytes", "16MiB"},
 	}
 	// 默认字体得是个真存在的族名,见 subfont.go。挑不出来就不设 —— 设成空串比 mpv 默认还糟
 	if f := systemSubFont("/system/fonts"); f != "" {

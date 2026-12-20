@@ -30,16 +30,29 @@ type ExternalRating struct {
 const (
 	mdblistCacheTTL    = 180 * 24 * time.Hour
 	mdblistNegativeTTL = 24 * time.Hour
+	mdblistMemMax      = 256
 )
 
 var (
 	mdblistAPIBase = "https://api.mdblist.com"
 	mdblistKeyFn   = secrets.MDBListKey
-	mdblistClient  = &http.Client{Timeout: 6 * time.Second}
 
-	mdblistMu  sync.Mutex
-	mdblistMem = map[string]mdblistCacheEntry{}
+	mdblistMu       sync.Mutex
+	mdblistMem      = map[string]mdblistCacheEntry{}
+	mdblistInFlight = map[string]chan struct{}{}
 )
+
+func putMDBListMemLocked(cacheKey string, e mdblistCacheEntry) {
+	if len(mdblistMem) >= mdblistMemMax {
+		for k := range mdblistMem {
+			delete(mdblistMem, k)
+			if len(mdblistMem) <= mdblistMemMax*3/4 {
+				break
+			}
+		}
+	}
+	mdblistMem[cacheKey] = e
+}
 
 type mdblistCacheEntry struct {
 	Ratings   []ExternalRating `json:"ratings"`
@@ -112,7 +125,7 @@ func readMDBListCache(cacheKey string) ([]ExternalRating, bool) {
 		return nil, false
 	}
 	mdblistMu.Lock()
-	mdblistMem[cacheKey] = e
+	putMDBListMemLocked(cacheKey, e)
 	mdblistMu.Unlock()
 	return append([]ExternalRating(nil), e.Ratings...), true
 }
@@ -124,7 +137,7 @@ func writeMDBListCache(cacheKey string, ratings []ExternalRating) {
 		Empty:     len(ratings) == 0,
 	}
 	mdblistMu.Lock()
-	mdblistMem[cacheKey] = e
+	putMDBListMemLocked(cacheKey, e)
 	mdblistMu.Unlock()
 
 	p := mdblistDiskPath(cacheKey)
@@ -221,6 +234,39 @@ func FetchExternalRatings(ctx context.Context, mediaType, tmdbID, imdbID string)
 		return cached
 	}
 
+	// 并发去重（singleflight）：首页 Hero 与详情页同时请求同一条目时只打一次 MDBList。
+	var result []ExternalRating
+	for {
+		mdblistMu.Lock()
+		ch, busy := mdblistInFlight[cacheKey]
+		if !busy {
+			ch = make(chan struct{})
+			mdblistInFlight[cacheKey] = ch
+			mdblistMu.Unlock()
+			break
+		}
+		mdblistMu.Unlock()
+		select {
+		case <-ch:
+			if cached, hit := readMDBListCache(cacheKey); hit {
+				return cached
+			}
+		case <-ctx.Done():
+			return nil
+		}
+	}
+	defer func() {
+		mdblistMu.Lock()
+		if ch, ok := mdblistInFlight[cacheKey]; ok {
+			delete(mdblistInFlight, cacheKey)
+			close(ch)
+		}
+		mdblistMu.Unlock()
+	}()
+	if cached, hit := readMDBListCache(cacheKey); hit {
+		return cached
+	}
+
 	var reqURL string
 	base := strings.TrimRight(mdblistAPIBase, "/")
 	if tmdbID != "" {
@@ -229,12 +275,14 @@ func FetchExternalRatings(ctx context.Context, mediaType, tmdbID, imdbID string)
 		reqURL = fmt.Sprintf("%s/?apikey=%s&i=%s", base, url.QueryEscape(key), url.QueryEscape(imdbID))
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return nil
 	}
 	req.Header.Set("User-Agent", httpx.UA())
-	resp, err := mdblistClient.Do(req)
+	resp, err := httpx.Client().Do(req)
 	if err != nil {
 		return nil
 	}
@@ -251,7 +299,7 @@ func FetchExternalRatings(ctx context.Context, mediaType, tmdbID, imdbID string)
 	if err != nil {
 		return nil
 	}
-	ratings := parseMDBListRatings(body)
-	writeMDBListCache(cacheKey, ratings)
-	return ratings
+	result = parseMDBListRatings(body)
+	writeMDBListCache(cacheKey, result)
+	return result
 }

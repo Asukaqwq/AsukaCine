@@ -196,8 +196,8 @@ func TestLayoutReplyKeepsRgb(t *testing.T) {
 	dmItems = []danmakuItem{{Time: 0, Mode: 5, Count: 1, Text: "红", Color: 0xFF0000, w: 26}}
 	dmMu.Unlock()
 
-	it := danmakuLayoutReply()["items"].([]map[string]any)
-	if got := it[0]["c"].(uint32); got != 0xFF0000 {
+	it := danmakuLayoutReply()["items"].([]danmakuLayoutItem)
+	if got := it[0].C; got != 0xFF0000 {
 		t.Fatalf("红色该原样是 0xFF0000,实得 %#06X", got)
 	}
 }

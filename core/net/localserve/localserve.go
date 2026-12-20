@@ -101,14 +101,16 @@ func (e *upstreamStatusError) Error() string {
 }
 
 // fetchSlots 同时最多几张图在**回源**。
-//
-// ★ 这是「整个 App 都很慢」以及「首页瞬间触发服务端风控/429」的真因。
-// 封面和 itemDetail / views / listLatest 这些 JSON 走的是**同一台服务器**。
-// 首页一屏大量封面同时回源时,反代每 IP 并发上限或 WAF 限速会直接排队或回 429。
-//
-// ★ 10 是折中:配合连接池长连接复用、单 origin 轻错峰与 429 自动冷却，首屏迅速铺满，也不至于无上限打爆服务器。
-// **缓存命中的那条路不占名额**(先查缓存,查到就直接返回)。
 const fetchSlots = 10
+
+// resizeSem 限制大图解码缩放并发度（含缓存惰性自愈与回源），防止瞬时内存尖峰。
+var resizeSem = make(chan struct{}, 2)
+
+func downscaleLimited(b []byte, wantH int) []byte {
+	resizeSem <- struct{}{}
+	defer func() { <-resizeSem }()
+	return downscaleOversized(b, wantH)
+}
 
 // defaultMinFetchInterval 同一 origin 未命中缓存时的默认最小回源起始错峰间隔。
 // 仅在缓存未命中时生效，避免瞬时同毫秒齐射；命中 L1/L2 缓存的图 0 延迟直出。
@@ -451,7 +453,7 @@ func (s *Server) handleImg(w http.ResponseWriter, r *http.Request) {
 		if b := s.lookupCached(origin, src, upstream, key, wq, hq, raw); b != nil {
 			// 对升级前已落盘的 >512KB 巨型原图做一次惰性自愈缩放，避免每次重启重复硬解 4K~7K 原图
 			if !raw && len(b) > healSizeThreshold {
-				if shrunk := downscaleOversized(b, wantH); len(shrunk) < len(b) {
+				if shrunk := downscaleLimited(b, wantH); len(shrunk) < len(b) {
 					b = shrunk
 					imgcache.Put2L(key, b)
 				}
@@ -579,7 +581,7 @@ func (s *Server) fetchSingleflight(
 			return
 		}
 		if !raw {
-			b = downscaleOversized(b, wantH)
+			b = downscaleLimited(b, wantH)
 		}
 		imgcache.Put2L(key, b)
 		call.body = b

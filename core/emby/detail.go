@@ -163,6 +163,14 @@ func (c *Client) seriesBgmID(ctx context.Context, s *Session, seriesID string) *
 		}
 	}
 	seriesBgmMu.Lock()
+	if len(seriesBgmTab) >= 2048 {
+		for k := range seriesBgmTab {
+			delete(seriesBgmTab, k)
+			if len(seriesBgmTab) <= 1536 {
+				break
+			}
+		}
+	}
 	seriesBgmTab[seriesID] = out
 	seriesBgmMu.Unlock()
 	return out

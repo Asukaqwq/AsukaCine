@@ -173,6 +173,9 @@ func (h *Handle) Close() {
 	h.origin.closed.Store(true)
 	h.origin.stop.notifyAll()
 	_ = h.ln.Close()
+	if h.origin.client != nil {
+		h.origin.client.CloseIdleConnections()
+	}
 	h.origin.disk.close()
 }
 
@@ -250,7 +253,16 @@ func start(ctx context.Context, upstreamURL string, threads int, cacheLimit int6
 		// ★ 走 tlspolicy:不走的话自签名服务器上「多线程加载」一开就取不到流
 		// ★ CheckRedirect 不是为了拦跳转,是为了**顺路把 302 的 Cache-Control 收下来**
 		//   —— 直链落点能缓存多久,只有那一跳自己知道。见 resolve.go。
-		client:    &http.Client{Transport: tlspolicy.Transport(), CheckRedirect: captureRedirectTTL},
+		client: &http.Client{
+			Transport: tlspolicy.TransportWith(func(tr *http.Transport) {
+				perHost := threads + 2
+				if perHost < 6 {
+					perHost = 6
+				}
+				tr.MaxIdleConnsPerHost = perHost
+			}),
+			CheckRedirect: captureRedirectTTL,
+		},
 		onInvalid: onInvalid,
 		liveMap:   map[int64]*live{},
 	}
@@ -463,32 +475,41 @@ func (o *origin) fetchOnce(ctx context.Context, u string, start, end int64, l *l
 	o.noteResolved(u, resp.Request.URL.String(), slot.ttl())
 
 	/* 收体:**每来一块就重置计时**,只有真的停止吐字节才判死。
-	   ★ 收到就 feed —— 这就是「边收边吐」:供给端不再等整段落盘。
-	     skip 让重试从上一轮的断点续上。 */
+	   ★ 在当前 worker 协程内直接 Read，单请求仅用一个可复用 AfterFunc 定时器，
+	     消除每 4–16KB 块新建 goroutine+channel+timer 及超时/取消时的 Read/Close 竞态。 */
 	skip := l.len()
 	buf := make([]byte, 64*1024)
+	timeout := chunkTimeout()
+	idleTimedOut := false
+	var timerMu sync.Mutex
+	var timer *time.Timer
+	timer = time.AfterFunc(timeout, func() {
+		timerMu.Lock()
+		idleTimedOut = true
+		timerMu.Unlock()
+		cancel()
+	})
+	defer timer.Stop()
 	for {
-		type rd struct {
-			n   int
-			err error
+		n, err := resp.Body.Read(buf)
+		if n > 0 {
+			timer.Reset(timeout)
+			l.feed(&skip, buf[:n])
 		}
-		rc := make(chan rd, 1)
-		go func() { n, e := resp.Body.Read(buf); rc <- rd{n, e} }()
-		select {
-		case v := <-rc:
-			if v.n > 0 {
-				l.feed(&skip, buf[:v.n])
+		if err == io.EOF {
+			return false, false // 正常读完
+		}
+		if err != nil {
+			timerMu.Lock()
+			timedOut := idleTimedOut
+			timerMu.Unlock()
+			if timedOut {
+				return true, false // 停吐了
 			}
-			if v.err == io.EOF {
-				return false, false // 正常读完
+			if reqCtx.Err() != nil {
+				return false, false
 			}
-			if v.err != nil {
-				return false, true // 读体出错,重试
-			}
-		case <-time.After(chunkTimeout()):
-			return true, false // 停吐了
-		case <-ctx.Done():
-			return false, false
+			return false, true // 读体出错,重试
 		}
 	}
 }

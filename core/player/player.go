@@ -53,6 +53,7 @@ extern int      mpv_set_property_string(void*, const char*, const char*);
 extern int      mpv_command(void*, const char**);
 extern char*    mpv_get_property_string(void*, const char*);
 extern void     mpv_free(void*);
+extern void     mpv_wakeup(void*);
 extern void*    mpv_wait_event(void*, double);
 extern void     mpv_terminate_destroy(void*);
 extern int      mpv_render_context_create(void**, void*, lp_render_param*);
@@ -381,7 +382,8 @@ func drainEvents(h unsafe.Pointer) {
 		}
 	}()
 	for !drainStop.Load() {
-		ev := C.mpv_wait_event(h, 0.1)
+		// 无限阻塞等待 mpv 事件，Close() 经 mpv_wakeup 唤醒，彻底消除空闲 10Hz CGo 唤醒。
+		ev := C.mpv_wait_event(h, -1)
 		if ev == nil {
 			continue
 		}
@@ -447,24 +449,63 @@ const (
 //
 // ★ `paused` / `buffering` 是 UI 直接读的字段。不发的表现是暂停按钮状态永远反着,
 // 以及起播兜底那句 `if (!buffering)` 永远不成立。
+var mpvPlaying atomic.Bool
+
 func pumpStatus() {
 	t := time.NewTicker(250 * time.Millisecond)
 	defer t.Stop()
+	type snap struct {
+		posMs, durMs int64
+		paused, buf  bool
+		eof          bool
+		vol, drop    int64
+		hwdec, item  string
+	}
+	var lastSnap snap
+	var haveSnap bool
+	var idleTicks int
 	for !drainStop.Load() {
 		<-t.C
 		// 熄屏后台音频播放时 Surface 会解绑（videoOutReady=false, vo=null），
-		// 但 Current()!=nil 表示仍在播，必须继续推送状态以维持锁屏控制、进度上报与播完连播。
-		if !videoOutReady() && Current() == nil {
+		// 但 mpvPlaying && Current()!=nil 表示 mpv 仍在播（排除 Android 走 Exo 内核时的空闲轮询）。
+		active := videoOutReady() || (mpvPlaying.Load() && Current() != nil)
+		if !active {
+			haveSnap = false
+			idleTicks = 0
 			continue
+		}
+		if haveSnap && (lastSnap.paused || lastSnap.eof) {
+			idleTicks++
+			if idleTicks%4 != 0 {
+				continue
+			}
+		} else {
+			idleTicks = 0
 		}
 		f := statusFields(prop, propF, renderCalls.Load())
 		// item_id 让插件那边认得出「换集了」(SPEC 9.1 的 player.episodeChange)。
 		// 没在播时是空串 —— 空串和「有条目但 id 取不到」要分得开,所以不发 nil
-		if t := Current(); t != nil {
-			f["item_id"] = t.ItemID
-		} else {
-			f["item_id"] = ""
+		itemID := ""
+		if cur := Current(); cur != nil {
+			itemID = cur.ItemID
 		}
+		f["item_id"] = itemID
+		curSnap := snap{
+			posMs:  int64(f["position"].(float64) * 1000),
+			durMs:  int64(f["duration"].(float64) * 1000),
+			paused: f["paused"].(bool),
+			buf:    f["buffering"].(bool),
+			eof:    f["eof"].(bool),
+			vol:    int64(f["volume"].(float64) * 10),
+			drop:   int64(f["dropped"].(float64)),
+			hwdec:  f["hwdec"].(string),
+			item:   itemID,
+		}
+		if haveSnap && (curSnap.paused || curSnap.eof) && curSnap == lastSnap {
+			continue
+		}
+		lastSnap = curSnap
+		haveSnap = true
 		bus.Emit("player.status", f, "player.status")
 	}
 }
@@ -798,12 +839,15 @@ func playFile(path string) error {
 
 // Close 关停 mpv。必须排在 GLUninit 之后。
 func Close() {
+	flushPendingVolume()
+	mpvPlaying.Store(false)
 	drainStop.Store(true)
 	mpvMu.Lock()
 	h := mpvH
 	mpvH = nil
 	mpvMu.Unlock()
 	if h != nil {
+		C.mpv_wakeup(h)
 		C.mpv_terminate_destroy(h)
 	}
 }

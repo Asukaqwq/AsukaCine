@@ -45,7 +45,22 @@ const (
 	touchAfter = 24 * time.Hour
 )
 
-var addedSinceSweep atomic.Int64
+var (
+	addedSinceSweep atomic.Int64
+	sweepRunning    atomic.Bool
+	memMaxBytes     atomic.Int64
+)
+
+func init() {
+	memMaxBytes.Store(MemMaxBytes)
+}
+
+// SetMemLimit 运行期调整 L1 内存图缓存上限（如 Android 调低至 48MiB 防 LMK）。<=0 忽略。
+func SetMemLimit(bytes int64) {
+	if bytes > 0 {
+		memMaxBytes.Store(bytes)
+	}
+}
 
 // Dir 缓存目录。**唯一出口是 paths**,别的包不许自己拼路径(SPEC §10.1)。
 func Dir() string { return paths.ImageCache() }
@@ -96,9 +111,10 @@ func MemGet(key string) []byte {
 // ★ 留 10% 余量而不是卡着上限:卡满了会变成「每存一张就得淘汰一张」,
 // 每次都线性扫一遍,扫描成本摊到每一次写入上。
 func MemPut(key string, b []byte) {
+	limit := memMaxBytes.Load()
 	// ★ 单张就超过内存上限 1/8 的(超大 backdrop)不进内存 —— 它会把整个缓存挤空,
 	//   换来的只是它自己一张命中。磁盘层照存。
-	if len(b) == 0 || int64(len(b)) > MemMaxBytes/8 {
+	if len(b) == 0 || int64(len(b)) > limit/8 {
 		return
 	}
 	memMu.Lock()
@@ -110,10 +126,10 @@ func MemPut(key string, b []byte) {
 	}
 	memMap[key] = memEntry{bytes: b, used: memTick}
 	memTotal += int64(len(b))
-	if memTotal <= MemMaxBytes {
+	if memTotal <= limit {
 		return
 	}
-	target := MemMaxBytes / 10 * 9
+	target := limit / 10 * 9
 	type ku struct {
 		k string
 		u uint64
@@ -226,7 +242,13 @@ func Put(key string, b []byte) {
 	}
 	if addedSinceSweep.Add(int64(len(b))) >= sweepEvery {
 		addedSinceSweep.Store(0)
-		Sweep()
+		// 异步单飞淘汰扫描，避免阻塞图片 HTTP 响应与 localserve.gate 槽位
+		if sweepRunning.CompareAndSwap(false, true) {
+			go func() {
+				defer sweepRunning.Store(false)
+				Sweep()
+			}()
+		}
 	}
 }
 

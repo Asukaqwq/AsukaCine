@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -31,6 +32,7 @@ import (
 	"linplayer/core/datasource"
 	"linplayer/core/download"
 	"linplayer/core/httpx"
+	"linplayer/core/imgcache"
 	"linplayer/core/net/localserve"
 	"linplayer/core/paths"
 	"linplayer/core/player"
@@ -139,6 +141,9 @@ func lp_init(configJSON *C.char) (ret C.int32_t) {
 		//   迁移随后看见目标已存在就跳过 → 旧根里的账号 / token 永远搬不过来。
 		//   顺序错了不报错,只是用户升级后「服务器全没了」(SPEC §16.1)。
 		paths.SetRoot(hostCfg.DataDir)
+		if strings.HasPrefix(strings.ToLower(hostCfg.Platform), "android") {
+			imgcache.SetMemLimit(48 * 1024 * 1024)
+		}
 		if hostCfg.Version != "" {
 			system.Version = hostCfg.Version
 		}

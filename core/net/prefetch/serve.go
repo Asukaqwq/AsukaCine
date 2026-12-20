@@ -222,9 +222,8 @@ func (s *stream) nextBytes(c int64, within int) []byte {
 			// get 返回 nil = 刚好被别的连接挤出槽位(**不是**取数失败),
 			// 落到下面的自愈分支重拉 —— 当失败断流就是给播放器一个 early eof
 			if b := s.o.disk.get(c, s.o.chunkLen(c)); b != nil && within < len(b) {
-				out := make([]byte, len(b)-within)
-				copy(out, b[within:])
-				return out
+				// disk.get 已分配独立切片，直接切片返回避免每 4MiB 块二次拷贝。
+				return b[within:]
 			}
 		}
 
