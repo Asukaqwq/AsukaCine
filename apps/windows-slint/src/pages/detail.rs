@@ -1459,6 +1459,7 @@ fn open_internal(
                 .map(|i| (i / EP_PAGE_SIZE) as i32)
                 .unwrap_or(0);
             let selected_ep_id = play_target.as_ref().map(|(id, _, _)| id.clone());
+            let selected_ep_played = ep_dtos.iter().find(|e| e.current).map(|e| e.played);
             store_detail_episodes(&ctx, ep_dtos, ep_urls);
             let (safe_page, total_eps, slice_gen, prefilled_eps, missing_ep_urls) =
                 slice_episode_page(&ctx, cur_ep_page);
@@ -1475,6 +1476,9 @@ fn open_internal(
                             ui.set_detail_play_target_id(tid.into());
                             ui.set_detail_play_cta(cta.into());
                             ui.set_detail_play_sub(sub.into());
+                        }
+                        if let Some(ep_played) = selected_ep_played {
+                            ui.set_detail_is_played(ep_played);
                         }
                     }
                 }
@@ -1625,6 +1629,7 @@ pub fn select_episode(ctx: &AppCtx, ep_id: String) {
                     if is_cur {
                         next_cta =
                             format_episode_cta(row.index_label.as_str(), row.progress, row.played);
+                        ui.set_detail_is_played(row.played);
                     }
                 }
             }
@@ -1694,6 +1699,7 @@ pub fn load_season_episodes(ctx: &AppCtx, season_id: String) {
             .map(|i| (i / EP_PAGE_SIZE) as i32)
             .unwrap_or(0);
         let selected_ep_id = play_target.as_ref().map(|(id, _, _)| id.clone());
+        let selected_ep_played = ep_dtos.iter().find(|e| e.current).map(|e| e.played);
         store_detail_episodes(&ctx, ep_dtos, ep_urls);
         let (safe_page, total_eps, slice_gen, prefilled_eps, missing_ep_urls) =
             slice_episode_page(&ctx, cur_ep_page);
@@ -1715,6 +1721,9 @@ pub fn load_season_episodes(ctx: &AppCtx, season_id: String) {
                         ui.set_detail_play_target_id(tid.into());
                         ui.set_detail_play_cta(cta.into());
                         ui.set_detail_play_sub(sub.into());
+                    }
+                    if let Some(ep_played) = selected_ep_played {
+                        ui.set_detail_is_played(ep_played);
                     }
                     if ui.get_detail_dl_modal_open() {
                         open_download_picker(&ctx_picker);
@@ -1997,23 +2006,91 @@ pub fn toggle_played(ctx: &AppCtx) {
     let Some(ui) = ctx.ui.upgrade() else {
         return;
     };
-    let item_id = ui.get_detail_item_id().to_string();
+    let detail_id = ui.get_detail_item_id().to_string();
+    let item_type = ui.get_detail_item_type().to_string();
+    let active_season = ui.get_detail_active_season().to_string();
+    let play_target_id = ui.get_detail_play_target_id().to_string();
+    // 对齐 Android DetailPage.kt: 剧集/季详情页的圆勾只作用于当前选中的单集,
+    // 绝不把 Series/Season ID 传给 PlayedItems(那会把整部剧所有集数全部标为已看)。
+    let is_episodic = matches!(item_type.as_str(), "Series" | "Season")
+        || ui.get_detail_episodes_total() > 0;
+    let target_id = if is_episodic {
+        if play_target_id.is_empty() {
+            ctx.toast("请先选择一集后再标记已看/未看", false);
+            return;
+        }
+        play_target_id
+    } else {
+        detail_id.clone()
+    };
     let next = !ui.get_detail_is_played();
     let ctx = ctx.clone();
     std::thread::spawn(move || match ctx.core.emby_set_played(sess.to_args_with(json!({
-        "item_id": item_id,
+        "item_id": target_id,
         "played": next,
     }))) {
         Ok(_) => {
-            ctx.invalidate_detail_cache(&sess.server, &item_id);
+            ctx.invalidate_detail_cache(&sess.server, &target_id);
+            if !detail_id.is_empty() && detail_id != target_id {
+                ctx.invalidate_detail_cache(&sess.server, &detail_id);
+            }
+            if is_episodic {
+                if !active_season.is_empty() {
+                    ctx.invalidate_detail_cache(&sess.server, &active_season);
+                }
+                if let Ok(mut g) = ctx.detail_all_episodes.write() {
+                    for (dto, _) in g.iter_mut() {
+                        if dto.id == target_id {
+                            dto.played = next;
+                            if next {
+                                dto.progress = 0.0;
+                            }
+                        }
+                    }
+                }
+            }
+            let target_ui = target_id.clone();
             let ui_weak = ctx.ui.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.set_detail_is_played(next);
+                    if is_episodic {
+                        let model = ui.get_detail_episodes();
+                        if let Some(vm) = model.as_any().downcast_ref::<VecModel<EpisodeItemData>>() {
+                            for i in 0..vm.row_count() {
+                                if let Some(mut row) = vm.row_data(i) {
+                                    if row.id.as_str() == target_ui {
+                                        row.played = next;
+                                        if next {
+                                            row.progress = 0.0;
+                                        }
+                                        let cta = format_episode_cta(
+                                            row.index_label.as_str(),
+                                            row.progress,
+                                            row.played,
+                                        );
+                                        if row.current {
+                                            ui.set_detail_play_cta(cta.into());
+                                        }
+                                        vm.set_row_data(i, row);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             });
             super::home::refresh_resume_only(&ctx);
-            ctx.toast(if next { "已标为已看" } else { "已标为未看" }, false);
+            ctx.toast(
+                if is_episodic {
+                    if next { "已标当前集为已看" } else { "已标当前集为未看" }
+                } else if next {
+                    "已标为已看"
+                } else {
+                    "已标为未看"
+                },
+                false,
+            );
         }
         Err(e) => ctx.toast(e.advice(), true),
     });
@@ -3178,12 +3255,19 @@ pub fn apply_playback_ui_patch(ui: &crate::MainWindow, ctx: &AppCtx, patch: Play
             cta,
             sub,
         } => {
+            let cur_played = prefilled
+                .iter()
+                .find(|(e, _)| e.id == target_id)
+                .map(|(e, _)| e.played);
             ui.set_detail_episodes(build_prefilled_episodes(prefilled));
             ui.set_detail_episodes_total(total as i32);
             ui.set_detail_ep_page(safe_page);
             ui.set_detail_play_target_id(target_id.into());
             ui.set_detail_play_cta(cta.into());
             ui.set_detail_play_sub(sub.into());
+            if let Some(p) = cur_played {
+                ui.set_detail_is_played(p);
+            }
             if !missing.is_empty() {
                 patch_episode_thumbs(ctx, slice_gen, missing);
             }

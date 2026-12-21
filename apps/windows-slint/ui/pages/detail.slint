@@ -1368,7 +1368,9 @@ export component DetailPage inherits Rectangle {
                             icon: @image-url("../icons/check.svg");
                             success-active: root.is-played;
                             on-dark: root.hero-on-dark;
-                            tooltip: root.is-played ? "已观看（点击取消）" : "标记为已看";
+                            tooltip: (root.item-type == "Series" || root.item-type == "Season" || root.episodes.length > 0)
+                                ? (root.is-played ? "当前集已观看（点击标未看）" : "标记当前集为已看")
+                                : (root.is-played ? "已观看（点击取消）" : "标记为已看");
                             clicked => { root.toggle-played(); }
                         }
 
