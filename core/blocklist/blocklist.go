@@ -132,10 +132,24 @@ func nameHit(blockedName, candidate string) bool {
 		strings.EqualFold(candidate, blockedName)
 }
 
+// matchesBlockedLibrary 识别极影视等以 `class_<uuid>` 命名的媒体库 ID:
+// 其下条目的 ID 末尾为 `_<uuid>`(例如 collection_xxx_<uuid>)。
+// 仅做精确后缀匹配,不会跨库或跨服误伤。
+func matchesBlockedLibrary(blockedID, itemID string) bool {
+	if itemID == "" || !strings.HasPrefix(blockedID, "class_") {
+		return false
+	}
+	uuid := strings.TrimPrefix(blockedID, "class_")
+	if uuid == "" {
+		return false
+	}
+	return strings.HasSuffix(itemID, "_"+uuid)
+}
+
 // IsBlocked 这个条目被屏蔽了吗。
 //
 // ★ 三条判据缺一不可:
-//  1. 条目自己被屏蔽(在媒体库网格上右键屏蔽的那张卡)
+//  1. 条目自己被屏蔽(在媒体库网格上右键屏蔽的那张卡)或属于被屏蔽的极影视媒体库(class_<uuid>)
 //  2. 它所属的剧被屏蔽(series_id)—— 屏蔽一部剧却在「继续观看」里看见它的分集,
 //     是用户第一眼就会发现的漏网
 //  3. 剧名对上(series_name / name)—— 跨服的同一部剧 id 不同,只有名字对得上
@@ -144,10 +158,13 @@ func IsBlocked(it Item) bool {
 	if len(l) == 0 {
 		return false
 	}
+	id := it.BlockID()
 	series := it.BlockSeriesID()
 	for _, b := range l {
 		switch {
-		case b.ID == it.BlockID():
+		case b.ID == id:
+			return true
+		case matchesBlockedLibrary(b.ID, id):
 			return true
 		case series != "" && b.ID == series:
 			return true
@@ -181,6 +198,28 @@ func IsBlockedID(id string) bool {
 func IsBlockedTitle(title, seriesTitle string) bool {
 	for _, b := range List() {
 		if nameHit(b.Name, seriesTitle) || nameHit(b.Name, title) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsBlockedHistory 观看记录过滤:同时匹配条目 ID、极影视媒体库 UUID 后缀(class_<uuid> -> _<uuid>)与标题/剧名。
+// 仅用于展示过滤,绝不删除原始观看记录;解除隐藏后记录自动恢复。
+func IsBlockedHistory(itemID, title, seriesTitle string) bool {
+	l := List()
+	if len(l) == 0 {
+		return false
+	}
+	for _, b := range l {
+		switch {
+		case itemID != "" && b.ID == itemID:
+			return true
+		case matchesBlockedLibrary(b.ID, itemID):
+			return true
+		case nameHit(b.Name, seriesTitle):
+			return true
+		case seriesTitle == "" && nameHit(b.Name, title):
 			return true
 		}
 	}

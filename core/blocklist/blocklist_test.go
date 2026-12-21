@@ -63,3 +63,28 @@ func Test名单文件坏了就当空(t *testing.T) {
 		t.Fatalf("坏文件把内存里的名单也弄没了: %+v", List())
 	}
 }
+
+func Test极影视媒体库UUID后缀屏蔽与观看记录过滤(t *testing.T) {
+	paths.SetRoot(t.TempDir())
+	Replace([]Entry{
+		{ID: "class_99d07bb9-1832-42fb-b334-d61cd67d4a39", Name: "JAV"},
+		{ID: "item-blocked", Name: "某部电影"},
+	})
+	defer Replace(nil)
+
+	if !IsBlockedHistory("collection_8dc1b5f92f6c5ab_99d07bb9-1832-42fb-b334-d61cd67d4a39", "HMN-784", "") {
+		t.Fatal("应命中被屏蔽媒体库 UUID 后缀")
+	}
+	if IsBlockedHistory("collection_416f2c011c9f684_55968467-2e2c-44d2-95e7-6fe2cc6065e3", "星际穿越", "") {
+		t.Fatal("不应误伤其它媒体库的记录")
+	}
+	if !IsBlockedHistory("item-blocked", "别的名", "") {
+		t.Fatal("应命中被屏蔽条目 ID")
+	}
+	if !IsBlockedHistory("other", "第1集", "某部电影") {
+		t.Fatal("应命中被屏蔽剧名")
+	}
+	if IsBlockedHistory("other", "某部电影", "正常剧") {
+		t.Fatal("有剧名时不应只因单集撞名误伤")
+	}
+}

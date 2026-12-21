@@ -10,6 +10,7 @@ import (
 
 	"encoding/json"
 
+	"linplayer/core/blocklist"
 	"linplayer/core/bus"
 	"linplayer/core/config"
 	"linplayer/core/emby"
@@ -66,6 +67,28 @@ func markPlayedLocally(ctx context.Context, s *emby.Session, itemID string, play
 	})
 }
 
+// filterBlockedRecords 仅在返回列表时剔除被隐藏/屏蔽的记录,不修改磁盘数据。
+func filterBlockedRecords(recs []Record) []Record {
+	if len(blocklist.List()) == 0 || len(recs) == 0 {
+		return recs
+	}
+	out := make([]Record, 0, len(recs))
+	for _, r := range recs {
+		eid := ""
+		if r.LastEmbyItemID != nil {
+			eid = *r.LastEmbyItemID
+		}
+		st := ""
+		if r.SeriesTitle != nil {
+			st = *r.SeriesTitle
+		}
+		if !blocklist.IsBlockedHistory(eid, r.Title, st) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // seriesTmdbOf 分集要带剧的 TMDB id,否则跨服匹配降级。取不到就算了(返回 nil)。
 func seriesTmdbOf(ctx context.Context, s *emby.Session, c Candidate) *string {
 	if c.SeriesID == nil || *c.SeriesID == "" {
@@ -83,15 +106,19 @@ func RegisterCommands() {
 	//
 	// current_only=true 只看当前服务器的;false 给全部(设置页的「观看记录」页要全部,
 	// 因为跨服记录正是那一页存在的理由)。
+	// 展示层过滤掉已隐藏/屏蔽媒体库及条目的记录(不删除原始记录,解除隐藏即恢复)。
 	bus.Register("emby.watchHistoryList", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+		var recs []Record
 		if only, _ := a["current_only"].(bool); only {
 			acc := config.Current().ActiveAccount()
 			if acc == nil {
 				return []Record{}, nil
 			}
-			return Shared().LoadScope(ScopeKey(acc.Server, acc.UserID)), nil
+			recs = Shared().LoadScope(ScopeKey(acc.Server, acc.UserID))
+		} else {
+			recs = Shared().LoadAll()
 		}
-		return Shared().LoadAll(), nil
+		return filterBlockedRecords(recs), nil
 	})
 
 	bus.Register("emby.watchHistoryDelete", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
