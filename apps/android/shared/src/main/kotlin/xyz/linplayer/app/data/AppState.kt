@@ -325,6 +325,16 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         return resolvedSeason
     }
 
+    /** 媒体库可见性变更后立即失效首页与媒体库总览缓存并通知离屏页刷新。 */
+    fun invalidateHomeViews() {
+        val sc = cacheScope()
+        if (sc.isNotEmpty()) {
+            MetaCache.invalidate("$sc|home:views")
+            MetaCache.invalidate("$sc|hub:views:all")
+        }
+        notifyInvalidate("library")
+    }
+
     /** 仅标记为陈旧（保留本地缓存秒显，后台静默刷新），不再删掉本地已缓存数据。 */
     fun invalidateItemMeta(itemId: String, seasonId: String? = null) {
         val sc = cacheScope()

@@ -374,6 +374,7 @@ fn apply_views_to_ui(
             let list_vis: Vec<LibraryViewData> = visible_views.into_iter().map(to_view).collect();
             ui.set_library_views(ModelRc::from(Rc::new(VecModel::from(list_all))));
             ui.set_home_libraries(ModelRc::from(Rc::new(VecModel::from(list_vis))));
+            super::library::sync_split_views(&ui);
             if reset_shelves {
                 ui.set_home_library_shelves(ModelRc::from(Rc::new(
                     VecModel::<HomeShelfData>::default(),
@@ -415,6 +416,7 @@ fn apply_views_to_ui(
                         vm.set_row_data(all_idx, row);
                     }
                 }
+                super::library::sync_split_views(&ui);
                 if let Some(vi) = vis_idx {
                     if let Some(vm) = ui
                         .get_home_libraries()

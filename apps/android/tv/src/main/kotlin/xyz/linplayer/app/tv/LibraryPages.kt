@@ -78,6 +78,7 @@ fun LibraryPickerPage() {
     var views by keepState<Block<List<View>>>("tv.libs.$server") { Block.Loading }
     var blocked by keepState<Set<String>>("tv.libs.blocked.$server") { emptySet() }
     var reload by remember { mutableIntStateOf(0) }
+    var hiddenExpanded by remember { mutableStateOf(false) }
     LaunchedEffect(server, reload) {
         launch { views = app.block("emby.views", args("include_blocked" to true)).map { View.list(it) } }
         launch { blocked = runCatching { app.call("emby.blockedList") }.getOrNull().arr().mapNotNull { it.obj().str("id") }.toSet() }
@@ -95,36 +96,76 @@ fun LibraryPickerPage() {
                 is Block.Ok -> if (v.value.isEmpty()) FullState(LpIcons.grid, "这个账号下没有媒体库",
                     sub = "在服务器上建一个库,或者换一台服务器", buttons = listOf("去服务器页"),
                     onButton = { nav.rail(TvRoute.Servers) })
-                else LazyVerticalGrid(
-                    GridCells.Fixed(4), horizontalArrangement = Arrangement.spacedBy(TvSp.x32),
-                    verticalArrangement = Arrangement.spacedBy(TvSp.x20), contentPadding = PaddingValues(12.dp),
-                    modifier = Modifier.bleed(12.dp),
-                ) {
-                    itemsIndexed(v.value, key = { _, it -> it.id }) { i, lib ->
-                        val isBlocked = lib.id in blocked
-                        CardLibrary(
-                            cover = { TvImage(app.viewImageUrl(lib, 220), scale = ContentScale.Crop) },
-                            name = lib.name, blocked = isBlocked, modifier = Modifier.memo("lib.${lib.id}", initial = i == 0),
-                            onLongClick = {
-                                overlay.open {
-                                    TvSidePanel(lib.name, { overlay.close() }) {
-                                        PanelItem(if (isBlocked) "解除屏蔽" else "屏蔽这个库", danger = !isBlocked,
-                                            sub = if (isBlocked) null else "屏蔽后首页不再显示这个库的行,这里仍然列出来",
-                                            focused = true, onClick = {
-                                                scope.launch {
-                                                    runCatching {
-                                                        app.call("emby.setBlocked", args("id" to lib.id, "name" to lib.name, "blocked" to !isBlocked))
-                                                    }.onSuccess {
-                                                        overlay.close(); reload++
-                                                        app.toast(if (isBlocked) "已解除屏蔽" else "已屏蔽「${lib.name}」", ToastKind.Ok)
-                                                    }.onFailure { app.report(it) }
-                                                }
-                                            })
+                else {
+                    val visibleLibs = v.value.filterNot { it.id in blocked }
+                    val hiddenLibs = v.value.filter { it.id in blocked }
+                    LazyVerticalGrid(
+                        GridCells.Fixed(4), horizontalArrangement = Arrangement.spacedBy(TvSp.x32),
+                        verticalArrangement = Arrangement.spacedBy(TvSp.x20), contentPadding = PaddingValues(12.dp),
+                        modifier = Modifier.bleed(12.dp),
+                    ) {
+                        itemsIndexed(visibleLibs, key = { _, it -> it.id }) { i, lib ->
+                            CardLibrary(
+                                cover = { TvImage(app.viewImageUrl(lib, 220), scale = ContentScale.Crop) },
+                                name = lib.name, blocked = false, modifier = Modifier.memo("lib.${lib.id}", initial = i == 0),
+                                onLongClick = {
+                                    overlay.open {
+                                        TvSidePanel(lib.name, { overlay.close() }) {
+                                            PanelItem("隐藏这个库", danger = true,
+                                                sub = "隐藏后首页不再显示这个库的行,可在下方「已隐藏媒体库」恢复",
+                                                focused = true, onClick = {
+                                                    scope.launch {
+                                                        runCatching {
+                                                            app.call("emby.setBlocked", args("id" to lib.id, "name" to lib.name, "blocked" to true))
+                                                        }.onSuccess {
+                                                            app.invalidateHomeViews()
+                                                            overlay.close(); reload++
+                                                            app.toast("已隐藏「${lib.name}」", ToastKind.Ok)
+                                                        }.onFailure { app.report(it) }
+                                                    }
+                                                })
+                                        }
                                     }
+                                },
+                                onClick = { nav.push(TvRoute.Library(lib.id, lib.name)) },
+                            )
+                        }
+                        if (hiddenLibs.isNotEmpty()) {
+                            item(key = "hidden_toggle", span = { GridItemSpan(maxLineSpan) }) {
+                                PanelItem(
+                                    "已隐藏媒体库 (${hiddenLibs.size})",
+                                    value = if (hiddenExpanded) "收起" else "展开",
+                                    modifier = Modifier.memo("lib.hiddenToggle", initial = visibleLibs.isEmpty()),
+                                    onClick = { hiddenExpanded = !hiddenExpanded },
+                                )
+                            }
+                            if (hiddenExpanded) {
+                                itemsIndexed(hiddenLibs, key = { _, it -> "h_${it.id}" }) { _, lib ->
+                                    CardLibrary(
+                                        cover = { TvImage(app.viewImageUrl(lib, 220), scale = ContentScale.Crop) },
+                                        name = lib.name, blocked = true, modifier = Modifier.memo("lib.${lib.id}"),
+                                        onLongClick = {
+                                            overlay.open {
+                                                TvSidePanel(lib.name, { overlay.close() }) {
+                                                    PanelItem("取消隐藏", danger = false, focused = true, onClick = {
+                                                        scope.launch {
+                                                            runCatching {
+                                                                app.call("emby.setBlocked", args("id" to lib.id, "name" to lib.name, "blocked" to false))
+                                                            }.onSuccess {
+                                                                app.invalidateHomeViews()
+                                                                overlay.close(); reload++
+                                                                app.toast("已恢复显示「${lib.name}」", ToastKind.Ok)
+                                                            }.onFailure { app.report(it) }
+                                                        }
+                                                    })
+                                                }
+                                            }
+                                        },
+                                        onClick = { nav.push(TvRoute.Library(lib.id, lib.name)) },
+                                    )
                                 }
-                            },
-                            onClick = { nav.push(TvRoute.Library(lib.id, lib.name)) },
-                        )
+                            }
+                        }
                     }
                 }
             }

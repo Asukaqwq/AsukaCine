@@ -2332,7 +2332,7 @@ pub fn block_current(ctx: &AppCtx) {
     }
     let ctx = ctx.clone();
     std::thread::spawn(move || match ctx.core.emby_set_blocked(json!({
-        "item_id": item_id,
+        "id": item_id,
         "name": title,
         "blocked": true,
     })) {

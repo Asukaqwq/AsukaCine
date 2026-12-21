@@ -446,9 +446,9 @@ impl AppCtx {
         if kind == "library" {
             push(&mut acts, "lib.open", "打开此媒体库", false, false);
             if blocked {
-                push(&mut acts, "lib.unblock", "解除屏蔽此媒体库", false, true);
+                push(&mut acts, "lib.unblock", "取消隐藏此媒体库", false, true);
             } else {
-                push(&mut acts, "lib.block", "屏蔽此媒体库", true, true);
+                push(&mut acts, "lib.block", "隐藏此媒体库", true, true);
             }
             if admin {
                 push(&mut acts, "lib.scan", "扫描媒体库 (管理员)", false, true);
@@ -517,23 +517,7 @@ impl AppCtx {
             }
             "lib.block" | "lib.unblock" => {
                 let block = action_id == "lib.block";
-                let c = self.clone();
-                std::thread::spawn(move || {
-                    let res = c.core.emby_set_blocked(json!({
-                        "item_id": target.id,
-                        "name": target.title,
-                        "blocked": block,
-                    }));
-                    match res {
-                        Ok(_) => {
-                            c.invalidate_home_views_cache();
-                            c.toast(if block { "已屏蔽该媒体库" } else { "已解除屏蔽" }, false);
-                            home::load_force(&c);
-                            library::load_views_only_force(&c);
-                        }
-                        Err(e) => c.toast(e.advice(), true),
-                    }
-                });
+                library::set_library_hidden(self, target.id, target.title, block);
             }
             "lib.scan" => {
                 let c = self.clone();
@@ -705,7 +689,7 @@ impl AppCtx {
             "item.block" => {
                 let c = self.clone();
                 std::thread::spawn(move || match c.core.emby_set_blocked(json!({
-                    "item_id": target.id,
+                    "id": target.id,
                     "name": target.title,
                     "blocked": true,
                 })) {

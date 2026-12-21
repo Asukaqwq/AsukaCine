@@ -1,12 +1,14 @@
 import { Theme, MediaItemData, LibraryViewData, LocalFileEntry } from "../tokens.slint";
 import {
-    GlassButton, CircleIconButton, SegmentedControl, CinemaLibraryBanner,
+    GlassButton, CircleIconButton, SegmentedControl, CinemaLibraryBanner, CinemaToggle,
     ResponsivePosterGrid, PosterGridSkeleton, SmoothScroll
 } from "../components.slint";
 
 // Emby 风格单行紧凑工具栏 + 排序下拉 / 筛选浮层 + 本地文件夹浏览(UI_PC.md §7.2 & §7.7)
 export component LibraryPage inherits Rectangle {
     in property <[LibraryViewData]> views;
+    in property <[LibraryViewData]> visible-views;
+    in property <[LibraryViewData]> hidden-views;
     in property <string> active-view-id: "";
     in property <string> active-view-name: "";
     in property <string> counts-text: "";
@@ -32,6 +34,8 @@ export component LibraryPage inherits Rectangle {
 
     private property <bool> sort-menu-open: false;
     private property <bool> filter-panel-open: false;
+    private property <bool> manage-panel-open: false;
+    private property <bool> hidden-expanded: false;
     private property <int> active-filter-count:
         (root.played-filter != "all" ? 1 : 0)
         + (root.rating-min > 0 ? 1 : 0)
@@ -40,6 +44,7 @@ export component LibraryPage inherits Rectangle {
         + (root.active-tag != "" ? 1 : 0);
 
     callback select-view(string);
+    callback toggle-hidden(string, string, bool);
     callback back-overview();
     callback change-sort(string);
     callback change-played-filter(string);
@@ -225,87 +230,248 @@ export component LibraryPage inherits Rectangle {
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // 视图 B: 媒体库总览(含已屏蔽的库, 支持右键屏蔽/解除屏蔽/扫描)
+    // 视图 B: 媒体库总览(可见库 + 可折叠的已隐藏媒体库 + 管理显示浮层)
     // ═══════════════════════════════════════════════════════════════
-    if root.local-dir == "" && root.active-view-id == "": ov-scroll := SmoothScroll {
+    if root.local-dir == "" && root.active-view-id == "": Rectangle {
         width: 100%;
         height: 100%;
-        content-width: root.width;
-        content-height: overview-wrap.preferred-height + 80px;
+        background: transparent;
 
-        overview-wrap := VerticalLayout {
-            x: 0px;
-            width: root.width;
-            padding-top: Theme.topbar-h + 20px;
-            padding-left: 24px;
-            padding-right: 24px;
-            padding-bottom: 48px;
-            spacing: 22px;
+        ov-scroll := SmoothScroll {
+            width: 100%;
+            height: 100%;
+            content-width: root.width;
+            content-height: overview-wrap.preferred-height + 80px;
 
-            HorizontalLayout {
-                alignment: space-between;
-                height: 44px;
+            overview-wrap := VerticalLayout {
+                x: 0px;
+                width: root.width;
+                padding-top: Theme.topbar-h + 20px;
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-bottom: 48px;
+                spacing: 22px;
 
-                VerticalLayout {
-                    spacing: 4px;
+                HorizontalLayout {
+                    alignment: space-between;
+                    height: 44px;
+
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: "媒体库";
+                            color: Theme.text;
+                            font-size: 26px;
+                            font-weight: 800;
+                        }
+                        if root.counts-text != "": Text {
+                            text: root.counts-text + (root.hidden-views.length > 0 ? " · 已隐藏 " + root.hidden-views.length + " 个" : "") + " · 右键库卡片可隐藏或恢复";
+                            color: Theme.text-muted;
+                            font-size: 12.5px;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        if root.views.length > 0: GlassButton {
+                            label: root.manage-panel-open ? "完成" : "管理显示";
+                            pill: true;
+                            btn-height: 36px;
+                            clicked => { root.manage-panel-open = !root.manage-panel-open; }
+                        }
+                        GlassButton {
+                            label: "打开本地目录";
+                            icon: @image-url("../icons/folder.svg");
+                            has-icon: true;
+                            pill: true;
+                            btn-height: 36px;
+                            clicked => { root.open-local-folder(); }
+                        }
+                    }
+                }
+
+                if root.views.length == 0 && !root.loading: Rectangle {
+                    height: 200px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
                     Text {
-                        text: "媒体库";
-                        color: Theme.text;
-                        font-size: 26px;
-                        font-weight: 800;
-                    }
-                    if root.counts-text != "": Text {
-                        text: root.counts-text + " · 右键库卡片可屏蔽或解除屏蔽";
+                        text: "当前服务器暂无可见媒体库，请先连接 Emby 服务器或打开本地目录";
                         color: Theme.text-muted;
-                        font-size: 12.5px;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
                 }
 
-                GlassButton {
-                    label: "打开本地目录";
-                    icon: @image-url("../icons/folder.svg");
-                    has-icon: true;
-                    pill: true;
-                    btn-height: 36px;
-                    clicked => { root.open-local-folder(); }
+                if root.views.length > 0 && root.visible-views.length == 0 && !root.loading: Rectangle {
+                    height: 150px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    Text {
+                        text: "已隐藏全部媒体库，可点击右上角「管理显示」或展开下方「已隐藏媒体库」恢复";
+                        color: Theme.text-muted;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.visible-views.length > 0: Rectangle {
+                    property <length> gap: 16px;
+                    property <int> cols: max(2, min(5, floor((self.width + gap) / (260px + gap))));
+                    property <length> card-w: min(320px, (self.width - gap * (cols - 1)) / cols);
+                    property <length> card-h: card-w * 0.5625;
+                    property <int> rows: floor((root.visible-views.length + cols - 1) / cols);
+                    height: rows * (card-h + 6px) + max(0, rows - 1) * 18px;
+                    background: transparent;
+
+                    for v[idx] in root.visible-views: CinemaLibraryBanner {
+                        view: v;
+                        card-width: parent.card-w;
+                        card-height: parent.card-h;
+                        scrolling: ov-scroll.is-scrolling;
+                        x: mod(idx, parent.cols) * (parent.card-w + parent.gap);
+                        y: floor(idx / parent.cols) * (parent.card-h + 24px);
+                        clicked(id) => { root.select-view(id); }
+                        context-requested(id, name, mx, my) => {
+                            root.context-requested("library", id, name, mx, my, v.blocked);
+                        }
+                    }
+                }
+
+                if root.hidden-views.length > 0: VerticalLayout {
+                    spacing: 14px;
+
+                    Rectangle {
+                        height: 40px;
+                        border-radius: Theme.radius-sm;
+                        background: hid-ta.has-hover ? Theme.surface-hover : Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        hid-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.hidden-expanded = !root.hidden-expanded; }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            alignment: space-between;
+                            Text {
+                                text: "已隐藏媒体库 (" + root.hidden-views.length + ")";
+                                color: Theme.text-secondary;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.hidden-expanded ? "收起 ▴" : "展开 ▾";
+                                color: Theme.text-muted;
+                                font-size: 12.5px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    if root.hidden-expanded: Rectangle {
+                        property <length> gap: 16px;
+                        property <int> cols: max(2, min(5, floor((self.width + gap) / (260px + gap))));
+                        property <length> card-w: min(320px, (self.width - gap * (cols - 1)) / cols);
+                        property <length> card-h: card-w * 0.5625;
+                        property <int> rows: floor((root.hidden-views.length + cols - 1) / cols);
+                        height: rows * (card-h + 6px) + max(0, rows - 1) * 18px;
+                        background: transparent;
+
+                        for v[idx] in root.hidden-views: CinemaLibraryBanner {
+                            view: v;
+                            card-width: parent.card-w;
+                            card-height: parent.card-h;
+                            scrolling: ov-scroll.is-scrolling;
+                            x: mod(idx, parent.cols) * (parent.card-w + parent.gap);
+                            y: floor(idx / parent.cols) * (parent.card-h + 24px);
+                            clicked(id) => { root.select-view(id); }
+                            context-requested(id, name, mx, my) => {
+                                root.context-requested("library", id, name, mx, my, v.blocked);
+                            }
+                        }
+                    }
                 }
             }
+        }
 
-            if root.views.length == 0 && !root.loading: Rectangle {
-                height: 200px;
-                border-radius: Theme.radius-md;
-                background: Theme.surface;
-                border-width: 1px;
-                border-color: Theme.border;
-                Text {
-                    text: "当前服务器暂无可见媒体库，请先连接 Emby 服务器或打开本地目录";
-                    color: Theme.text-muted;
-                    font-size: 14px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
+        if root.manage-panel-open: TouchArea {
+            width: 100%;
+            height: 100%;
+            clicked => { root.manage-panel-open = false; }
+        }
 
-            if root.views.length > 0: Rectangle {
-                property <length> gap: 16px;
-                // 限制单张媒体库合集封面最大逻辑宽 320px，避免把服务端 640×360 四拼图拉成半屏巨卡发糊
-                property <int> cols: max(2, min(5, floor((self.width + gap) / (260px + gap))));
-                property <length> card-w: min(320px, (self.width - gap * (cols - 1)) / cols);
-                property <length> card-h: card-w * 0.5625;
-                property <int> rows: floor((root.views.length + cols - 1) / cols);
-                height: rows * (card-h + 6px) + max(0, rows - 1) * 18px;
-                background: transparent;
+        if root.manage-panel-open: Rectangle {
+            x: max(24px, root.width - 364px);
+            y: Theme.topbar-h + 70px;
+            width: 340px;
+            height: min(root.height - Theme.topbar-h - 100px, mng-pop.preferred-height + 28px);
+            border-radius: Theme.radius-md;
+            background: Theme.surface-glass;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 32px;
+            drop-shadow-offset-y: 12px;
+            drop-shadow-color: Theme.shadow-modal;
 
-                for v[idx] in root.views: CinemaLibraryBanner {
-                    view: v;
-                    card-width: parent.card-w;
-                    card-height: parent.card-h;
-                    scrolling: ov-scroll.is-scrolling;
-                    x: mod(idx, parent.cols) * (parent.card-w + parent.gap);
-                    y: floor(idx / parent.cols) * (parent.card-h + 24px);
-                    clicked(id) => { root.select-view(id); }
-                    context-requested(id, name, mx, my) => {
-                        root.context-requested("library", id, name, mx, my, v.blocked);
+            Flickable {
+                x: 16px;
+                y: 14px;
+                width: parent.width - 32px;
+                height: parent.height - 28px;
+                content-height: mng-pop.preferred-height;
+
+                mng-pop := VerticalLayout {
+                    width: parent.width;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "选择显示的媒体库";
+                            color: Theme.text;
+                            font-size: 14px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "关闭后移入已隐藏";
+                            color: Theme.text-muted;
+                            font-size: 11.5px;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.border; }
+
+                    for v in root.views: HorizontalLayout {
+                        height: 36px;
+                        alignment: space-between;
+                        Text {
+                            text: v.name;
+                            color: v.blocked ? Theme.text-muted : Theme.text;
+                            font-size: 13.5px;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            CinemaToggle {
+                                checked: !v.blocked;
+                                toggled(show) => {
+                                    root.toggle-hidden(v.id, v.name, !show);
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -1230,6 +1230,12 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
+        main_ui.on_toggle_library_hidden(move |id, name, hidden| {
+            library::set_library_hidden(&c, id.into(), name.into(), hidden);
+        });
+    }
+    {
+        let c = ctx.clone();
         main_ui.on_open_local_folder(move || library::pick_local_folder(&c));
     }
     {

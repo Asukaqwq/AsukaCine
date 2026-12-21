@@ -2280,7 +2280,7 @@ pub fn refresh_blocked_and_storage(ctx: &AppCtx) {
 pub fn unblock_item(ctx: &AppCtx, id: String, name: String) {
     let ctx = ctx.clone();
     std::thread::spawn(move || match ctx.core.emby_set_blocked(json!({
-        "item_id": id,
+        "id": id,
         "name": name,
         "blocked": false,
     })) {

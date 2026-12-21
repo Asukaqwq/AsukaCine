@@ -138,6 +138,8 @@ export component MainWindow inherits Window {
 
     // ── 媒体库与本地文件夹状态 ─────────────────────────────────────
     in-out property <[LibraryViewData]> library-views;
+    in-out property <[LibraryViewData]> library-visible-views;
+    in-out property <[LibraryViewData]> library-hidden-views;
     in-out property <string> library-active-view: "";
     in-out property <string> library-active-name: "";
     in-out property <string> library-counts-text: "";
@@ -498,6 +500,7 @@ export component MainWindow inherits Window {
 
     // ── 媒体库与本地目录回调 ───────────────────────────────────────
     callback select-library-view(string);
+    callback toggle-library-hidden(string, string, bool);
     callback back-library-overview();
     callback change-library-sort(string);
     callback change-library-played-filter(string);
@@ -870,6 +873,8 @@ export component MainWindow inherits Window {
                 width: 100%;
                 height: 100%;
                 views: root.library-views;
+                visible-views: root.library-visible-views;
+                hidden-views: root.library-hidden-views;
                 active-view-id: root.library-active-view;
                 active-view-name: root.library-active-name;
                 counts-text: root.library-counts-text;
@@ -891,6 +896,7 @@ export component MainWindow inherits Window {
                 local-entries: root.library-local-entries;
                 scroll-y <=> root.library-scroll-y;
                 select-view(id) => { root.select-library-view(id); }
+                toggle-hidden(id, name, hidden) => { root.toggle-library-hidden(id, name, hidden); }
                 back-overview => { root.back-library-overview(); }
                 change-sort(s) => { root.change-library-sort(s); }
                 change-played-filter(f) => { root.change-library-played-filter(f); }

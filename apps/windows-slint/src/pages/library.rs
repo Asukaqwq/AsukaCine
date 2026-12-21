@@ -136,6 +136,49 @@ fn load_counts_inner(ctx: &AppCtx, force: bool) {
     });
 }
 
+/// 将全量 `library_views` 拆分为可见 / 已隐藏两个模型供媒体库总览页渲染。
+pub fn sync_split_views(ui: &crate::MainWindow) {
+    let mut visible: Vec<LibraryViewData> = Vec::new();
+    let mut hidden: Vec<LibraryViewData> = Vec::new();
+    let all = ui.get_library_views();
+    for i in 0..all.row_count() {
+        if let Some(row) = all.row_data(i) {
+            if row.blocked {
+                hidden.push(row);
+            } else {
+                visible.push(row);
+            }
+        }
+    }
+    ui.set_library_visible_views(ModelRc::from(Rc::new(VecModel::from(visible))));
+    ui.set_library_hidden_views(ModelRc::from(Rc::new(VecModel::from(hidden))));
+}
+
+/// 隐藏或取消隐藏某个媒体库（复用核心层 blocklist，按库 ID 精确匹配）。
+pub fn set_library_hidden(ctx: &AppCtx, id: String, name: String, hidden: bool) {
+    let c = ctx.clone();
+    std::thread::spawn(move || match c.core.emby_set_blocked(json!({
+        "id": id,
+        "name": name,
+        "blocked": hidden,
+    })) {
+        Ok(_) => {
+            c.invalidate_home_views_cache();
+            c.toast(
+                if hidden {
+                    format!("已隐藏「{}」，可在「已隐藏媒体库」中恢复", name)
+                } else {
+                    format!("已恢复显示「{}」", name)
+                },
+                false,
+            );
+            super::home::load_force(&c);
+            load_views_only_force(&c);
+        }
+        Err(e) => c.toast(e.advice(), true),
+    });
+}
+
 fn apply_views_value(
     ctx: &AppCtx,
     sess: &crate::core::Session,
@@ -208,6 +251,7 @@ fn apply_views_value(
                 .collect();
             ui.set_library_views(ModelRc::from(Rc::new(VecModel::from(list_lib))));
             ui.set_home_libraries(ModelRc::from(Rc::new(VecModel::from(list_home))));
+            sync_split_views(&ui);
             ui.set_library_loading(false);
         }
     });
@@ -241,6 +285,7 @@ fn apply_views_value(
                             vm.set_row_data(all_idx, row);
                         }
                     }
+                    sync_split_views(&ui);
                     if let Some(vi) = vis_idx {
                         if let Some(vm) = ui
                             .get_home_libraries()
