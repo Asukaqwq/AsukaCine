@@ -27,6 +27,7 @@ func TestParsePrefs缺字段要拿到默认值不是零值(t *testing.T) {
 		{"sub_enabled", p.SubEnabled, p.SubEnabled},
 		{"preview_thumbs", p.PreviewThumbs, p.PreviewThumbs},
 		{"dolby_auto_sw", p.DolbyAutoSW, p.DolbyAutoSW},
+		{"fast_seek", p.FastSeek, p.FastSeek},
 		{"preload_enabled", p.PreloadEnabled, p.PreloadEnabled},
 		{"cross_server_writeback_progress", p.CrossServerWritebackProgress, p.CrossServerWritebackProgress},
 		{"hwdec", p.Hwdec == "auto-safe", p.Hwdec},

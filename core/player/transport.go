@@ -146,9 +146,10 @@ func registerTransport() {
 		if !ok {
 			return nil, bus.NewErr(bus.EInvalid, "缺少 pos")
 		}
-		// absolute+exact:按秒绝对定位。默认的 relative 会把「跳到 300 秒」
+		// absolute+*:按秒绝对定位。默认的 relative 会把「跳到 300 秒」
 		// 变成「往后跳 300 秒」,而且不报错。
-		if err := command("seek", strconv.FormatFloat(pos, 'f', 3, 64), "absolute+exact"); err != nil {
+		mode := seekMode(a, config.Current().PrefsOf().FastSeek)
+		if err := command("seek", strconv.FormatFloat(pos, 'f', 3, 64), mode); err != nil {
 			return nil, bus.NewErr(bus.EInternal, "%v", err)
 		}
 		return map[string]any{"pos": pos}, nil
@@ -508,6 +509,22 @@ func strDeref(p *string) string {
 		return ""
 	}
 	return *p
+}
+
+// seekMode 决定 mpv seek 的定位精度:
+// 显式传了 exact(bool) 时优先遵从调用方(如续播/跳过片头片尾/切版本保位传 true);
+// 否则跟随 prefs.fast_seek(true = 关键帧快跳,false = 精确寻帧)。
+func seekMode(a map[string]any, fastSeek bool) string {
+	if exact, ok := a["exact"].(bool); ok {
+		if exact {
+			return "absolute+exact"
+		}
+		return "absolute+keyframes"
+	}
+	if fastSeek {
+		return "absolute+keyframes"
+	}
+	return "absolute+exact"
 }
 
 func boolStr(b bool) string {

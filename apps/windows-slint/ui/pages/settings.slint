@@ -693,6 +693,7 @@ export component SettingsPage inherits Rectangle {
     in property <bool> skip-use-online: true;
     in property <bool> preview-thumbs: true;
     in property <bool> dolby-auto-sw: true;
+    in property <bool> fast-seek: true;
     in-out property <string> external-player: "";
     in-out property <bool> external-player-default: false;
     in property <bool> sub-enabled: true;
@@ -1313,6 +1314,18 @@ export component SettingsPage inherits Rectangle {
                                         CinemaToggle {
                                             checked: root.dolby-auto-sw;
                                             toggled(v) => { root.update-playback-bool("dolby_auto_sw", v); }
+                                        }
+                                    }
+                                }
+
+                                SettingRow {
+                                    title: "关键帧快跳";
+                                    subtitle: "拖动与快进快退直接跳到最近关键帧，大幅加快响应（落点可能偏差数秒；续播与跳过片头片尾保持精确）";
+                                    VerticalLayout {
+                                        alignment: center;
+                                        CinemaToggle {
+                                            checked: root.fast-seek;
+                                            toggled(v) => { root.update-playback-bool("fast_seek", v); }
                                         }
                                     }
                                 }

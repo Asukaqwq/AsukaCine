@@ -753,6 +753,13 @@ private fun PlayerPrefsPanel() {
                 onSwitch = { v -> flip("preview_thumbs", v) },
             )
             Hairline()
+            LpCell(
+                "关键帧快跳",
+                sub = "拖动与快进快退直接跳到最近关键帧，响应更快（落点可能偏差数秒；续播/跳过片头片尾/切版本保持精确，仅 mpv 内核生效）",
+                switch = prefs?.let { if (it.containsKey("fast_seek")) it.bool("fast_seek") else true } ?: true,
+                onSwitch = { v -> flip("fast_seek", v) },
+            )
+            Hairline()
             SegRow(
                 "双击快进 / 快退步长",
                 listOf("5秒", "10秒", "15秒", "30秒"),

@@ -98,3 +98,24 @@ func TestApplyPlaybackDefaults(t *testing.T) {
 	p.DolbyAutoSW = false
 	applyPlaybackDefaults(p, true)
 }
+
+func TestSeekMode(t *testing.T) {
+	cases := []struct {
+		name     string
+		args     map[string]any
+		fastSeek bool
+		want     string
+	}{
+		{"fastSeek_on_default", map[string]any{}, true, "absolute+keyframes"},
+		{"fastSeek_off_default", map[string]any{}, false, "absolute+exact"},
+		{"explicit_exact_true_overrides_fastSeek", map[string]any{"exact": true}, true, "absolute+exact"},
+		{"explicit_exact_false_overrides_exact", map[string]any{"exact": false}, false, "absolute+keyframes"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := seekMode(tc.args, tc.fastSeek); got != tc.want {
+				t.Fatalf("seekMode(%v, %v) = %q, want %q", tc.args, tc.fastSeek, got, tc.want)
+			}
+		})
+	}
+}

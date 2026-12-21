@@ -864,9 +864,12 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     /* 控制分派:整页只有这四个动作要认内核。
        ★ 写成四个具名函数而不是在八个调用点各写一个 if —— 漏一个的表现是
          「换成 ExoPlayer 之后快进不动」,而其它按钮都好使,看着像手势坏了。 */
-    fun doSeek(t: Double) {
+    fun doSeek(t: Double, exact: Boolean = false) {
         if (exo != null) exo.seekTo((t * 1000).toLong())
-        else scope.launch { runCatching { app.call("player.seek", args("pos" to t)) } }
+        else scope.launch {
+            val a = if (exact) args("pos" to t, "exact" to true) else args("pos" to t)
+            runCatching { app.call("player.seek", a) }
+        }
     }
     fun doPause(want: Boolean) {
         if (exo != null) exo.playWhenReady = !want
@@ -1051,7 +1054,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                     intro != null && !skippedIntro && p >= intro.start && p < intro.endInclusive - 1.0 -> {
                         skippedIntro = true
                         if (skipAuto) {
-                            doSeek(intro.endInclusive)
+                            doSeek(intro.endInclusive, exact = true)
                             app.toast("已跳过片头", ToastKind.Ok)
                         } else {
                             skipWhat = "intro"
@@ -1065,7 +1068,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                                 switchToEpisode(nxt, markCurrentWatched = true, toastMsg = "已跳过片尾 · 播放下一集")
                             } else {
                                 val targetPos = outro.endInclusive.coerceAtMost((duration - 0.5).coerceAtLeast(0.0))
-                                doSeek(targetPos)
+                                doSeek(targetPos, exact = true)
                                 app.toast("已跳过片尾", ToastKind.Ok)
                             }
                         } else {
@@ -1480,14 +1483,14 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                     .border(1.dp, Color(0x990A84FF), RoundedCornerShape(R.pill))
                     .pressable(onClick = {
                         if (activeSkip == "intro") {
-                            introRange?.let { doSeek(it.endInclusive) }
+                            introRange?.let { doSeek(it.endInclusive, exact = true) }
                         } else {
                             val nxt = nextEp
                             if (nxt != null) {
                                 switchToEpisode(nxt, markCurrentWatched = true, toastMsg = "已跳过片尾 · 播放下一集")
                             } else {
                                 outroRange?.let {
-                                    doSeek(it.endInclusive.coerceAtMost((duration - 0.5).coerceAtLeast(0.0)))
+                                    doSeek(it.endInclusive.coerceAtMost((duration - 0.5).coerceAtLeast(0.0)), exact = true)
                                 }
                             }
                         }
@@ -1562,7 +1565,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                                 if (!subOff) launch { loadExternalAss(app, r?.get("external_subs")) }
                                 launch { loadEmbeddedFonts(url) }
                             } else if (exo == null) {
-                                if (keepPos > 2.0) app.call("player.seek", args("pos" to keepPos))
+                                if (keepPos > 2.0) app.call("player.seek", args("pos" to keepPos, "exact" to true))
                                 if (speed != 1.0) app.call("player.setSpeed", args("speed" to speed))
                             }
                         }.onFailure { app.report(it) }

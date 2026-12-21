@@ -219,6 +219,7 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
         let skip_use_online = pb.get("skip_use_online").and_then(Value::as_bool).unwrap_or(true);
         let preview_thumbs = pb.get("preview_thumbs").and_then(Value::as_bool).unwrap_or(true);
         let dolby_auto_sw = pb.get("dolby_auto_sw").and_then(Value::as_bool).unwrap_or(true);
+        let fast_seek = pb.get("fast_seek").and_then(Value::as_bool).unwrap_or(true);
         let external_player = str_field(&pb, "external_player");
         let external_player_default = pb
             .get("external_player_default")
@@ -400,6 +401,7 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
                 ui.set_pref_skip_use_online(skip_use_online);
                 ui.set_pref_preview_thumbs(preview_thumbs);
                 ui.set_pref_dolby_auto_sw(dolby_auto_sw);
+                ui.set_pref_fast_seek(fast_seek);
                 ui.set_pref_external_player(external_player.into());
                 ui.set_pref_external_player_default(external_player_default);
                 ui.set_pref_external_player_name(external_player_name.into());
@@ -756,6 +758,7 @@ pub fn update_playback_bool(ctx: &AppCtx, key: String, val: bool) {
                 "skip_use_online" => ui.set_pref_skip_use_online(val),
                 "preview_thumbs" => ui.set_pref_preview_thumbs(val),
                 "dolby_auto_sw" => ui.set_pref_dolby_auto_sw(val),
+                "fast_seek" => ui.set_pref_fast_seek(val),
                 _ => {}
             }
         }

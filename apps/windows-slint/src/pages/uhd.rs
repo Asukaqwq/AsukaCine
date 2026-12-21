@@ -1092,7 +1092,7 @@ pub fn apply_watch_party_snapshot(
         let c = ctx.clone();
         std::thread::spawn(move || {
             if let Some(sec) = seek_to {
-                let _ = c.core.player_seek(json!({ "pos": sec }));
+                let _ = c.core.player_seek(json!({ "pos": sec, "exact": true }));
             }
             if spd >= 0.25 && spd <= 3.0 {
                 let _ = c.core.player_set_speed(json!({ "speed": spd }));

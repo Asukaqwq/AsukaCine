@@ -149,7 +149,7 @@
 | [x] | `player.playLocal` | `play_local` | `id: String, resume_secs: f64` | `Result<f64, String>` | ✅ |
 | [x] | `player.playUrl` | **新增** | `url: String, headers: Option<Map<String,String>>, title: Option<String>, start_secs: Option<f64>` | `{url, title}` | ✅ | <!-- 直接播一条地址(直播频道 / 插件找到的流)。不走 Emby 上报与续播记录 -->
 | [x] | `player.screenshot` | `screenshot` | `dir: Option<String>` | `Result<String, String>` | ✅ |
-| [x] | `player.seek` | `seek` | `pos: f64` | `Result<(), String>` | ✅ |
+| [x] | `player.seek` | `seek` | `pos: f64, exact?: bool` | `Result<(), String>` | ✅ |
 | [x] | `player.setAspectRatio` | `set_aspect_ratio` | `ratio: String` | `Result<(), String>` | ✅ |
 | [x] | `player.setAudioDelay` | `set_audio_delay` | `secs: f64` | `Result<(), String>` | ✅ |
 | [x] | `player.setHwdec` | `set_hwdec` | `mode: String` | `Result<(), String>` | ✅ |

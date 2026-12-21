@@ -1021,7 +1021,7 @@ impl PlayerController {
                 }
                 let c = ctx.clone();
                 std::thread::spawn(move || {
-                    let _ = c.core.player_seek(json!({ "pos": 0.0 }));
+                    let _ = c.core.player_seek(json!({ "pos": 0.0, "exact": true }));
                 });
             });
         }
@@ -3838,7 +3838,7 @@ impl PlayerController {
                 };
                 c.toast(msg, false);
                 std::thread::spawn(move || {
-                    let _ = c.core.player_seek(json!({ "pos": e }));
+                    let _ = c.core.player_seek(json!({ "pos": e, "exact": true }));
                 });
             }
             SkipAction::SeekOutroPreview(_s, e) => {
@@ -3853,7 +3853,7 @@ impl PlayerController {
                 };
                 c.toast(msg, false);
                 std::thread::spawn(move || {
-                    let _ = c.core.player_seek(json!({ "pos": e }));
+                    let _ = c.core.player_seek(json!({ "pos": e, "exact": true }));
                 });
             }
             SkipAction::NextEpisodeOutro => {

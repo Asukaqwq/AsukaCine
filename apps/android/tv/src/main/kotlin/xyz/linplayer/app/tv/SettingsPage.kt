@@ -318,6 +318,9 @@ private fun PlaybackGroup(overlay: Overlay) {
         val dv = p.bool("dolby_auto_sw")
         PanelItem("杜比视界自动软解", switch = dv, modifier = Modifier.memo("set.dv"), onClick = { flip("dolby_auto_sw", dv) })
         Group("播放")
+        val fs = if (p.containsKey("fast_seek")) p.bool("fast_seek") else true
+        PanelItem("关键帧快跳", sub = "仅 mpv 内核生效,跳到最近关键帧加快响应", switch = fs, modifier = Modifier.memo("set.fastSeek"),
+            onClick = { flip("fast_seek", fs) })
         val speed = p.dbl("default_speed") ?: 1.0
         PanelItem("默认倍速", value = "${speed}x", chevron = true, modifier = Modifier.memo("set.speed"), onClick = {
             overlay.pick("默认倍速", listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0).map { "${it}x" to it }, speed) { v ->

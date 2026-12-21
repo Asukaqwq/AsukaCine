@@ -324,6 +324,7 @@ export component MainWindow inherits Window {
     in-out property <bool> pref-skip-use-online: true;
     in-out property <bool> pref-preview-thumbs: true;
     in-out property <bool> pref-dolby-auto-sw: true;
+    in-out property <bool> pref-fast-seek: true;
     in-out property <string> pref-external-player: "";
     in-out property <bool> pref-external-player-default: false;
     in-out property <string> pref-external-player-name: "";
@@ -1314,6 +1315,7 @@ export component MainWindow inherits Window {
                 skip-use-online: root.pref-skip-use-online;
                 preview-thumbs: root.pref-preview-thumbs;
                 dolby-auto-sw: root.pref-dolby-auto-sw;
+                fast-seek: root.pref-fast-seek;
                 external-player <=> root.pref-external-player;
                 external-player-default <=> root.pref-external-player-default;
                 sub-enabled: root.pref-sub-enabled;

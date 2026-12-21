@@ -234,6 +234,11 @@ fun TvPlayerPage(r: TvRoute.Player) {
         if (exo != null) exo.seekTo((to * 1000).toLong())
         else scope.launch { runCatching { app.call("player.seek", args("pos" to to)) } }
     }
+    fun doSeekExact(t: Double) {
+        val to = t.coerceIn(0.0, if (ui.duration > 0) ui.duration else Double.MAX_VALUE)
+        if (exo != null) exo.seekTo((to * 1000).toLong())
+        else scope.launch { runCatching { app.call("player.seek", args("pos" to to, "exact" to true)) } }
+    }
     fun doPause(want: Boolean) {
         ui.paused = want
         if (exo != null) exo.playWhenReady = !want
@@ -458,14 +463,14 @@ fun TvPlayerPage(r: TvRoute.Player) {
         when {
             intro != null && !skippedIntro && p >= intro.start && p < intro.endInclusive - 1 -> {
                 skippedIntro = true
-                if (ui.skipAuto) { doSeek(intro.endInclusive); app.toast("已跳过片头") }
+                if (ui.skipAuto) { doSeekExact(intro.endInclusive); app.toast("已跳过片头") }
                 else { ui.skipWhat = "intro"; delay(SkipShowMs); if (ui.skipWhat == "intro") ui.skipWhat = null }
             }
             // 片尾只在后面还有内容时才跳【继承 PC A-18】:片尾就是片子最后一段时,跳过去等于直接播完
             outro != null && !skippedOutro && p >= outro.start && p < outro.endInclusive - 1 &&
                 (outro.endInclusive < ui.duration - 2 || ui.next(target.itemId) != null) -> {
                 skippedOutro = true
-                if (ui.skipAuto) skipOutro(ui, target) { doSeek(it) }
+                if (ui.skipAuto) skipOutro(ui, target) { doSeekExact(it) }
                 else { ui.skipWhat = "outro"; delay(SkipShowMs); if (ui.skipWhat == "outro") ui.skipWhat = null }
             }
         }
@@ -715,7 +720,7 @@ fun TvPlayerPage(r: TvRoute.Player) {
                 holdJob?.cancel()
                 if (ui.hold) { ui.hold = false; doSpeed(ui.speed); return true }
                 if (ui.skipWhat != null) {
-                    skipNow(ui, target, ::doSeek)
+                    skipNow(ui, target, ::doSeekExact)
                 } else {
                     val wantPause = !ui.paused
                     doPause(wantPause)
@@ -735,7 +740,7 @@ fun TvPlayerPage(r: TvRoute.Player) {
                 }
                 Key.DirectionUp -> {
                     if (down) {
-                        if (ui.skipWhat != null) skipNow(ui, target, ::doSeek)
+                        if (ui.skipWhat != null) skipNow(ui, target, ::doSeekExact)
                         else { ui.lastDeckDir = 1; ui.deckIndex = 0 }
                     }
                     true
@@ -927,9 +932,9 @@ fun TvPlayerPage(r: TvRoute.Player) {
                     }
                 },
                 onTogglePause = { togglePauseWithFeedback() },
-                onSkip = { skipNow(ui, target, ::doSeek) },
+                onSkip = { skipNow(ui, target, ::doSeekExact) },
             )
-            if (ui.skipWhat != null && !ui.osd && !overlay.isOpen) SkipButton(ui) { skipNow(ui, target, ::doSeek) }
+            if (ui.skipWhat != null && !ui.osd && !overlay.isOpen) SkipButton(ui) { skipNow(ui, target, ::doSeekExact) }
             ui.noVideo?.let { NoVideoCard(ui, it) }
             if (ui.nextCard) ui.next(target.itemId)?.let { n ->
                 NextCard(n, if (UiPrefs.tvAutoNext.value) ui.countdown else null) {

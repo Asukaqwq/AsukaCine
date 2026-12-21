@@ -233,6 +233,9 @@ type Prefs struct {
 	// 杜比视界自动软解:识别到 DV 时强制 hwdec=no。默认 true ——
 	// DV 走硬解在多数 Windows 显卡上出色偏移(发绿/发紫),软解画面才是对的。
 	DolbyAutoSW bool `json:"dolby_auto_sw"`
+	// FastSeek 关键帧快跳(仅 mpv 内核生效):手动进度跳转走 absolute+keyframes,
+	// 避免长 GOP 片源每次 seek 回退逐帧解到目标点。默认 true;续播/跳过片头片尾/切版本保持 exact。
+	FastSeek bool `json:"fast_seek"`
 	// VideoRenderer Windows 端 mpv 视频渲染后端:"gpu"(起播更快)/ "gpu-next"(libplacebo,HDR/DoVi 色调映射更佳)。默认 "gpu-next"。
 	VideoRenderer string `json:"video_renderer"`
 	// 外部播放器可执行文件路径。配合 ExternalPlayerDefault 使用，或由详情页播放下拉菜单临时调用。
@@ -676,6 +679,7 @@ func DefaultPrefs() Prefs {
 		PreviewThumbs:                true,
 		SkipUseOnline:                true,
 		DolbyAutoSW:                  true,
+		FastSeek:                     true,
 		UpdateChannel:                "stable",
 		// 这里**不写** UpdateAutoCheck —— 零值 false 就是要的默认值(默认不自动查)
 		DetailBlur: 40,

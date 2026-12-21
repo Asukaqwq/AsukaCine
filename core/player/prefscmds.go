@@ -44,6 +44,7 @@ type PlaybackPrefs struct {
 	SkipUseOnline           bool              `json:"skip_use_online"`
 	PreviewThumbs           bool              `json:"preview_thumbs"`
 	DolbyAutoSW             bool              `json:"dolby_auto_sw"`
+	FastSeek                bool              `json:"fast_seek"`
 	ExternalPlayer          string            `json:"external_player"`
 	ExternalPlayerDefault   bool              `json:"external_player_default"`
 	WatchedThresholdPercent int64             `json:"watched_threshold_percent"`
@@ -347,7 +348,7 @@ func registerPrefsCommands(version string) {
 			InterpPauseShader: p.InterpPauseShader,
 			SkipIntro:         p.SkipIntro, SkipOutro: p.SkipOutro,
 			SkipAuto: p.SkipAuto, SkipUseOnline: p.SkipUseOnline,
-			PreviewThumbs: p.PreviewThumbs, DolbyAutoSW: p.DolbyAutoSW,
+			PreviewThumbs: p.PreviewThumbs, DolbyAutoSW: p.DolbyAutoSW, FastSeek: p.FastSeek,
 			ExternalPlayer:          p.ExternalPlayer,
 			ExternalPlayerDefault:   p.ExternalPlayerDefault,
 			WatchedThresholdPercent: p.WatchedThresholdPercent,
@@ -441,6 +442,9 @@ func registerPrefsCommands(version string) {
 		}
 		if v, ok := s["dolby_auto_sw"].(bool); ok {
 			p.DolbyAutoSW = v
+		}
+		if v, ok := s["fast_seek"].(bool); ok {
+			p.FastSeek = v
 		}
 		interpEcoChanged := false
 		if v, ok := s["interp_eco_mode"].(string); ok {
