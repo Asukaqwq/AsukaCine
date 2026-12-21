@@ -7,12 +7,56 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+const (
+	// 坏交织乒乓跳读检测阈值:3s 内发生 >= 6 次跨度 >= 32MiB 的 Range 跳读即切直透。
+	// 普通起播最多跳 2 次(头 -> 尾 moov -> 续播点),远低于阈值。
+	thrashJumpBytes int64 = 32 * 1024 * 1024
+	thrashWindow          = 3 * time.Second
+	thrashThreshold       = 6
+)
+
+// noteRangeJump 记录一次 Range 起点跳转;若命中坏交织乒乓模式则切到 directBypass。
+// 返回当前是否处于 directBypass 模式。
+func (o *origin) noteRangeJump(start int64, now time.Time) bool {
+	if o.directBypass.Load() {
+		return true
+	}
+	o.thrashMu.Lock()
+	defer o.thrashMu.Unlock()
+	if o.directBypass.Load() {
+		return true
+	}
+	if !o.hasLastJump || now.Sub(o.lastJumpAt) > thrashWindow {
+		o.hasLastJump = true
+		o.lastJumpStart = start
+		o.lastJumpAt = now
+		o.thrashHits = 0
+		return false
+	}
+	delta := start - o.lastJumpStart
+	if delta < 0 {
+		delta = -delta
+	}
+	o.lastJumpStart = start
+	o.lastJumpAt = now
+	if delta >= thrashJumpBytes {
+		o.thrashHits++
+		if o.thrashHits >= thrashThreshold {
+			o.directBypass.Store(true)
+			return true
+		}
+	}
+	return false
+}
 
 // stream 每连接的顺序取数窗口。连接结束即 done,它的 worker 随之退出。
 // **不持有分段数据**(数据在 diskCache 里,全连接共享)。
@@ -313,6 +357,101 @@ func (s *stream) serve(conn net.Conn, start, end int64) error {
 	return nil
 }
 
+// serveDirect 直透上游 Range 请求到播放器连接:不启 worker、不按 4MB 分块拉取、不写 diskCache。
+//
+// 仅在检测到坏交织高频大跨度跳读(o.directBypass)时启用。
+// 通过 o.client 复用对上游的 HTTP/1.1 Keep-Alive 连接池,并在客户端断连(跳走)时立刻 cancel 上游请求。
+func (o *origin) serveDirect(conn *net.TCPConn, start, end int64, hasRange bool) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-o.stop.wait():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
+	var resp *http.Response
+	for attempt := 0; attempt < 2; attempt++ {
+		if o.over() {
+			return nil
+		}
+		u, usedResolved := o.upstreamURL()
+		reqCtx, slot := withTTLSlot(ctx)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u, nil)
+		if err != nil {
+			return err
+		}
+		if hasRange {
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+		}
+		req.Header.Set("User-Agent", o.ua)
+
+		r, err := o.client.Do(req)
+		if err != nil {
+			if attempt == 0 && !o.over() {
+				if usedResolved {
+					o.dropResolved()
+				}
+				continue
+			}
+			return err
+		}
+		if r.StatusCode == http.StatusPartialContent || (r.StatusCode >= 200 && r.StatusCode < 300) {
+			o.noteResolved(u, r.Request.URL.String(), slot.ttl())
+			resp = r
+			break
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		_ = r.Body.Close()
+		if attempt == 0 {
+			if usedResolved {
+				o.dropResolved()
+			} else {
+				o.refreshUpstream(ctx)
+			}
+			continue
+		}
+		return fmt.Errorf("上游直透状态异常: %d", r.StatusCode)
+	}
+	if resp == nil {
+		return nil
+	}
+	defer resp.Body.Close()
+
+	ct := resp.Header.Get("Content-Type")
+	if ct == "" {
+		ct = o.contentType
+	}
+	var head strings.Builder
+	if hasRange && resp.StatusCode == http.StatusPartialContent {
+		head.WriteString("HTTP/1.1 206 Partial Content\r\n")
+		if cr := resp.Header.Get("Content-Range"); cr != "" {
+			fmt.Fprintf(&head, "Content-Range: %s\r\n", cr)
+		} else {
+			fmt.Fprintf(&head, "Content-Range: bytes %d-%d/%d\r\n", start, end, o.totalSize)
+		}
+	} else {
+		head.WriteString("HTTP/1.1 200 OK\r\n")
+	}
+	head.WriteString("Accept-Ranges: bytes\r\n")
+	head.WriteString("Connection: close\r\n")
+	fmt.Fprintf(&head, "Content-Type: %s\r\n", ct)
+	if resp.ContentLength >= 0 {
+		fmt.Fprintf(&head, "Content-Length: %d\r\n\r\n", resp.ContentLength)
+	} else {
+		fmt.Fprintf(&head, "Content-Length: %d\r\n\r\n", end-start+1)
+	}
+	if _, err := conn.Write([]byte(head.String())); err != nil {
+		return err
+	}
+
+	buf := make([]byte, 64*1024)
+	_, err := io.CopyBuffer(conn, resp.Body, buf)
+	return err
+}
+
 // handle 处理播放器的一次 HTTP 请求(GET/HEAD,可带 Range)。
 // mpv 是唯一受控客户端,手写最小 HTTP/1.1。
 func (o *origin) handle(conn *net.TCPConn) error {
@@ -354,6 +493,12 @@ func (o *origin) handle(conn *net.TCPConn) error {
 			return nil
 		}
 		end = start + run - 1
+	}
+
+	// 非 /cached 的 GET Range 请求:检测坏交织高频大跨度跳读。
+	// 命中后直接走流式直透(零 worker、零 4MB 块放大、零落盘),避免代理把每次跨区跳转放大成随机 IO 风暴。
+	if !cachedOnly && method != "HEAD" && hasRange && o.noteRangeJump(start, time.Now()) {
+		return o.serveDirect(conn, start, end, hasRange)
 	}
 
 	var head strings.Builder

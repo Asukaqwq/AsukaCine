@@ -213,6 +213,17 @@ type origin struct {
 	liveMu  sync.Mutex
 	liveMap map[int64]*live
 
+	// 坏交织/高频大跨度跳读检测:一旦 3s 窗口内出现 >= 6 次跨度 >= 32MiB 的 Range 跳转
+	// (例如未按时间交织的 MP4 每解一帧就在音视频轨间乒乓跳几百 MB),
+	// 将 directBypass 置 true,后续请求直接走流式直透(零 worker、零 4MB 块放大、零落盘)。
+	// 仅对当前片生效,切下一片新建 origin 自动恢复。
+	thrashMu       sync.Mutex
+	lastJumpStart  int64
+	lastJumpAt     time.Time
+	hasLastJump    bool
+	thrashHits     int
+	directBypass   atomic.Bool
+
 	// probes 只给测试看:上游被打了几次(验「302 只跟随一次」等)。
 	probes atomic.Int64
 }
