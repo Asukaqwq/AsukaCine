@@ -496,9 +496,15 @@ func (o *origin) handle(conn *net.TCPConn) error {
 	}
 
 	// 非 /cached 的 GET Range 请求:检测坏交织高频大跨度跳读。
-	// 命中后直接走流式直透(零 worker、零 4MB 块放大、零落盘),避免代理把每次跨区跳转放大成随机 IO 风暴。
+	// 命中后:
+	//   - 显式小范围有界 Range(<= 256 KiB)直接走精确 serveDirect;
+	//   - 开放/大范围 Range(ffmpeg 常规播放请求)走双窗口内存流预读(2 × 4 MiB,零落盘),
+	//     让音视频两路各自维持 1 条顺序长连接,彻底消除每秒几十次往返 TTFB 卡顿。
 	if !cachedOnly && method != "HEAD" && hasRange && o.noteRangeJump(start, time.Now()) {
-		return o.serveDirect(conn, start, end, hasRange)
+		if rangeEnd >= 0 && (end-start+1) <= dualWindowMinRange {
+			return o.serveDirect(conn, start, end, hasRange)
+		}
+		return o.serveDualWindow(conn, start, end)
 	}
 
 	var head strings.Builder

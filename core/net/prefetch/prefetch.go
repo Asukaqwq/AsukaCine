@@ -172,6 +172,7 @@ func (h *Handle) CachePathForTest() string { return h.origin.disk.path }
 func (h *Handle) Close() {
 	h.origin.closed.Store(true)
 	h.origin.stop.notifyAll()
+	h.origin.closeDual()
 	_ = h.ln.Close()
 	if h.origin.client != nil {
 		h.origin.client.CloseIdleConnections()
@@ -224,6 +225,10 @@ type origin struct {
 	thrashHits     int
 	directBypass   atomic.Bool
 
+	// dual 坏交织专用双窗口内存流缓存(2 × 4 MiB,仅在 directBypass 后按需分配)。
+	dualMu sync.Mutex
+	dual   *dualWindow
+
 	// probes 只给测试看:上游被打了几次(验「302 只跟随一次」等)。
 	probes atomic.Int64
 }
@@ -271,6 +276,12 @@ func start(ctx context.Context, upstreamURL string, threads int, cacheLimit int6
 					perHost = 6
 				}
 				tr.MaxIdleConnsPerHost = perHost
+				// 硬上限防高频 seek 时 net/http 疯狂新建数万个 dialConn 协程把 Windows 线程打爆。
+				maxConns := perHost + 8
+				if maxConns < 16 {
+					maxConns = 16
+				}
+				tr.MaxConnsPerHost = maxConns
 			}),
 			CheckRedirect: captureRedirectTTL,
 		},

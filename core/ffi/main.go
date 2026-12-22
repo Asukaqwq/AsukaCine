@@ -18,6 +18,8 @@ import "C"
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -165,6 +167,17 @@ func lp_init(configJSON *C.char) (ret C.int32_t) {
 
 		if err := paths.EnsureDirs(); err != nil {
 			bus.Logf("error", "建数据目录失败: %v", err)
+		}
+		crashName := "go-crash.log"
+		if hostCfg.PlayerOnly {
+			crashName = "go-crash-player.log"
+		}
+		crashDir := filepath.Join(paths.Root(), "logs")
+		if err := os.MkdirAll(crashDir, 0o755); err == nil {
+			if cf, err := os.OpenFile(filepath.Join(crashDir, crashName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+				_ = debug.SetCrashOutput(cf, debug.CrashOptions{})
+				_ = cf.Close()
+			}
 		}
 
 		if hostCfg.PlayerOnly {
