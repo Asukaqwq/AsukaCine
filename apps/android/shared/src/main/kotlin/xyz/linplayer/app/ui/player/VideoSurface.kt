@@ -66,6 +66,7 @@ fun VideoSurface(
     fxfgBypass: Boolean = false,
     displayHz: Float = 0f,
     srcFps: Double = 0.0,
+    leaving: Boolean = false,
     onFxfgError: ((String) -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
@@ -73,9 +74,10 @@ fun VideoSurface(
     val activeSize = remember { mutableStateOf(0 to 0) }
     val wasFxfg = remember { mutableStateOf(false) }
 
-    val resolvedFxfgMult = FxfgController.resolveMultiplier(fxfgMult, srcFps, displayHz)
+    val resolvedFxfgMult = if (leaving) 0 else FxfgController.resolveMultiplier(fxfgMult, srcFps, displayHz)
     val fpsState = remember { mutableStateOf(targetFps) }
     val matchState = remember { mutableStateOf(matchFrameRate) }
+    val leavingState = remember { mutableStateOf(leaving) }
     val fxfgMultState = remember { mutableStateOf(resolvedFxfgMult) }
     val fxfgHalfState = remember { mutableStateOf(fxfgHalfFlow) }
     val fxfgPerfState = remember { mutableStateOf(fxfgPerf) }
@@ -86,6 +88,7 @@ fun VideoSurface(
 
     fpsState.value = targetFps
     matchState.value = matchFrameRate
+    leavingState.value = leaving
     fxfgMultState.value = resolvedFxfgMult
     fxfgHalfState.value = fxfgHalfFlow
     fxfgPerfState.value = fxfgPerf
@@ -94,8 +97,13 @@ fun VideoSurface(
     hzState.value = displayHz
     errCbState.value = onFxfgError
 
-    LaunchedEffect(activeSurface.value, targetFps, matchFrameRate) {
-        applySurfaceFrameRate(activeSurface.value, targetFps, matchFrameRate)
+    LaunchedEffect(activeSurface.value, targetFps, matchFrameRate, leaving) {
+        if (leaving) applySurfaceFrameRate(activeSurface.value, 0f, false)
+        else applySurfaceFrameRate(activeSurface.value, targetFps, matchFrameRate)
+    }
+
+    LaunchedEffect(leaving) {
+        if (leaving) FxfgController.cancelPending()
     }
 
     LaunchedEffect(
@@ -107,7 +115,9 @@ fun VideoSurface(
         fxfgWide,
         fxfgBypass,
         displayHz,
+        leaving,
     ) {
+        if (leaving) return@LaunchedEffect
         val s = activeSurface.value ?: return@LaunchedEffect
         val (w, ht) = activeSize.value
         if (w <= 0 || ht <= 0 || !s.isValid) return@LaunchedEffect
@@ -155,6 +165,10 @@ fun VideoSurface(
                     override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) {
                         activeSurface.value = h.surface
                         activeSize.value = w to ht
+                        if (leavingState.value) {
+                            applySurfaceFrameRate(h.surface, 0f, false)
+                            return
+                        }
                         applySurfaceFrameRate(h.surface, fpsState.value, matchState.value)
                         if (fxfgMultState.value > 0 && FxfgController.isSupported) {
                             wasFxfg.value = true

@@ -47,12 +47,14 @@ object FxfgController {
     private var lastUniqueCount = 0L
 
     private val nativeLock = Any()
+    private val captureLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "lp-fxfg-ctl").apply { isDaemon = true }
     }
 
     @Volatile private var token = 0
+    @Volatile private var captureSessionId = 0
     @Volatile private var captureReader: ImageReader? = null
     @Volatile private var captureThread: HandlerThread? = null
     @Volatile private var currentKey: String = ""
@@ -173,23 +175,43 @@ object FxfgController {
         val appCtx = context.applicationContext
         worker.execute {
             if (myToken != token) return@execute
-            // 清理上一轮 FXFG（串行锁保证不会并发 destroy/init）
+            // 仅停掉上一轮捕获回调并销毁 Vulkan，暂保留旧 ImageReader 直到 mpv 切到新 Surface，避免切换瞬间写已关闭 Surface
+            var oldReader: ImageReader? = null
+            var oldThread: HandlerThread? = null
             synchronized(nativeLock) {
-                cleanupCaptureLocked()
-                runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
-                runCatching { NativeBridge.destroyContext() }
+                if (myToken != token) return@execute
+                oldReader = captureReader
+                oldThread = captureThread
+                captureReader = null
+                captureThread = null
+                stopCaptureListenerLocked(oldReader)
+                destroyNativeLocked()
             }
-            if (myToken != token) return@execute
+            if (myToken != token) {
+                closeReaderAndThread(oldReader, oldThread)
+                return@execute
+            }
 
             val failAndFallback: (String) -> Unit = { msg ->
-                active.value = false
-                starting.value = false
-                lastError.value = msg
-                currentKey = ""
-                if (displaySurface.isValid) core.switchSurface(displaySurface, displayW, displayH)
-                mainHandler.post { onFallbackDirect(msg) }
+                var notify = false
+                synchronized(nativeLock) {
+                    if (myToken != token) {
+                        closeReaderAndThread(oldReader, oldThread)
+                    } else {
+                        active.value = false
+                        starting.value = false
+                        lastError.value = msg
+                        currentKey = ""
+                        if (displaySurface.isValid) core.switchSurface(displaySurface, displayW, displayH)
+                        closeReaderAndThread(oldReader, oldThread)
+                        notify = true
+                    }
+                }
+                if (notify) mainHandler.post { onFallbackDirect(msg) }
             }
             val thread = HandlerThread("lp-fxfg-capture").apply { start() }
+            val myCaptureSid = captureSessionId + 1
+            captureSessionId = myCaptureSid
             val reader = try {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                     throw IllegalStateException("ImageReader HardwareBuffer 需要 Android 10+ (API 29)")
@@ -205,23 +227,31 @@ object FxfgController {
                 ).also { r ->
                     r.setOnImageAvailableListener(
                         { source ->
-                            val image = runCatching { source.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
-                            try {
-                                val buf = image.hardwareBuffer
-                                if (buf != null) {
-                                    val ts = if (image.timestamp > 0L) image.timestamp else System.nanoTime()
-                                    NativeBridge.pushFrame(buf, ts)
+                            if (myCaptureSid != captureSessionId) return@setOnImageAvailableListener
+                            synchronized(captureLock) {
+                                if (myCaptureSid != captureSessionId) return@setOnImageAvailableListener
+                                val image = runCatching { source.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
+                                try {
+                                    val buf = image.hardwareBuffer
+                                    if (buf != null) {
+                                        try {
+                                            val ts = if (image.timestamp > 0L) image.timestamp else System.nanoTime()
+                                            NativeBridge.pushFrame(buf, ts)
+                                        } finally {
+                                            runCatching { buf.close() }
+                                        }
+                                    }
+                                } catch (_: Throwable) {
+                                } finally {
+                                    image.close()
                                 }
-                            } catch (_: Throwable) {
-                            } finally {
-                                image.close()
                             }
                         },
                         Handler(thread.looper),
                     )
                 }
             } catch (t: Throwable) {
-                thread.quitSafely()
+                closeReaderAndThread(null, thread)
                 val msg = "FXFG 捕获创建失败: ${t.message}"
                 Log.w(TAG, msg)
                 failAndFallback(msg)
@@ -229,13 +259,22 @@ object FxfgController {
             }
 
             if (myToken != token) {
-                runCatching { reader.close() }
-                thread.quitSafely()
+                synchronized(nativeLock) {
+                    stopCaptureListenerLocked(reader)
+                }
+                closeReaderAndThread(reader, thread)
+                closeReaderAndThread(oldReader, oldThread)
                 return@execute
             }
 
             val cacheDir = File(appCtx.filesDir, "fxfg_spv").apply { mkdirs() }
             val rc = synchronized(nativeLock) {
+                if (myToken != token) {
+                    stopCaptureListenerLocked(reader)
+                    closeReaderAndThread(reader, thread)
+                    closeReaderAndThread(oldReader, oldThread)
+                    return@execute
+                }
                 captureReader = reader
                 captureThread = thread
                 runCatching {
@@ -252,51 +291,65 @@ object FxfgController {
                 }.getOrDefault(-41)
             }
 
-            if (myToken != token) {
-                synchronized(nativeLock) {
-                    cleanupCaptureLocked()
-                    runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
-                    runCatching { NativeBridge.destroyContext() }
-                }
-                return@execute
-            }
-
             if (rc != OK) {
                 val msg = "FXFG Vulkan 初始化失败 (code=$rc)"
                 Log.w(TAG, msg)
                 synchronized(nativeLock) {
-                    cleanupCaptureLocked()
-                    runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
-                    runCatching { NativeBridge.destroyContext() }
+                    stopCaptureListenerLocked(reader)
+                    destroyNativeLocked()
+                    if (captureReader === reader) {
+                        captureReader = null
+                        captureThread = null
+                    }
+                    closeReaderAndThread(reader, thread)
                 }
                 failAndFallback(msg)
                 return@execute
             }
 
-            // 热切 mpv 至离屏 ImageReader.surface，再把可见 SurfaceView 交给 FXFG Vulkan Swapchain
-            val swRc = core.switchSurface(reader.surface, cw, ch)
-            if (swRc != 0 || myToken != token) {
-                synchronized(nativeLock) {
-                    cleanupCaptureLocked()
-                    runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
-                    runCatching { NativeBridge.destroyContext() }
-                }
-                if (myToken == token) {
-                    failAndFallback("FXFG 切换离屏 Surface 失败 (rc=$swRc)")
+            // 锁内热切 mpv 至离屏 ImageReader.surface，避免与 detachSync 并发交错；切完再关旧 reader
+            var swRc = -1
+            var cancelled = false
+            synchronized(nativeLock) {
+                if (myToken != token) {
+                    cancelled = true
+                    stopCaptureListenerLocked(reader)
+                    destroyNativeLocked()
+                    if (captureReader === reader) {
+                        captureReader = null
+                        captureThread = null
+                    }
                 } else {
-                    active.value = false
-                    starting.value = false
-                    currentKey = ""
+                    swRc = core.switchSurface(reader.surface, cw, ch)
+                    if (swRc != 0) {
+                        stopCaptureListenerLocked(reader)
+                        destroyNativeLocked()
+                        if (captureReader === reader) {
+                            captureReader = null
+                            captureThread = null
+                        }
+                    } else {
+                        runCatching {
+                            NativeBridge.setOutputSurface(displaySurface, displayW, displayH)
+                            NativeBridge.setVsyncPeriodNs(periodNs)
+                            NativeBridge.setBypass(bypass)
+                        }
+                    }
                 }
+            }
+            closeReaderAndThread(oldReader, oldThread)
+
+            if (cancelled) {
+                closeReaderAndThread(reader, thread)
+                active.value = false
+                starting.value = false
+                currentKey = ""
                 return@execute
             }
-
-            synchronized(nativeLock) {
-                runCatching {
-                    NativeBridge.setOutputSurface(displaySurface, displayW, displayH)
-                    NativeBridge.setVsyncPeriodNs(periodNs)
-                    NativeBridge.setBypass(bypass)
-                }
+            if (swRc != 0) {
+                closeReaderAndThread(reader, thread)
+                failAndFallback("FXFG 切换离屏 Surface 失败 (rc=$swRc)")
+                return@execute
             }
             active.value = true
             starting.value = false
@@ -309,49 +362,74 @@ object FxfgController {
         }
     }
 
+    /** 退场期间取消尚未完成的异步启动，防止旋转过程中重复初始化 FXFG。 */
+    fun cancelPending() {
+        token++
+        captureSessionId++
+        starting.value = false
+    }
+
     /** 停掉 FXFG 并把 mpv 热切回可见 SurfaceView。 */
     fun stopAndAttachDirect(core: CorePort, displaySurface: Surface?, displayW: Int, displayH: Int) {
         token++
+        captureSessionId++
         currentKey = ""
         active.value = false
         starting.value = false
         resolvedMult.value = 0
-        if (displaySurface != null && displaySurface.isValid && displayW > 0 && displayH > 0) {
-            core.switchSurface(displaySurface, displayW, displayH)
-        }
         synchronized(nativeLock) {
-            if (isSupported) {
-                runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
-                runCatching { NativeBridge.destroyContext() }
+            stopCaptureListenerLocked(captureReader)
+            if (displaySurface != null && displaySurface.isValid && displayW > 0 && displayH > 0) {
+                core.switchSurface(displaySurface, displayW, displayH)
+            } else {
+                core.setSurface(null, 0, 0)
             }
-            cleanupCaptureLocked()
+            destroyNativeLocked()
+            val r = captureReader
+            val t = captureThread
+            captureReader = null
+            captureThread = null
+            closeReaderAndThread(r, t)
         }
     }
 
-    /** surfaceDestroyed / onDispose 同步阻塞销毁，确保返回前 mpv 与 Vulkan 均不再触碰已销毁 Surface。 */
+    /** surfaceDestroyed / onDispose 同步阻塞销毁，确保返回前 mpv、捕获线程与 Vulkan 均已彻底停机。 */
     fun detachSync(core: CorePort) {
         token++
+        captureSessionId++
         currentKey = ""
         active.value = false
         starting.value = false
         resolvedMult.value = 0
-        core.setSurface(null, 0, 0)
         synchronized(nativeLock) {
-            if (isSupported) {
-                runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
-                runCatching { NativeBridge.destroyContext() }
-            }
-            cleanupCaptureLocked()
+            stopCaptureListenerLocked(captureReader)
+            core.setSurface(null, 0, 0)
+            destroyNativeLocked()
+            val r = captureReader
+            val t = captureThread
+            captureReader = null
+            captureThread = null
+            closeReaderAndThread(r, t)
         }
     }
 
-    private fun cleanupCaptureLocked() {
-        val r = captureReader
-        captureReader = null
-        val t = captureThread
-        captureThread = null
-        runCatching { r?.setOnImageAvailableListener(null, null) }
-        runCatching { r?.close() }
-        runCatching { t?.quitSafely() }
+    /** 先使会话失效并摘掉监听，再抢占一次 captureLock 以等待在途 pushFrame 返回。 */
+    private fun stopCaptureListenerLocked(reader: ImageReader?) {
+        captureSessionId++
+        runCatching { reader?.setOnImageAvailableListener(null, null) }
+        synchronized(captureLock) { }
+    }
+
+    /** 严格按上游要求顺序销毁：先 destroyContext() 停并 join 渲染线程，再释放输出 Surface。 */
+    private fun destroyNativeLocked() {
+        if (!isSupported) return
+        runCatching { NativeBridge.destroyContext() }
+        runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
+    }
+
+    private fun closeReaderAndThread(reader: ImageReader?, thread: HandlerThread?) {
+        runCatching { reader?.setOnImageAvailableListener(null, null) }
+        runCatching { reader?.close() }
+        runCatching { thread?.quitSafely() }
     }
 }

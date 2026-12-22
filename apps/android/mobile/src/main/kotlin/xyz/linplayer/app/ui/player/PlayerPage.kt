@@ -1125,9 +1125,12 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             fxfgBypass = xyz.linplayer.app.data.UiPrefs.fxfgBypass.value,
             displayHz = playerView.display?.refreshRate ?: 0f,
             srcFps = detectedSrcFps,
+            leaving = leaving,
             onFxfgError = { msg ->
-                xyz.linplayer.app.data.UiPrefs.setFxfgMult(playerView.context, 0)
-                app.toast(msg, ToastKind.Error)
+                if (!leaving) {
+                    xyz.linplayer.app.data.UiPrefs.setFxfgMult(playerView.context, 0)
+                    app.toast(msg, ToastKind.Error)
+                }
             },
         )
 
