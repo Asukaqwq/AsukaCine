@@ -19,7 +19,7 @@ use super::{
 const LIB_COUNTS_FRESH: Duration = Duration::from_secs(300);
 const LIB_VIEWS_FRESH: Duration = Duration::from_secs(300);
 const LIB_FILTERS_FRESH: Duration = Duration::from_secs(600);
-const LIB_PAGE0_FRESH: Duration = Duration::from_secs(180);
+const LIB_PAGE0_FRESH: Duration = Duration::from_secs(30);
 
 fn format_counts_summary(c: &Value) -> String {
     let movies = c
@@ -154,8 +154,62 @@ pub fn sync_split_views(ui: &crate::MainWindow) {
     ui.set_library_hidden_views(ModelRc::from(Rc::new(VecModel::from(hidden))));
 }
 
+/// 封面异步回填时仅原地更新对应 `id` 的单行封面，避免整表重建 VecModel 造成闪烁或 Slint 回调期重入卡死。
+pub fn patch_split_view_cover(ui: &crate::MainWindow, id: &str, decoded: &images::DecodedImage) {
+    let img = decoded.to_slint();
+    for model in [ui.get_library_visible_views(), ui.get_library_hidden_views()] {
+        if let Some(vm) = model.as_any().downcast_ref::<VecModel<LibraryViewData>>() {
+            for i in 0..vm.row_count() {
+                if let Some(mut row) = vm.row_data(i) {
+                    if row.id.as_str() == id {
+                        row.cover = img.clone();
+                        row.has_cover = true;
+                        vm.set_row_data(i, row);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn apply_hidden_optimistic(ui: &crate::MainWindow, id: &str, hidden: bool) {
+    let model = ui.get_library_views();
+    let mut visible_home: Vec<LibraryViewData> = Vec::new();
+    let mut visible_lib: Vec<LibraryViewData> = Vec::new();
+    let mut hidden_lib: Vec<LibraryViewData> = Vec::new();
+    if let Some(vm) = model.as_any().downcast_ref::<VecModel<LibraryViewData>>() {
+        for i in 0..vm.row_count() {
+            if let Some(mut row) = vm.row_data(i) {
+                if row.id.as_str() == id {
+                    row.blocked = hidden;
+                    vm.set_row_data(i, row.clone());
+                }
+                if row.blocked {
+                    hidden_lib.push(row);
+                } else {
+                    visible_home.push(row.clone());
+                    visible_lib.push(row);
+                }
+            }
+        }
+    }
+    ui.set_home_libraries(ModelRc::from(Rc::new(VecModel::from(visible_home))));
+    ui.set_library_visible_views(ModelRc::from(Rc::new(VecModel::from(visible_lib))));
+    ui.set_library_hidden_views(ModelRc::from(Rc::new(VecModel::from(hidden_lib))));
+}
+
 /// 隐藏或取消隐藏某个媒体库（复用核心层 blocklist，按库 ID 精确匹配）。
+/// UI 线程 0ms 乐观更新，后台仅持久化并失效缓存 + 静默刷新首页，避免双线程并发强刷与跨线程升级窗口。
 pub fn set_library_hidden(ctx: &AppCtx, id: String, name: String, hidden: bool) {
+    let ui_weak = ctx.ui.clone();
+    let id_opt = id.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            apply_hidden_optimistic(&ui, &id_opt, hidden);
+        }
+    });
+
     let c = ctx.clone();
     std::thread::spawn(move || match c.core.emby_set_blocked(json!({
         "id": id,
@@ -173,9 +227,17 @@ pub fn set_library_hidden(ctx: &AppCtx, id: String, name: String, hidden: bool) 
                 false,
             );
             super::home::load_force(&c);
-            load_views_only_force(&c);
         }
-        Err(e) => c.toast(e.advice(), true),
+        Err(e) => {
+            let ui_rb = c.ui.clone();
+            let id_rb = id.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_rb.upgrade() {
+                    apply_hidden_optimistic(&ui, &id_rb, !hidden);
+                }
+            });
+            c.toast(e.advice(), true);
+        }
     });
 }
 
@@ -274,18 +336,22 @@ fn apply_views_value(
             let ui_weak = ui_weak_cov.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
+                    let mut patched_id = String::new();
                     if let Some(vm) = ui
                         .get_library_views()
                         .as_any()
                         .downcast_ref::<VecModel<LibraryViewData>>()
                     {
                         if let Some(mut row) = vm.row_data(all_idx) {
+                            patched_id = row.id.to_string();
                             row.cover = decoded.to_slint();
                             row.has_cover = true;
                             vm.set_row_data(all_idx, row);
                         }
                     }
-                    sync_split_views(&ui);
+                    if !patched_id.is_empty() {
+                        patch_split_view_cover(&ui, &patched_id, &decoded);
+                    }
                     if let Some(vi) = vis_idx {
                         if let Some(vm) = ui
                             .get_home_libraries()

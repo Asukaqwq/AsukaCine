@@ -72,7 +72,34 @@ function Assert-LastExit([string]$Step) {
     }
 }
 
+function Import-LocalSecrets {
+    $envFile = Join-Path $Root "secrets.local.env"
+    if (-not (Test-Path $envFile)) { return }
+    $loaded = @()
+    foreach ($rawLine in Get-Content -Path $envFile -Encoding UTF8) {
+        $line = $rawLine.Trim()
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        $idx = $line.IndexOf('=')
+        if ($idx -le 0) { continue }
+        $key = $line.Substring(0, $idx).Trim()
+        $val = $line.Substring($idx + 1).Trim()
+        if (($val.StartsWith('"') -and $val.EndsWith('"') -and $val.Length -ge 2) -or
+            ($val.StartsWith("'") -and $val.EndsWith("'") -and $val.Length -ge 2)) {
+            $val = $val.Substring(1, $val.Length - 2)
+        }
+        $existing = [Environment]::GetEnvironmentVariable($key, "Process")
+        if ([string]::IsNullOrWhiteSpace($existing) -and -not [string]::IsNullOrWhiteSpace($val)) {
+            [Environment]::SetEnvironmentVariable($key, $val, "Process")
+            $loaded += $key
+        }
+    }
+    if ($loaded.Count -gt 0) {
+        Write-Host ("已从 secrets.local.env 加载凭据变量: " + ($loaded -join " ")) -ForegroundColor DarkGray
+    }
+}
+
 function Warn-SecretsIfMissing {
+    Import-LocalSecrets
     if ([string]::IsNullOrWhiteSpace($env:TMDB_API_KEY)) {
         Write-Warning "当前未设置 `$env:TMDB_API_KEY，核心层将以无 TMDB 凭据模式编译。如需注入，请先在当前终端设置 `$env:TMDB_API_KEY 后再运行。"
     }

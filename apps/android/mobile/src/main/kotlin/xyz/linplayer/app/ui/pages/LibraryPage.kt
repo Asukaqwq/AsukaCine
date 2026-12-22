@@ -194,7 +194,7 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
         val r = if (offset == 0) {
             app.cachedBlock(
                 "lib_p0:${route.viewId}:$filterKey",
-                300_000L,
+                30_000L,
                 "emby.listItemsPage",
                 cmdArgs,
                 forceRefresh = forceRefresh,

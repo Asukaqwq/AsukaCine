@@ -214,14 +214,38 @@ type RestoreCandidate struct {
 
 // ---------------------------------------------------------------- 归一化 / 键
 
+// isZeroProviderID 判断 scrape 失败占位值(如极影视给未刮削影片返回的 "0")。
+func isZeroProviderID(s string) bool {
+	if s == "" {
+		return true
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] != '0' {
+			return false
+		}
+	}
+	return true
+}
+
+func validProviderID(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	t := strings.TrimSpace(*p)
+	if isZeroProviderID(t) {
+		return nil
+	}
+	return &t
+}
+
 // ExtractProviderID 从 ProviderIds 取值。
-// ★ 键名**大小写不敏感**(不同刮削器写 Tmdb / TMDB / tmdb 都有),空串当没有。
+// ★ 键名**大小写不敏感**(不同刮削器写 Tmdb / TMDB / tmdb 都有),空串或全零占位("0")当没有。
 func ExtractProviderID(providerIDs map[string]string, key string) *string {
 	lk := strings.ToLower(key)
 	for k, v := range providerIDs {
 		if strings.ToLower(k) == lk {
 			t := strings.TrimSpace(v)
-			if t == "" {
+			if isZeroProviderID(t) {
 				return nil
 			}
 			return &t
@@ -302,8 +326,8 @@ func BuildCanonicalKey(
 	seasonNumber, episodeNumber, year *int64,
 ) string {
 	puk := NormalizePUK(presentationKey)
-	tmdbID = nonEmptyPtr(tmdbID)
-	seriesTmdbID = nonEmptyPtr(seriesTmdbID)
+	tmdbID = validProviderID(tmdbID)
+	seriesTmdbID = validProviderID(seriesTmdbID)
 
 	if kind == KindMovie {
 		if tmdbID != nil {
@@ -375,19 +399,20 @@ func FingerprintOfCandidate(c Candidate, seriesTmdbID *string) (Fingerprint, boo
 	}
 	var resolvedSeriesTmdb *string
 	if kind == KindEpisode {
-		resolvedSeriesTmdb = seriesTmdbID
+		resolvedSeriesTmdb = validProviderID(seriesTmdbID)
 	}
 	nt := NormalizeText(c.Name)
 	nst := NormalizeText(strDeref(c.SeriesName))
+	cleanTmdb := validProviderID(c.TmdbID)
 	return Fingerprint{
 		MediaKind: kind,
-		CanonicalKey: BuildCanonicalKey(kind, c.ID, c.TmdbID, resolvedSeriesTmdb,
+		CanonicalKey: BuildCanonicalKey(kind, c.ID, cleanTmdb, resolvedSeriesTmdb,
 			c.PresentationKey, nt, nst, c.SeasonNo, c.EpisodeNo, c.Year),
 		Title:                 c.Name,
 		NormalizedTitle:       nt,
 		SeriesTitle:           c.SeriesName,
 		NormalizedSeriesTitle: nst,
-		TmdbID:                c.TmdbID,
+		TmdbID:                cleanTmdb,
 		SeriesTmdbID:          resolvedSeriesTmdb,
 		SeasonNumber:          c.SeasonNo,
 		EpisodeNumber:         c.EpisodeNo,
@@ -408,8 +433,8 @@ func FingerprintOfRecord(r Record) Fingerprint {
 		NormalizedTitle:       NormalizeText(r.Title),
 		SeriesTitle:           r.SeriesTitle,
 		NormalizedSeriesTitle: NormalizeText(strDeref(r.SeriesTitle)),
-		TmdbID:                r.TmdbID,
-		SeriesTmdbID:          r.SeriesTmdbID,
+		TmdbID:                validProviderID(r.TmdbID),
+		SeriesTmdbID:          validProviderID(r.SeriesTmdbID),
 		SeasonNumber:          r.SeasonNumber,
 		EpisodeNumber:         r.EpisodeNo,
 		Year:                  r.Year,

@@ -210,7 +210,7 @@ impl AppCtx {
         }
     }
 
-    /// 精准失效当前账号的首页视图与书架缓存（用于屏蔽库/改馆/改序等结构变更）。
+    /// 精准失效当前账号的首页视图、书架与媒体库首屏缓存（用于屏蔽库/改馆/手动刷新等结构变更）。
     pub fn invalidate_home_views_cache(&self) {
         if let Some(sess) = self.current_session() {
             let scope = sess.cache_scope();
@@ -218,6 +218,8 @@ impl AppCtx {
             metacache::invalidate(&format!("{scope}|home:counts"));
             metacache::invalidate(&format!("{scope}|home:hero_v2"));
             metacache::invalidate_prefix(&format!("{scope}|home:shelf:"));
+            metacache::invalidate_prefix(&format!("{scope}|lib:page0:"));
+            metacache::invalidate_prefix(&format!("{scope}|lib:filters:"));
         }
     }
 

@@ -183,7 +183,7 @@ fun MediaHubPage(nav: NavController) {
 
     PullToRefreshBox(
         isRefreshing = refreshing,
-        onRefresh = { app.bumpViewCoverEpoch(); refreshing = true; reload++ },
+        onRefresh = { app.bumpViewCoverEpoch(); app.markLibraryPagesStale(); refreshing = true; reload++ },
         modifier = Modifier.fillMaxSize().background(c.bg),
     ) {
         LazyColumn(

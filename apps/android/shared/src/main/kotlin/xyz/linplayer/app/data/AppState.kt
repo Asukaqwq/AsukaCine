@@ -325,12 +325,23 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         return resolvedSeason
     }
 
-    /** 媒体库可见性变更后立即失效首页与媒体库总览缓存并通知离屏页刷新。 */
+    /** 将各媒体库首屏列表与筛选缓存标旧，确保下次进入时保留秒显并后台拉取最新内容。 */
+    fun markLibraryPagesStale() {
+        val sc = cacheScope()
+        if (sc.isNotEmpty()) {
+            MetaCache.markPrefixStale("$sc|lib_p0:")
+            MetaCache.markPrefixStale("$sc|lib_filters:")
+        }
+    }
+
+    /** 媒体库可见性变更后立即失效首页与媒体库总览缓存并标旧库内列表，通知离屏页刷新。 */
     fun invalidateHomeViews() {
         val sc = cacheScope()
         if (sc.isNotEmpty()) {
             MetaCache.invalidate("$sc|home:views")
             MetaCache.invalidate("$sc|hub:views:all")
+            MetaCache.markPrefixStale("$sc|lib_p0:")
+            MetaCache.markPrefixStale("$sc|lib_filters:")
         }
         notifyInvalidate("library")
     }

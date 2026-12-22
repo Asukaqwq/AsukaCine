@@ -405,18 +405,22 @@ fn apply_views_to_ui(
                 let Some(ui) = ui_w.upgrade() else {
                     return;
                 };
+                let mut patched_id = String::new();
                 if let Some(vm) = ui
                     .get_library_views()
                     .as_any()
                     .downcast_ref::<VecModel<LibraryViewData>>()
                 {
                     if let Some(mut row) = vm.row_data(all_idx) {
+                        patched_id = row.id.to_string();
                         row.cover = decoded.to_slint();
                         row.has_cover = true;
                         vm.set_row_data(all_idx, row);
                     }
                 }
-                super::library::sync_split_views(&ui);
+                if !patched_id.is_empty() {
+                    super::library::patch_split_view_cover(&ui, &patched_id, &decoded);
+                }
                 if let Some(vi) = vis_idx {
                     if let Some(vm) = ui
                         .get_home_libraries()
@@ -583,14 +587,6 @@ fn load_with_mode(ctx: &AppCtx, force_refresh: bool) {
         *g = scope_id.clone();
     }
     let home_gen = images::begin_scope(Scope::Home);
-    let on_home = ctx
-        .ui
-        .upgrade()
-        .map(|u| u.get_current_route().as_str() == "home")
-        .unwrap_or(true);
-    if on_home {
-        images::set_active_route("home");
-    }
 
     let views_key = format!("{scope_id}|home:views");
     let has_cached_views = !force_refresh && metacache::has_hint(&views_key);
@@ -599,6 +595,9 @@ fn load_with_mode(ctx: &AppCtx, force_refresh: bool) {
     let ui_weak = ctx.ui.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
+            if ui.get_current_route().as_str() == "home" {
+                images::set_active_route("home");
+            }
             // 有本地持久化缓存时零白屏秒开，不展示 Loading 遮罩
             if !has_cached_views {
                 ui.set_home_loading(true);

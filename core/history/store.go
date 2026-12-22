@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -160,14 +161,23 @@ func sortRecords(rs []Record) {
 	sort.SliceStable(rs, func(i, j int) bool { return rs[i].LastPlayedAt > rs[j].LastPlayedAt })
 }
 
+// isPoisonedCanonicalKey 过滤历史上因 ProviderIds.Tmdb="0" 产生的撞车主键。
+func isPoisonedCanonicalKey(ck string) bool {
+	return ck == "movie:tmdb:0" ||
+		strings.HasPrefix(ck, "series:tmdb:0:") ||
+		strings.HasPrefix(ck, "episode:tmdb:0:")
+}
+
 // findExisting 本服里找同一份内容的既有记录:canonicalKey → lastEmbyItemId → PUK,**三级兜底**。
 //
 // ★ 三级缺一不可:canonicalKey 会随元数据补全而变(查到 TMDB 之后就换了),
 // 只按它找会在那一刻把同一份内容判成新记录。
 func findExisting(records []Record, fp Fingerprint, itemID string) *Record {
-	for i := range records {
-		if records[i].CanonicalKey == fp.CanonicalKey {
-			return &records[i]
+	if fp.CanonicalKey != "" && !isPoisonedCanonicalKey(fp.CanonicalKey) {
+		for i := range records {
+			if records[i].CanonicalKey == fp.CanonicalKey {
+				return &records[i]
+			}
 		}
 	}
 	for i := range records {

@@ -310,3 +310,47 @@ func TestMatch都没有TMDB时同名也不能算强匹配(t *testing.T) {
 		t.Fatalf("只有季集号相同不该算匹配,实得 %+v —— 不同剧的第 1 季第 3 集会串台", got)
 	}
 }
+
+func TestTmdbZeroNotMatchedAcrossMovies(t *testing.T) {
+	if got := ExtractProviderID(map[string]string{"Tmdb": "0"}, "Tmdb"); got != nil {
+		t.Fatalf("Tmdb=\"0\" 应视为无效占位,实得 %q", *got)
+	}
+	if got := ExtractProviderID(map[string]string{"tmdb": "000"}, "Tmdb"); got != nil {
+		t.Fatalf("Tmdb=\"000\" 应视为无效占位,实得 %q", *got)
+	}
+	if got := ExtractProviderID(map[string]string{"Tmdb": "126963"}, "Tmdb"); got == nil || *got != "126963" {
+		t.Fatalf("有效 Tmdb 不应被过滤,实得 %v", got)
+	}
+
+	c1 := Candidate{ID: "col_a", Name: "影片A", Type: "Movie", TmdbID: sp("0"), PresentationKey: sp("col_a")}
+	c2 := Candidate{ID: "col_b", Name: "影片B", Type: "Movie", TmdbID: sp("0"), PresentationKey: sp("col_b")}
+	fp1, _ := FingerprintOfCandidate(c1, nil)
+	fp2, _ := FingerprintOfCandidate(c2, nil)
+	if fp1.CanonicalKey == "movie:tmdb:0" || fp2.CanonicalKey == "movie:tmdb:0" {
+		t.Fatalf("tmdb=0 不应生成撞车主键 movie:tmdb:0: %q / %q", fp1.CanonicalKey, fp2.CanonicalKey)
+	}
+	if fp1.CanonicalKey == fp2.CanonicalKey {
+		t.Fatalf("两部不同电影不应共用同一个 canonical_key: %q", fp1.CanonicalKey)
+	}
+
+	// 旧 history.json 中已存在的 movie:tmdb:0 记录不得串台到新电影上
+	legacyRecs := []Record{
+		{
+			RecordID:          "old",
+			CanonicalKey:      "movie:tmdb:0",
+			MediaKind:         KindMovie,
+			Title:             "影片A",
+			TmdbID:            sp("0"),
+			LastEmbyItemID:    sp("col_a"),
+			PresentationKey:   sp("col_a"),
+			LastPositionTicks: 546 * TicksPerSec,
+		},
+	}
+	if hit := findExisting(legacyRecs, fp2, c2.ID); hit != nil {
+		t.Fatalf("新电影不应命中旧的 movie:tmdb:0 记录,实得 %+v", hit)
+	}
+	// 原电影本身仍可通过 item_id / PUK 命中自己
+	if hit := findExisting(legacyRecs, fp1, c1.ID); hit == nil || hit.RecordID != "old" {
+		t.Fatalf("原电影应仍能按 item_id/PUK 命中自身记录,实得 %+v", hit)
+	}
+}

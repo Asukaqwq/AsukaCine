@@ -40,6 +40,15 @@ object MetaCache {
 
     private val mem = LruCache<String, MemEntry>(128)
     private val inflight = ConcurrentHashMap<String, Boolean>()
+    // 前缀级陈旧时间戳：L2 磁盘文件按 SHA-256 命名不存原始 key，通过记录失效时刻让命中旧盘缓时自动走 SWR 刷新
+    private val stalePrefixes = ConcurrentHashMap<String, Long>()
+
+    private fun isStaleByPrefix(key: String, savedAtMs: Long): Boolean {
+        for ((prefix, ts) in stalePrefixes) {
+            if (key.startsWith(prefix) && savedAtMs <= ts) return true
+        }
+        return false
+    }
 
     fun init(persistentDir: File, legacyCacheDir: File? = null) {
         val dir = File(persistentDir, "meta-cache")
@@ -91,7 +100,8 @@ object MetaCache {
     fun peekMem(key: String, freshMs: Long): Hit? {
         val entry = mem.get(key) ?: return null
         val age = System.currentTimeMillis() - entry.savedAtMs
-        return Hit(entry.value, age in 0..freshMs)
+        val fresh = !isStaleByPrefix(key, entry.savedAtMs) && age in 0..freshMs
+        return Hit(entry.value, fresh)
     }
 
     /** 读取 L1 内存 → 回落 L2 磁盘 JSON（IO 线程），命中磁盘自动回填 L1。 */
@@ -110,7 +120,8 @@ object MetaCache {
         } ?: return null
         mem.put(key, loaded)
         val age = System.currentTimeMillis() - loaded.savedAtMs
-        return Hit(loaded.value, age in 0..freshMs)
+        val fresh = !isStaleByPrefix(key, loaded.savedAtMs) && age in 0..freshMs
+        return Hit(loaded.value, fresh)
     }
 
     /** 立即写入 L1 内存，并原子异步落盘到 L2。 */
@@ -213,6 +224,11 @@ object MetaCache {
         }
     }
 
+    /** 仅标记某前缀下的缓存为过期（覆盖 L1 内存与 L2 磁盘，保留秒显并触发后台 SWR 刷新）。 */
+    fun markPrefixStale(prefix: String) {
+        stalePrefixes[prefix] = System.currentTimeMillis()
+    }
+
     /** 失效单个缓存键（内存 + 磁盘）。 */
     fun invalidate(key: String) {
         mem.remove(key)
@@ -225,6 +241,7 @@ object MetaCache {
     /** 清空全部元数据磁盘与内存缓存（退登 / 手动清缓存）。 */
     fun clearAll() {
         mem.evictAll()
+        stalePrefixes.clear()
         val dir = cacheDir ?: return
         ioScope.launch {
             runCatching { dir.listFiles()?.forEach { it.delete() } }
