@@ -2198,7 +2198,17 @@ impl PlayerController {
 
         {
             let ctrl_c = Arc::clone(&ctrl);
+            let last_activity = std::cell::Cell::new(None::<Instant>);
             overlay.on_pointer_activity(move || {
+                let now = Instant::now();
+                // 节流至 ~40Hz：避免 500–1000Hz 高回报率鼠标在播放页滑动时高频抢锁与触发 Win32 热区查询；
+                // 光标自动隐藏阈值 2.2s 远大于 25ms，故静止后首次移动始终立即放行。
+                if let Some(prev) = last_activity.get() {
+                    if now.duration_since(prev) < Duration::from_millis(25) {
+                        return;
+                    }
+                }
+                last_activity.set(Some(now));
                 let (want_top, want_bottom, want_cursor_hidden) = ctrl_c.refresh_cursor_hover_zones();
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     if ov.get_top_bar_visible() != want_top {

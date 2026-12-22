@@ -976,107 +976,6 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 断点续播提示条（左下角暗色毛玻璃胶囊，与右下角跳过提示对称统一）───
-        Rectangle {
-            property <bool> shown: root.resume-prompt-text != "";
-            property <length> rest-y: root.bottom-bar-visible ? (parent.height - 134px) : (parent.height - 58px);
-            x: 24px;
-            y: shown ? rest-y : (rest-y + 10px);
-            height: 38px;
-            width: res-r.preferred-width;
-            border-radius: 19px;
-            background: #0A0C12CC;
-            border-width: 1px;
-            border-color: #FFFFFF28;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: #00000066;
-            opacity: shown ? 1.0 : 0.0;
-            visible: self.opacity > 0.02;
-            animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-            animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-            res-r := HorizontalLayout {
-                padding-left: 14px;
-                padding-right: 7px;
-                spacing: 10px;
-                alignment: center;
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 6px;
-                        height: 6px;
-                        border-radius: 3px;
-                        background: #E5BC6E;
-                    }
-                }
-                Text {
-                    text: root.resume-prompt-text;
-                    color: #EBEBF0;
-                    font-size: 12.5px;
-                    font-weight: 500;
-                    vertical-alignment: center;
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 1px;
-                        height: 14px;
-                        background: #FFFFFF22;
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        height: 26px;
-                        width: rs-btn.preferred-width;
-                        border-radius: 13px;
-                        background: rs-ta.has-hover ? #FFFFFF2E : #FFFFFF18;
-                        border-width: 1px;
-                        border-color: rs-ta.has-hover ? #FFFFFF48 : #FFFFFF24;
-                        animate background { duration: 120ms; }
-                        animate border-color { duration: 120ms; }
-                        rs-btn := HorizontalLayout {
-                            padding-left: 11px;
-                            padding-right: 11px;
-                            alignment: center;
-                            Text {
-                                text: "从头播放";
-                                color: rs-ta.has-hover ? #FFFFFF : #F0C978;
-                                font-size: 12px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
-                        }
-                        rs-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.restart-from-beginning(); }
-                        }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 24px;
-                        height: 24px;
-                        border-radius: 12px;
-                        background: rs-close-ta.has-hover ? #FFFFFF20 : transparent;
-                        animate background { duration: 120ms; }
-                        Image {
-                            source: @image-url("../icons/close.svg");
-                            width: 11px;
-                            height: 11px;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            colorize: rs-close-ta.has-hover ? #FFFFFF : #9CA3AF;
-                        }
-                        rs-close-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.resume-prompt-text = ""; }
-                        }
-                    }
-                }
-            }
-        }
-
         // ── 音量调节 OSD 指示条（滚轮 / 快捷键 / 静音切换时浮出，约 1.1s 后淡出）──
         Rectangle {
             x: (parent.width - self.width) / 2;
@@ -1135,73 +1034,6 @@ export component PlayerOverlayWindow inherits Window {
                     horizontal-alignment: right;
                     vertical-alignment: center;
                 }
-            }
-        }
-
-        // ── 实时跳过片头 / 片尾提示条（右下角滑入淡出，底栏隐藏时贴近底角）──
-        Rectangle {
-            property <bool> shown: root.skip-prompt-text != "";
-            property <length> rest-y: root.bottom-bar-visible ? (parent.height - 134px) : (parent.height - 58px);
-            x: parent.width - self.width - (root.drawer-open ? (root.drawer-w + 28px) : 24px);
-            y: shown ? rest-y : (rest-y + 10px);
-            height: 40px;
-            width: sk-r.preferred-width;
-            border-radius: 20px;
-            background: sk-ta.has-hover ? #1A1E28CC : #0A0C12C0;
-            border-width: 1px;
-            border-color: #FFFFFF2A;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: #00000066;
-            opacity: shown ? 1.0 : 0.0;
-            visible: self.opacity > 0.02;
-            animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-            animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-            animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-            animate background { duration: 120ms; }
-            sk-r := HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                spacing: 8px;
-                alignment: center;
-                VerticalLayout {
-                    alignment: center;
-                    Image {
-                        source: @image-url("../icons/skip-next.svg");
-                        width: 15px;
-                        height: 15px;
-                        colorize: #FFFFFF;
-                    }
-                }
-                Text {
-                    text: root.skip-prompt-text;
-                    color: #FFFFFF;
-                    font-size: 13px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
-                if root.skip-prompt-key != "": VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        height: 22px;
-                        width: sk-key-t.preferred-width + 12px;
-                        border-radius: 11px;
-                        background: #FFFFFF1E;
-                        border-width: 1px;
-                        border-color: #FFFFFF30;
-                        sk-key-t := Text {
-                            text: root.skip-prompt-key;
-                            color: #E5BC6E;
-                            font-size: 11px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-            }
-            sk-ta := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.trigger-skip-prompt(); }
             }
         }
 
@@ -3275,6 +3107,182 @@ export component PlayerOverlayWindow inherits Window {
                         }
                     }
                 }
+            }
+        }
+
+        // ── 断点续播提示条（置于底栏之上且固定纵向位置，避免被底栏热区拦截或随底栏显隐跳动）───
+        Rectangle {
+            property <bool> shown: root.resume-prompt-text != "";
+            property <length> rest-y: parent.height - 134px;
+            x: 24px;
+            y: shown ? rest-y : (rest-y + 10px);
+            height: 40px;
+            width: res-r.preferred-width;
+            border-radius: 20px;
+            background: #0A0C12CC;
+            border-width: 1px;
+            border-color: #FFFFFF28;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: #00000066;
+            opacity: shown ? 1.0 : 0.0;
+            visible: self.opacity > 0.02;
+            animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                moved => { root.pointer-activity(); }
+            }
+            res-r := HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 7px;
+                spacing: 10px;
+                alignment: center;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: #E5BC6E;
+                    }
+                }
+                Text {
+                    text: root.resume-prompt-text;
+                    color: #EBEBF0;
+                    font-size: 12.5px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 1px;
+                        height: 14px;
+                        background: #FFFFFF22;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 28px;
+                        width: rs-btn.preferred-width;
+                        border-radius: 14px;
+                        background: rs-ta.has-hover ? #FFFFFF2E : #FFFFFF18;
+                        border-width: 1px;
+                        border-color: rs-ta.has-hover ? #FFFFFF48 : #FFFFFF24;
+                        animate background { duration: 120ms; }
+                        animate border-color { duration: 120ms; }
+                        rs-btn := HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            alignment: center;
+                            Text {
+                                text: "从头播放";
+                                color: rs-ta.has-hover ? #FFFFFF : #F0C978;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                        rs-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            moved => { root.pointer-activity(); }
+                            clicked => { root.restart-from-beginning(); }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 14px;
+                        background: rs-close-ta.has-hover ? #FFFFFF20 : transparent;
+                        animate background { duration: 120ms; }
+                        Image {
+                            source: @image-url("../icons/close.svg");
+                            width: 11px;
+                            height: 11px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            colorize: rs-close-ta.has-hover ? #FFFFFF : #9CA3AF;
+                        }
+                        rs-close-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            moved => { root.pointer-activity(); }
+                            clicked => { root.resume-prompt-text = ""; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── 实时跳过片头 / 片尾提示条（置于底栏之上且固定纵向位置，避免被底栏热区拦截或跳动）──
+        Rectangle {
+            property <bool> shown: root.skip-prompt-text != "";
+            property <length> rest-y: parent.height - 134px;
+            x: parent.width - self.width - (root.drawer-open ? (root.drawer-w + 28px) : 24px);
+            y: shown ? rest-y : (rest-y + 10px);
+            height: 40px;
+            width: sk-r.preferred-width;
+            border-radius: 20px;
+            background: sk-ta.has-hover ? #1A1E28CC : #0A0C12C0;
+            border-width: 1px;
+            border-color: #FFFFFF2A;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: #00000066;
+            opacity: shown ? 1.0 : 0.0;
+            visible: self.opacity > 0.02;
+            animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate background { duration: 120ms; }
+            sk-r := HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 8px;
+                alignment: center;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("../icons/skip-next.svg");
+                        width: 15px;
+                        height: 15px;
+                        colorize: #FFFFFF;
+                    }
+                }
+                Text {
+                    text: root.skip-prompt-text;
+                    color: #FFFFFF;
+                    font-size: 13px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                if root.skip-prompt-key != "": VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 22px;
+                        width: sk-key-t.preferred-width + 12px;
+                        border-radius: 11px;
+                        background: #FFFFFF1E;
+                        border-width: 1px;
+                        border-color: #FFFFFF30;
+                        sk-key-t := Text {
+                            text: root.skip-prompt-key;
+                            color: #E5BC6E;
+                            font-size: 11px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            sk-ta := TouchArea {
+                mouse-cursor: pointer;
+                moved => { root.pointer-activity(); }
+                clicked => { root.trigger-skip-prompt(); }
             }
         }
 
