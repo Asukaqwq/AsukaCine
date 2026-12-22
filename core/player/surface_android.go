@@ -49,6 +49,7 @@ func decodeThreads() int {
 var (
 	surfMu    sync.Mutex
 	surfWid   int64 // 当前绑着的 Surface(jobject 的地址),0 = 没绑
+	surfVoAlt bool  // kind=3 热切时在 "gpu" / "gpu,lavfi" 间交替,避免经过 vo=null 丢旋转
 	surfReady atomic.Bool
 )
 
@@ -74,8 +75,8 @@ func videoOutReady() bool { return surfReady.Load() }
 // 绑定 = `wid=<jobject>` + `force-window=yes` + `vo=gpu`(property)。
 // `force-window` 不切的话,vo 拆掉之后没东西把输出链重新拉起来。
 func SetSurface(kind int32, handle int64, width, height int32) int32 {
-	if kind != 0 && kind != 1 {
-		bus.Logf("warn", "lp_set_surface:安卓只认 kind=1(android.view.Surface),收到 %d", kind)
+	if kind != 0 && kind != 1 && kind != 3 {
+		bus.Logf("warn", "lp_set_surface:安卓只认 kind=0/1/3(android.view.Surface),收到 %d", kind)
 		return -1
 	}
 	if rc := ensureMpv(); rc != 0 {
@@ -101,6 +102,33 @@ func SetSurface(kind int32, handle int64, width, height int32) int32 {
 	// 表现是转屏时黑一帧;mpv 靠 android-surface-size 就能跟上。
 	if handle == surfWid {
 		setSurfProp(h, "android-surface-size", fmt.Sprintf("%dx%d", width, height))
+		return 0
+	}
+	// kind=3: 不经过 vo=null 直接热切 wid,并用 "gpu" ↔ "gpu,lavfi" 交替强制重建 VO(供 FXFG 离屏切换保住旋转)
+	if kind == 3 && surfWid != 0 {
+		if rc := setOpt(h, "wid", strconv.FormatInt(handle, 10)); rc < 0 {
+			bus.Logf("error", "mpv 热切 wid 失败(错误码 %d)", rc)
+			return -1
+		}
+		setSurfProp(h, "android-surface-size", fmt.Sprintf("%dx%d", width, height))
+		surfVoAlt = !surfVoAlt
+		nextVo := "gpu"
+		if surfVoAlt {
+			nextVo = "gpu,lavfi"
+		}
+		if rc := setSurfProp(h, "vo", nextVo); rc < 0 {
+			bus.Logf("error", "mpv 热切 vo=%s 失败(错误码 %d)", nextVo, rc)
+			return -1
+		}
+		setSurfProp(h, "force-window", "yes")
+		ck := C.CString("vo")
+		if s := C.mpv_get_property_string(h, ck); s != nil {
+			C.mpv_free(unsafe.Pointer(s))
+		}
+		C.free(unsafe.Pointer(ck))
+		surfWid = handle
+		surfReady.Store(true)
+		bus.Logf("info", "surface 已热切 %dx%d (vo=%s)", width, height, nextVo)
 		return 0
 	}
 	detachLocked(h)

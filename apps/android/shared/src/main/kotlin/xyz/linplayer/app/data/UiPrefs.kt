@@ -32,9 +32,21 @@ object UiPrefs {
     private const val K_MOBILE_HOLD_SPEED = "mobile_hold_speed"
     private const val K_MOBILE_AUTO_NEXT = "mobile_auto_next"
     private const val K_MATCH_FRAME_RATE = "match_frame_rate"
+    private const val K_FXFG_MULT = "fxfg_mult"
+    private const val K_FXFG_HALF_FLOW = "fxfg_half_flow"
+    private const val K_FXFG_PERF = "fxfg_perf"
+    private const val K_FXFG_WIDE = "fxfg_wide"
+    private const val K_FXFG_BYPASS = "fxfg_bypass"
 
     /** Android 11+ Surface.setFrameRate 屏幕刷新率自适应（LTPO 降频省电 + 消除 24p/25p 抖动）。 */
     val matchFrameRate = mutableStateOf(true)
+
+    /** 实验性 FXFG Vulkan Compute 插帧倍率（0=关闭，-1=自动匹配屏幕刷新率，2/3/4=固定倍率）。 */
+    val fxfgMult = mutableStateOf(0)
+    val fxfgHalfFlow = mutableStateOf(true)
+    val fxfgPerf = mutableStateOf(true)
+    val fxfgWide = mutableStateOf(false)
+    val fxfgBypass = mutableStateOf(false)
 
     /**
      * 熄屏 / 切后台继续播放音频（非画中画小窗）。
@@ -163,6 +175,11 @@ object UiPrefs {
         mobileHoldSpeed.value = sp.getFloat(K_MOBILE_HOLD_SPEED, 2f).toDouble().coerceIn(1.25, 4.0)
         mobileAutoNext.value = sp.getBoolean(K_MOBILE_AUTO_NEXT, true)
         matchFrameRate.value = sp.getBoolean(K_MATCH_FRAME_RATE, true)
+        fxfgMult.value = sp.getInt(K_FXFG_MULT, 0).let { if (it == -1 || it in 2..4) it else 0 }
+        fxfgHalfFlow.value = sp.getBoolean(K_FXFG_HALF_FLOW, true)
+        fxfgPerf.value = sp.getBoolean(K_FXFG_PERF, true)
+        fxfgWide.value = sp.getBoolean(K_FXFG_WIDE, false)
+        fxfgBypass.value = sp.getBoolean(K_FXFG_BYPASS, false)
         hasPluginThemeHint = if (sp.contains(K_HAS_PLUGIN_THEME)) sp.getBoolean(K_HAS_PLUGIN_THEME, false) else null
     }
 
@@ -196,6 +213,32 @@ object UiPrefs {
     fun setMatchFrameRate(ctx: Context, v: Boolean) {
         matchFrameRate.value = v
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(K_MATCH_FRAME_RATE, v).apply()
+    }
+
+    fun setFxfgMult(ctx: Context, mult: Int) {
+        val v = if (mult == -1 || mult in 2..4) mult else 0
+        fxfgMult.value = v
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putInt(K_FXFG_MULT, v).apply()
+    }
+
+    fun setFxfgHalfFlow(ctx: Context, v: Boolean) {
+        fxfgHalfFlow.value = v
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(K_FXFG_HALF_FLOW, v).apply()
+    }
+
+    fun setFxfgPerf(ctx: Context, v: Boolean) {
+        fxfgPerf.value = v
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(K_FXFG_PERF, v).apply()
+    }
+
+    fun setFxfgWide(ctx: Context, v: Boolean) {
+        fxfgWide.value = v
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(K_FXFG_WIDE, v).apply()
+    }
+
+    fun setFxfgBypass(ctx: Context, v: Boolean) {
+        fxfgBypass.value = v
+        ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(K_FXFG_BYPASS, v).apply()
     }
 
     fun setHasPluginThemeHint(ctx: Context, active: Boolean) {

@@ -212,6 +212,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var showStats by remember { mutableStateOf(false) }
     var statsRows by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var surfaceTargetFps by remember { mutableStateOf(0f) }
+    var detectedSrcFps by remember { mutableStateOf(0.0) }
     var interpChangeTick by remember { mutableIntStateOf(0) }
     var dmSearch by remember { mutableStateOf(false) }
     var srcSwitch by remember { mutableStateOf(false) }
@@ -726,28 +727,36 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         onDispose { dm?.unregisterDisplayListener(listener) }
     }
 
-    // Android 11+ Surface.setFrameRate 目标帧率同步：有 OpenCL 倍数时按倍频，否则按源帧率交由 LTPO 整倍锁定
-    LaunchedEffect(engine, activeItemId, matchFrameRate, interpChangeTick) {
+    // Android 11+ Surface.setFrameRate 目标帧率同步：
+    // - FXFG Vulkan 开启时必须释放为 0f（默认高刷），否则按源帧率 24fps 锁屏会让 LTPO 降频到 24/48Hz，
+    //   导致 FXFG 算出的 72/96fps 帧根本上不了屏。
+    // - 有 OpenCL 倍数时按倍频，否则按源帧率交由 LTPO 整倍锁定。
+    val fxfgMultNow = xyz.linplayer.app.data.UiPrefs.fxfgMult.value
+    LaunchedEffect(engine, activeItemId, matchFrameRate, interpChangeTick, fxfgMultNow) {
         if (exo != null) return@LaunchedEffect
-        if (!matchFrameRate) {
-            surfaceTargetFps = 0f
-            return@LaunchedEffect
-        }
         val delays = longArrayOf(0L, 300L, 600L, 1200L)
         for (waitMs in delays) {
             if (waitMs > 0L) delay(waitMs)
             val opts = runCatching { app.call("player.opts") }.getOrNull().obj() ?: continue
             val srcFps = optDouble(opts, "container-fps")
             if (srcFps > 1.0) {
-                val vf = cleanOpt(opts, "vf")
-                val multi = if (vf.contains("lpinterp", ignoreCase = true)) {
-                    Regex("""multi=([2-4])""").find(vf)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+                detectedSrcFps = srcFps
+                if (!matchFrameRate || fxfgMultNow != 0) {
+                    surfaceTargetFps = 0f
                 } else {
-                    1
+                    val vf = cleanOpt(opts, "vf")
+                    val multi = if (vf.contains("lpinterp", ignoreCase = true)) {
+                        Regex("""multi=([2-4])""").find(vf)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+                    } else {
+                        1
+                    }
+                    surfaceTargetFps = (srcFps * multi).toFloat()
                 }
-                surfaceTargetFps = (srcFps * multi).toFloat()
                 break
             }
+        }
+        if (!matchFrameRate || fxfgMultNow != 0) {
+            surfaceTargetFps = 0f
         }
     }
 
@@ -1013,6 +1022,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             statsRows = if (exo != null) {
                 buildExoStatsRows(exo, speed, spd)
             } else {
+                FxfgController.updateStats()
                 val opts = runCatching { app.call("player.opts") }.getOrNull().obj()
                 buildMpvStatsRows(opts, speed, spd, matchFrameRate)
             }
@@ -1108,6 +1118,17 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             Modifier.fillMaxSize(),
             targetFps = surfaceTargetFps,
             matchFrameRate = matchFrameRate,
+            fxfgMult = xyz.linplayer.app.data.UiPrefs.fxfgMult.value,
+            fxfgHalfFlow = xyz.linplayer.app.data.UiPrefs.fxfgHalfFlow.value,
+            fxfgPerf = xyz.linplayer.app.data.UiPrefs.fxfgPerf.value,
+            fxfgWide = xyz.linplayer.app.data.UiPrefs.fxfgWide.value,
+            fxfgBypass = xyz.linplayer.app.data.UiPrefs.fxfgBypass.value,
+            displayHz = playerView.display?.refreshRate ?: 0f,
+            srcFps = detectedSrcFps,
+            onFxfgError = { msg ->
+                xyz.linplayer.app.data.UiPrefs.setFxfgMult(playerView.context, 0)
+                app.toast(msg, ToastKind.Error)
+            },
         )
 
         /* 弹幕层。**画在这儿而不是交给 mpv** —— 两个内核下都要有,
@@ -2321,7 +2342,23 @@ private fun buildMpvStatsRows(
 
     val srcFps = optDouble(o, "container-fps")
     val outFps = optDouble(o, "estimated-vf-fps")
-    if (srcFps > 0.0 || outFps > 0.0) {
+    val fxfgOn = FxfgController.active.value
+    if (fxfgOn) {
+        val prefM = xyz.linplayer.app.data.UiPrefs.fxfgMult.value
+        val activeM = FxfgController.resolvedMult.value.let { if (it in 2..4) it else prefM }
+        val bypassed = xyz.linplayer.app.data.UiPrefs.fxfgBypass.value
+        val fxIn = FxfgController.inputFps.value.let { if (it > 0.5) it else srcFps }
+        val fxOut = FxfgController.postedFps.value
+        val modeTag = if (prefM == FxfgController.AUTO_MULT) "自动·${activeM}×" else "${activeM}×"
+        val suffix = if (bypassed) " (FXFG 直通)" else " (FXFG $modeTag)"
+        val fpsText = when {
+            fxIn > 0.5 && fxOut > 0.5 -> String.format(java.util.Locale.US, "%.2f → %.1f fps%s", fxIn, fxOut, suffix)
+            fxOut > 0.5 -> String.format(java.util.Locale.US, "%.1f fps%s", fxOut, suffix)
+            srcFps > 0.0 -> String.format(java.util.Locale.US, "%.2f → 统计中…%s", srcFps, suffix)
+            else -> "统计中…$suffix"
+        }
+        add("帧率 (原→实)" to fpsText)
+    } else if (srcFps > 0.0 || outFps > 0.0) {
         val fpsText = when {
             srcFps > 0.0 && outFps > 0.0 -> String.format(java.util.Locale.US, "%.2f → %.2f fps", srcFps, outFps)
             outFps > 0.0 -> String.format(java.util.Locale.US, "%.2f fps", outFps)
@@ -2340,6 +2377,18 @@ private fun buildMpvStatsRows(
     val dropVo = optDouble(o, "frame-drop-count").toLong()
     val dropDec = optDouble(o, "decoder-frame-drop-count").toLong()
     add("丢帧统计" to "渲染 $dropVo · 解码 $dropDec")
+
+    if (fxfgOn) {
+        add(
+            "FXFG 耗时" to String.format(
+                java.util.Locale.US,
+                "光流 %.1fms · 融合 %.1fms · %d 帧",
+                FxfgController.flowMs.value,
+                FxfgController.fusionMs.value,
+                FxfgController.generatedCount.value,
+            ),
+        )
+    }
 
     val vb = optDouble(o, "video-bitrate")
     val ab = optDouble(o, "audio-bitrate")
@@ -2371,6 +2420,13 @@ private fun buildMpvStatsRows(
             add(if (shaders.contains("anime4k", ignoreCase = true)) "Anime4K ($cnt 链)" else "着色器 ($cnt)")
         }
         when {
+            FxfgController.active.value -> {
+                val prefM = xyz.linplayer.app.data.UiPrefs.fxfgMult.value
+                val activeM = FxfgController.resolvedMult.value.let { if (it in 2..4) it else prefM }
+                val bypassed = xyz.linplayer.app.data.UiPrefs.fxfgBypass.value
+                val modeTag = if (prefM == FxfgController.AUTO_MULT) "自动·${activeM}×" else "${activeM}×"
+                add(if (bypassed) "FXFG $modeTag (直通)" else "FXFG $modeTag")
+            }
             vf.contains("lpinterp", ignoreCase = true) || vf.contains("rife", ignoreCase = true) -> add("OpenCL 光流")
             vf.isNotEmpty() -> add(vf)
             interpOn -> add(if (tscale.isNotEmpty()) "原生平滑 · $tscale" else "原生平滑")

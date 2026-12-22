@@ -31,6 +31,12 @@ android {
         consumerProguardFiles("proguard-rules.pro")
     }
 
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDirs("src/main/jniLibs", "${repoRoot}/third_party/fxfg-android")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

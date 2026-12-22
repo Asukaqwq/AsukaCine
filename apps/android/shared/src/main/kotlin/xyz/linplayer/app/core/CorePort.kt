@@ -21,4 +21,6 @@ interface CorePort {
     ): JsonElement
 
     fun setSurface(surface: Surface?, w: Int, h: Int): Int
+
+    fun switchSurface(surface: Surface, w: Int, h: Int): Int = setSurface(surface, w, h)
 }

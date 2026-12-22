@@ -10,6 +10,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import xyz.linplayer.app.core.CorePort
 
@@ -49,9 +50,8 @@ private fun applySurfaceFrameRate(surface: Surface?, fps: Float, enabled: Boolea
  *
  * ☠ **解绑必须同步阻塞。** `surfaceDestroyed` 返回后 Surface 立即失效,
  * mpv 还在往里画就是 use-after-free。所以这里**直接**调
- * `core.setSurface(null, 0, 0)`(它一路阻塞到核心层把 vo 拆掉),
- * **不许**扔到协程或别的线程去做 —— 扔出去就等于没有屏障。
- * 这是 `SPEC.md` 点名的「安卓端最容易漏的一条」,旧栈就漏着(TODO N5)。
+ * `core.setSurface(null, 0, 0)`(或 FXFG 开启时 `FxfgController.detachSync(core)`),
+ * **不许**扔到协程或别的线程去做。
  */
 @Composable
 fun VideoSurface(
@@ -59,21 +59,91 @@ fun VideoSurface(
     m: Modifier = Modifier,
     targetFps: Float = 0f,
     matchFrameRate: Boolean = false,
+    fxfgMult: Int = 0,
+    fxfgHalfFlow: Boolean = true,
+    fxfgPerf: Boolean = true,
+    fxfgWide: Boolean = false,
+    fxfgBypass: Boolean = false,
+    displayHz: Float = 0f,
+    srcFps: Double = 0.0,
+    onFxfgError: ((String) -> Unit)? = null,
 ) {
+    val ctx = LocalContext.current
     val activeSurface = remember { mutableStateOf<Surface?>(null) }
+    val activeSize = remember { mutableStateOf(0 to 0) }
+    val wasFxfg = remember { mutableStateOf(false) }
+
+    val resolvedFxfgMult = FxfgController.resolveMultiplier(fxfgMult, srcFps, displayHz)
     val fpsState = remember { mutableStateOf(targetFps) }
     val matchState = remember { mutableStateOf(matchFrameRate) }
+    val fxfgMultState = remember { mutableStateOf(resolvedFxfgMult) }
+    val fxfgHalfState = remember { mutableStateOf(fxfgHalfFlow) }
+    val fxfgPerfState = remember { mutableStateOf(fxfgPerf) }
+    val fxfgWideState = remember { mutableStateOf(fxfgWide) }
+    val fxfgBypassState = remember { mutableStateOf(fxfgBypass) }
+    val hzState = remember { mutableStateOf(displayHz) }
+    val errCbState = remember { mutableStateOf(onFxfgError) }
+
     fpsState.value = targetFps
     matchState.value = matchFrameRate
+    fxfgMultState.value = resolvedFxfgMult
+    fxfgHalfState.value = fxfgHalfFlow
+    fxfgPerfState.value = fxfgPerf
+    fxfgWideState.value = fxfgWide
+    fxfgBypassState.value = fxfgBypass
+    hzState.value = displayHz
+    errCbState.value = onFxfgError
 
     LaunchedEffect(activeSurface.value, targetFps, matchFrameRate) {
         applySurfaceFrameRate(activeSurface.value, targetFps, matchFrameRate)
     }
 
+    LaunchedEffect(
+        activeSurface.value,
+        activeSize.value,
+        resolvedFxfgMult,
+        fxfgHalfFlow,
+        fxfgPerf,
+        fxfgWide,
+        fxfgBypass,
+        displayHz,
+    ) {
+        val s = activeSurface.value ?: return@LaunchedEffect
+        val (w, ht) = activeSize.value
+        if (w <= 0 || ht <= 0 || !s.isValid) return@LaunchedEffect
+        if (resolvedFxfgMult > 0 && FxfgController.isSupported) {
+            wasFxfg.value = true
+            // 确保 mpv 已绑着可见 Surface 后再让 FXFG 热切到离屏 ImageReader
+            if (!FxfgController.active.value && !FxfgController.starting.value) {
+                core.setSurface(s, w, ht)
+            }
+            FxfgController.attachOrUpdate(
+                context = ctx,
+                core = core,
+                displaySurface = s,
+                displayW = w,
+                displayH = ht,
+                multiplier = resolvedFxfgMult,
+                halfFlow = fxfgHalfFlow,
+                performance = fxfgPerf,
+                wideMotion = fxfgWide,
+                bypass = fxfgBypass,
+                displayHz = displayHz,
+                onFallbackDirect = { msg ->
+                    wasFxfg.value = false
+                    errCbState.value?.invoke(msg)
+                },
+            )
+        } else if (wasFxfg.value) {
+            wasFxfg.value = false
+            FxfgController.stopAndAttachDirect(core, s, w, ht)
+        }
+    }
+
     AndroidView(
         modifier = m,
-        factory = { ctx ->
-            SurfaceView(ctx).apply {
+        factory = { viewCtx ->
+            SurfaceView(viewCtx).apply {
                 // 截屏要从这块面上 PixelCopy 读回当前帧(见 [Shot])
                 Shot.bind(this)
                 holder.addCallback(object : SurfaceHolder.Callback {
@@ -84,14 +154,43 @@ fun VideoSurface(
 
                     override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) {
                         activeSurface.value = h.surface
+                        activeSize.value = w to ht
                         applySurfaceFrameRate(h.surface, fpsState.value, matchState.value)
-                        core.setSurface(h.surface, w, ht)
+                        if (fxfgMultState.value > 0 && FxfgController.isSupported) {
+                            wasFxfg.value = true
+                            core.setSurface(h.surface, w, ht)
+                            FxfgController.attachOrUpdate(
+                                context = ctx,
+                                core = core,
+                                displaySurface = h.surface,
+                                displayW = w,
+                                displayH = ht,
+                                multiplier = fxfgMultState.value,
+                                halfFlow = fxfgHalfState.value,
+                                performance = fxfgPerfState.value,
+                                wideMotion = fxfgWideState.value,
+                                bypass = fxfgBypassState.value,
+                                displayHz = hzState.value,
+                                onFallbackDirect = { msg ->
+                                    wasFxfg.value = false
+                                    errCbState.value?.invoke(msg)
+                                },
+                            )
+                        } else {
+                            core.setSurface(h.surface, w, ht)
+                        }
                     }
 
                     override fun surfaceDestroyed(h: SurfaceHolder) {
                         activeSurface.value = null
+                        activeSize.value = 0 to 0
                         applySurfaceFrameRate(h.surface, 0f, false)
-                        core.setSurface(null, 0, 0)   // ★ 同步阻塞,别挪走
+                        if (wasFxfg.value || FxfgController.active.value || FxfgController.starting.value) {
+                            wasFxfg.value = false
+                            FxfgController.detachSync(core)
+                        } else {
+                            core.setSurface(null, 0, 0)   // ★ 同步阻塞,别挪走
+                        }
                     }
                 })
             }
@@ -105,7 +204,12 @@ fun VideoSurface(
             activeSurface.value = null
             applySurfaceFrameRate(s, 0f, false)
             Shot.bind(null)
-            core.setSurface(null, 0, 0)
+            if (wasFxfg.value || FxfgController.active.value || FxfgController.starting.value) {
+                wasFxfg.value = false
+                FxfgController.detachSync(core)
+            } else {
+                core.setSurface(null, 0, 0)
+            }
         }
     }
 }

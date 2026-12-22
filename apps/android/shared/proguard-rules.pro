@@ -13,6 +13,7 @@
 #   但 Native 整个类必须保住:JNI 按 `Java_xyz_linplayer_app_core_Native_*`
 #   这个名字找函数,类名一混淆就对不上了。
 -keep class xyz.linplayer.app.core.Native { *; }
+-keep class com.lsfg.android.session.NativeBridge { *; }
 
 # kotlinx.serialization 的生成序列化器
 -keepclassmembers class kotlinx.serialization.json.** { *** Companion; }

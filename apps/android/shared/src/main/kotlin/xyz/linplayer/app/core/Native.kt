@@ -39,6 +39,9 @@ internal object Native {
      */
     external fun setSurface(surface: Surface?, width: Int, height: Int): Int
 
+    /** 热切 Surface（不经过 vo=null，供 FXFG 离屏渲染保住视频旋转）。 */
+    external fun switchSurface(surface: Surface?, width: Int, height: Int): Int
+
     // ---------------------------------------------------------------- libass
     //
     // ☠ 这一组**只服务 ExoPlayer 内核**。mpv 那条路的字幕是 libmpv 自己

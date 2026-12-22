@@ -472,6 +472,7 @@ private fun VideoTabContent(
             item("div_enh") { DrawerLine() }
             if (interps.isNotEmpty()) {
                 item("interps") {
+                    val interpCtx = androidx.compose.ui.platform.LocalContext.current
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("视频补帧", color = Color.White.copy(alpha = 0.56f), fontSize = 13.sp)
                         Row(
@@ -482,6 +483,9 @@ private fun VideoTabContent(
                                 val on = id == curInterp
                                 DrawerPillChip(label, on) {
                                     curInterp = id
+                                    if (id != "off" && xyz.linplayer.app.data.UiPrefs.fxfgMult.value != 0) {
+                                        xyz.linplayer.app.data.UiPrefs.setFxfgMult(interpCtx, 0)
+                                    }
                                     scope.launch {
                                         val res = runCatching {
                                             app.call("player.setInterpLevel", args("level" to id, "display_hz" to displayHz.toDouble()))
@@ -503,27 +507,110 @@ private fun VideoTabContent(
                         }
                     }
                 }
-                item("interp_eco") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("补帧功耗档位", color = Color.White.copy(alpha = 0.56f), fontSize = 13.sp)
+                if (xyz.linplayer.app.data.UiPrefs.fxfgMult.value == 0) {
+                    item("interp_eco") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("补帧功耗档位", color = Color.White.copy(alpha = 0.56f), fontSize = 13.sp)
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                listOf(
+                                    "ultra" to "极省电",
+                                    "balanced" to "均衡省电",
+                                    "quality" to "画质优先",
+                                ).forEach { (mode, label) ->
+                                    DrawerPillChip(label, interpEcoMode == mode) {
+                                        interpEcoMode = mode
+                                        scope.launch {
+                                            runCatching {
+                                                app.call("player.setPlaybackPrefs", args("interp_eco_mode" to mode))
+                                            }.onSuccess {
+                                                onInterpChanged()
+                                            }.onFailure { app.report(it) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (FxfgController.isSupported) {
+                item("fxfg_vulkan") {
+                    val fxfgCtx = androidx.compose.ui.platform.LocalContext.current
+                    val fxfgMult = xyz.linplayer.app.data.UiPrefs.fxfgMult.value
+                    val resolvedM = FxfgController.resolvedMult.value
+                    val fxfgSubtitle = when {
+                        fxfgMult == FxfgController.AUTO_MULT && resolvedM in 2..4 -> "自动 → ${resolvedM}×"
+                        fxfgMult == FxfgController.AUTO_MULT -> "自动匹配刷新率"
+                        fxfgMult in 2..4 -> "${fxfgMult}× 固定倍率"
+                        else -> ""
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("FXFG 补帧（Vulkan）", color = Color.White.copy(alpha = 0.56f), fontSize = 13.sp)
+                            if (fxfgSubtitle.isNotEmpty()) {
+                                Text(fxfgSubtitle, color = xyz.linplayer.app.ui.theme.Lp.colors.acc.copy(alpha = 0.9f), fontSize = 12.sp)
+                            }
+                        }
                         Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             listOf(
-                                "ultra" to "极省电",
-                                "balanced" to "均衡省电",
-                                "quality" to "画质优先",
-                            ).forEach { (mode, label) ->
-                                DrawerPillChip(label, interpEcoMode == mode) {
-                                    interpEcoMode = mode
-                                    scope.launch {
-                                        runCatching {
-                                            app.call("player.setPlaybackPrefs", args("interp_eco_mode" to mode))
-                                        }.onSuccess {
+                                0 to "关",
+                                FxfgController.AUTO_MULT to "自动",
+                                2 to "2×",
+                                3 to "3×",
+                                4 to "4×",
+                            ).forEach { (mult, label) ->
+                                DrawerPillChip(label, fxfgMult == mult) {
+                                    xyz.linplayer.app.data.UiPrefs.setFxfgMult(fxfgCtx, mult)
+                                    if (mult != 0 && curInterp != "off") {
+                                        curInterp = "off"
+                                        scope.launch {
+                                            runCatching { app.call("player.setInterpLevel", args("level" to "off", "display_hz" to displayHz.toDouble())) }
                                             onInterpChanged()
-                                        }.onFailure { app.report(it) }
+                                        }
                                     }
+                                    app.toast(
+                                        when (mult) {
+                                            0 -> "已关闭 FXFG 补帧"
+                                            FxfgController.AUTO_MULT -> "已开启 FXFG 自动倍率"
+                                            else -> "已开启 FXFG ${mult}×"
+                                        },
+                                        ToastKind.Ok,
+                                    )
+                                }
+                            }
+                        }
+                        if (fxfgMult != 0) {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(alpha = 0.06f))
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                                VidHubSwitchRow("半分辨率光流", xyz.linplayer.app.data.UiPrefs.fxfgHalfFlow.value) {
+                                    xyz.linplayer.app.data.UiPrefs.setFxfgHalfFlow(fxfgCtx, it)
+                                }
+                                DrawerLine()
+                                VidHubSwitchRow("性能模式", xyz.linplayer.app.data.UiPrefs.fxfgPerf.value) {
+                                    xyz.linplayer.app.data.UiPrefs.setFxfgPerf(fxfgCtx, it)
+                                }
+                                DrawerLine()
+                                VidHubSwitchRow("宽域运动搜索", xyz.linplayer.app.data.UiPrefs.fxfgWide.value) {
+                                    xyz.linplayer.app.data.UiPrefs.setFxfgWide(fxfgCtx, it)
+                                }
+                                DrawerLine()
+                                VidHubSwitchRow("原画直通对比", xyz.linplayer.app.data.UiPrefs.fxfgBypass.value) {
+                                    xyz.linplayer.app.data.UiPrefs.setFxfgBypass(fxfgCtx, it)
+                                    FxfgController.setBypass(it)
                                 }
                             }
                         }

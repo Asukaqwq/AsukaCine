@@ -152,6 +152,8 @@ class CoreClient private constructor() : LinPlayerCommands, CorePort {
 
     override fun setSurface(surface: Surface?, w: Int, h: Int): Int = Native.setSurface(surface, w, h)
 
+    override fun switchSurface(surface: Surface, w: Int, h: Int): Int = Native.switchSurface(surface, w, h)
+
     fun shutdown() {
         stop = true
         Native.shutdown()

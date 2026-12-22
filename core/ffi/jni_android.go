@@ -136,5 +136,24 @@ JNIEXPORT jint JNICALL Java_xyz_linplayer_app_core_Native_setSurface(
     if (!g_surface) return -1;
     return (jint)lp_set_surface(1, (int64_t)(intptr_t)g_surface, (int32_t)w, (int32_t)h);
 }
+
+JNIEXPORT jint JNICALL Java_xyz_linplayer_app_core_Native_switchSurface(
+        JNIEnv* e, jclass c, jobject surface, jint w, jint h) {
+    (void)c;
+    if (surface == NULL) { lp_drop_surface(e); return 0; }
+    if (g_surface && (*e)->IsSameObject(e, g_surface, surface)) {
+        return (jint)lp_set_surface(1, (int64_t)(intptr_t)g_surface, (int32_t)w, (int32_t)h);
+    }
+    jobject next = (*e)->NewGlobalRef(e, surface);
+    if (!next) return -1;
+    jint rc = (jint)lp_set_surface(3, (int64_t)(intptr_t)next, (int32_t)w, (int32_t)h);
+    if (rc == 0) {
+        if (g_surface) (*e)->DeleteGlobalRef(e, g_surface);
+        g_surface = next;
+    } else {
+        (*e)->DeleteGlobalRef(e, next);
+    }
+    return rc;
+}
 */
 import "C"
