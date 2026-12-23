@@ -213,7 +213,7 @@ func mountInterp(level string) string {
 		return err.Error()
 	}
 	// 原生 mpv GPU 时域平滑补帧：桌面端维持 catmull_rom + tscale-clamp=1.0；
-	// 安卓端额外同步真实刷新率 override-display-fps，且省电/均衡档走极轻 2 帧 oversample + GLES 减负。
+	// 安卓端统一走 vo=gpu-next 并上报刷新率 override-display-fps（ctx=android 下 display-fps 为空，不设则不真正插帧）。
 	if spec.Algo == "mpv" {
 		interpGen.Add(1)
 		setProp("vf", "")
@@ -237,7 +237,7 @@ func mountInterp(level string) string {
 			}
 			setProp("interpolation", "yes")
 			curInterp.Store(level)
-			bus.Logf("info", "补帧:安卓开启原生平滑补帧(eco=%s, display_hz=%.2f)", eco, interp.DisplayHz())
+			bus.Logf("info", "补帧:安卓开启原生平滑补帧(vo=gpu-next, eco=%s, display_hz=%.2f)", eco, interp.DisplayHz())
 			return ""
 		}
 		setProp("tscale", "catmull_rom")

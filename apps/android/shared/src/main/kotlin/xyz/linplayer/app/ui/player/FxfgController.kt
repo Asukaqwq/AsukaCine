@@ -379,12 +379,15 @@ object FxfgController {
         resolvedMult.value = 0
         synchronized(nativeLock) {
             stopCaptureListenerLocked(captureReader)
+            // 必须先销毁 FXFG 并释放输出 Surface 上的 Vulkan Swapchain，
+            // 再让 mpv 接管 displaySurface 创建 EGLSurface；否则 Android BufferQueue
+            // 单生产者限制会导致 Could not create EGL surface，切回后只剩声音画面卡住。
+            destroyNativeLocked()
             if (displaySurface != null && displaySurface.isValid && displayW > 0 && displayH > 0) {
                 core.switchSurface(displaySurface, displayW, displayH)
             } else {
                 core.setSurface(null, 0, 0)
             }
-            destroyNativeLocked()
             val r = captureReader
             val t = captureThread
             captureReader = null

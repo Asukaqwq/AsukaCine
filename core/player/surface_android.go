@@ -46,10 +46,12 @@ func decodeThreads() int {
 	return n
 }
 
+const androidDefaultVo = "gpu-next"
+
 var (
 	surfMu    sync.Mutex
 	surfWid   int64 // 当前绑着的 Surface(jobject 的地址),0 = 没绑
-	surfVoAlt bool  // kind=3 热切时在 "gpu" / "gpu,lavfi" 间交替,避免经过 vo=null 丢旋转
+	surfVoAlt bool  // kind=3 热切时在 "gpu-next" / "gpu-next,gpu" 间交替,避免经过 vo=null 丢旋转
 	surfReady atomic.Bool
 )
 
@@ -104,7 +106,7 @@ func SetSurface(kind int32, handle int64, width, height int32) int32 {
 		setSurfProp(h, "android-surface-size", fmt.Sprintf("%dx%d", width, height))
 		return 0
 	}
-	// kind=3: 不经过 vo=null 直接热切 wid,并用 "gpu" ↔ "gpu,lavfi" 交替强制重建 VO(供 FXFG 离屏切换保住旋转)
+	// kind=3: 不经过 vo=null 直接热切 wid,并用 "gpu-next" ↔ "gpu-next,gpu" 交替强制重建 VO(供 FXFG 离屏切换保住旋转)
 	if kind == 3 && surfWid != 0 {
 		if rc := setOpt(h, "wid", strconv.FormatInt(handle, 10)); rc < 0 {
 			bus.Logf("error", "mpv 热切 wid 失败(错误码 %d)", rc)
@@ -112,9 +114,9 @@ func SetSurface(kind int32, handle int64, width, height int32) int32 {
 		}
 		setSurfProp(h, "android-surface-size", fmt.Sprintf("%dx%d", width, height))
 		surfVoAlt = !surfVoAlt
-		nextVo := "gpu"
+		nextVo := androidDefaultVo
 		if surfVoAlt {
-			nextVo = "gpu,lavfi"
+			nextVo = "gpu-next,gpu"
 		}
 		if rc := setSurfProp(h, "vo", nextVo); rc < 0 {
 			bus.Logf("error", "mpv 热切 vo=%s 失败(错误码 %d)", nextVo, rc)
@@ -140,13 +142,17 @@ func SetSurface(kind int32, handle int64, width, height int32) int32 {
 	}
 	setOpt(h, "force-window", "yes")
 	setSurfProp(h, "android-surface-size", fmt.Sprintf("%dx%d", width, height))
-	if rc := setSurfProp(h, "vo", "gpu"); rc < 0 {
-		bus.Logf("error", "mpv vo=gpu 没设上(错误码 %d)", rc)
-		return -1
+	voName := androidDefaultVo
+	if rc := setSurfProp(h, "vo", voName); rc < 0 {
+		bus.Logf("error", "mpv vo=%s 没设上(错误码 %d),回退 gpu", voName, rc)
+		if setSurfProp(h, "vo", "gpu") < 0 {
+			return -1
+		}
+		voName = "gpu"
 	}
 	surfWid = handle
 	surfReady.Store(true)
-	bus.Logf("info", "surface 已绑定 %dx%d", width, height)
+	bus.Logf("info", "surface 已绑定 %dx%d (vo=%s)", width, height, voName)
 	return 0
 }
 
@@ -193,7 +199,7 @@ func setSurfProp(h unsafe.Pointer, k, v string) int {
 // sub-fonts-dir:不给的话 libass 找不到字体,**文本字幕整个不显示**(桌面早有、安卓漏过)。
 func platformOptions() [][2]string {
 	opts := [][2]string{
-		{"vo", "gpu"},
+		{"vo", androidDefaultVo},
 		{"gpu-context", "android"},
 		{"opengl-es", "yes"},
 		{"sub-fonts-dir", "/system/fonts"},
