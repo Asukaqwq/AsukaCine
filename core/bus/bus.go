@@ -228,24 +228,58 @@ type job struct {
 	ctx  context.Context
 }
 
-var jobs chan job
+var (
+	jobs     chan job
+	fastJobs chan job
+)
 
-// WorkerCount 是 worker 数量。
-//
-// ponytail: 8 是拍的,没有压测依据。长任务(下载 / 预取)会不会把池占满、
-// 要不要分池,还没验(SPIKE-2 §8 遗留问题 4)。
-const WorkerCount = 8
+// WorkerCount 是慢池(网络/插件/探活等可能阻塞的命令) worker 数量;
+// FastWorkerCount 是快池(纯本地配置/会话/偏好命令) worker 数量,避免被慢 HTTP 请求饿死。
+const (
+	WorkerCount     = 12
+	FastWorkerCount = 2
+)
 
-// Init 起事件队列与 worker 池。幂等。
+var fastCommands = map[string]bool{
+	"account.listAccounts":         true,
+	"account.setActiveServer":      true,
+	"account.removeAccount":        true,
+	"account.reorderAccounts":      true,
+	"account.updateAccount":        true,
+	"account.setActiveLine":        true,
+	"account.setLines":             true,
+	"account.getCrossServerResume": true,
+	"account.setCrossServerResume": true,
+	"emby.currentSession":          true,
+	"emby.blockedList":             true,
+	"emby.setBlocked":              true,
+	"system.ping":                  true,
+	"system.capabilities":          true,
+	"system.dataPaths":             true,
+	"system.exportDiagnostics":     true,
+	"prefs.getPrefs":               true,
+	"prefs.setPrefs":               true,
+	"prefs.getUpdateSettings":      true,
+}
+
+// Init 起事件队列与快慢双 worker 池。幂等。
 func Init() {
 	if !started.CompareAndSwap(false, true) {
 		return
 	}
 	q = newQueue()
 	jobs = make(chan job, 256)
+	fastJobs = make(chan job, 128)
 	for i := 0; i < WorkerCount; i++ {
 		go func() {
 			for j := range jobs {
+				runGuarded(j)
+			}
+		}()
+	}
+	for i := 0; i < FastWorkerCount; i++ {
+		go func() {
+			for j := range fastJobs {
 				runGuarded(j)
 			}
 		}()
@@ -268,8 +302,21 @@ func Call(seq int64, cmd, argsJSON string) error {
 	inflightMu.Lock()
 	inflight[seq] = cancel
 	inflightMu.Unlock()
-	jobs <- job{seq: seq, cmd: cmd, args: argsJSON, ctx: ctx}
-	return nil
+	j := job{seq: seq, cmd: cmd, args: argsJSON, ctx: ctx}
+	target := jobs
+	if fastCommands[cmd] {
+		target = fastJobs
+	}
+	select {
+	case target <- j:
+		return nil
+	default:
+		inflightMu.Lock()
+		delete(inflight, seq)
+		inflightMu.Unlock()
+		cancel()
+		return NewErr(EInternal, "命令队列已满: %s", cmd)
+	}
 }
 
 // Invoke 在**当前 goroutine 上**同步跑一条已注册命令,结果直接返回,不进事件队列。

@@ -127,6 +127,7 @@ fun ServersPage(nav: NavController) {
        (用户 2026-09-21 报障,三个壳同一个写法,一起改)。 */
     val groupOpen = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     var reload by remember { mutableStateOf(0) }
+    var switchingId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(reload) {
         accounts = Account.list(runCatching { app.call("account.listAccounts") }.getOrNull())
@@ -147,10 +148,20 @@ fun ServersPage(nav: NavController) {
     LaunchedEffect(Unit) { app.invalidate.collect { if (it == "accounts" || it == "all") reload++ } }
 
     val switchTo: (Account) -> Unit = { a ->
-        scope.launch {
-            runCatching { app.call("account.setActiveServer", args("server_id" to a.id)) }
-                .onSuccess { app.refreshSession(); reload++; app.toast("已切到「${a.name}」", ToastKind.Ok) }
-                .onFailure { app.report(it) }
+        if (!a.isActive && switchingId == null) scope.launch {
+            val prev = accounts
+            switchingId = a.id
+            accounts = accounts.map { it.copy(isActive = it.id == a.id) }
+            try {
+                app.switchServer(a.id)
+                    .onSuccess { app.toast("已切到「${a.name}」", ToastKind.Ok) }
+                    .onFailure {
+                        accounts = prev
+                        app.report(it)
+                    }
+            } finally {
+                switchingId = null
+            }
         }
     }
 

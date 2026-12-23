@@ -15,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"linplayer/core/bus"
 	"linplayer/core/config"
@@ -31,7 +33,55 @@ type IconData struct {
 //
 // ★ 防的是「图标地址被填成一部电影的直链」:不设限就会把整部片读进内存
 // 再 base64,内存直接翻三倍。
-const maxIconBytes = 4 << 20
+const (
+	maxIconBytes      = 4 << 20
+	iconTotalTimeout  = 6 * time.Second
+	iconSingleTimeout = 2500 * time.Millisecond
+	iconFailTTL       = 5 * time.Minute
+	iconFailMax       = 128
+)
+
+var (
+	iconFailMu sync.Mutex
+	iconFailAt = map[string]time.Time{}
+)
+
+func iconFailedRecently(serverID string) bool {
+	iconFailMu.Lock()
+	defer iconFailMu.Unlock()
+	t, ok := iconFailAt[serverID]
+	if !ok {
+		return false
+	}
+	if time.Since(t) >= iconFailTTL {
+		delete(iconFailAt, serverID)
+		return false
+	}
+	return true
+}
+
+func markIconFailed(serverID string) {
+	if serverID == "" {
+		return
+	}
+	iconFailMu.Lock()
+	defer iconFailMu.Unlock()
+	if len(iconFailAt) >= iconFailMax {
+		for k := range iconFailAt {
+			delete(iconFailAt, k)
+			if len(iconFailAt) <= iconFailMax*3/4 {
+				break
+			}
+		}
+	}
+	iconFailAt[serverID] = time.Now()
+}
+
+func clearIconFailed(serverID string) {
+	iconFailMu.Lock()
+	delete(iconFailAt, serverID)
+	iconFailMu.Unlock()
+}
 
 func iconDir() string { return filepath.Join(paths.CacheDir(), "icons") }
 
@@ -126,15 +176,26 @@ func toDataURI(b []byte) string {
 func IconGetAny(ctx context.Context, serverID string, urls ...string) (string, error) {
 	// ★ 缓存命中就不必试任何一条
 	if b, err := os.ReadFile(iconPath(serverID)); err == nil && len(b) > 0 {
+		clearIconFailed(serverID)
 		return toDataURI(b), nil
 	}
+	if iconFailedRecently(serverID) {
+		return "", fmt.Errorf("服务器图标近期探测失败，暂不重试")
+	}
+	bctx, cancel := context.WithTimeout(ctx, iconTotalTimeout)
+	defer cancel()
 	var last error
 	for _, u := range urls {
 		if strings.TrimSpace(u) == "" {
 			continue
 		}
-		uri, err := IconGet(ctx, serverID, u)
+		if bctx.Err() != nil {
+			last = bctx.Err()
+			break
+		}
+		uri, err := IconGet(bctx, serverID, u)
 		if err == nil {
+			clearIconFailed(serverID)
 			bus.Logf("info", "服务器图标取到了:%s", u)
 			return uri, nil
 		}
@@ -147,6 +208,7 @@ func IconGetAny(ctx context.Context, serverID string, urls ...string) (string, e
 	if last == nil {
 		return "", fmt.Errorf("该服务器没有图标地址")
 	}
+	markIconFailed(serverID)
 	return "", last
 }
 
@@ -190,7 +252,9 @@ func IconGet(ctx context.Context, serverID, url string) (string, error) {
 	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
 		return IconSetFromFile(serverID, url)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	rctx, cancel := context.WithTimeout(ctx, iconSingleTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(rctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", fmt.Errorf("图标地址不合法: %w", err)
 	}
@@ -269,11 +333,15 @@ func IconSetFromFile(serverID, filePath string) (string, error) {
 	if err := os.WriteFile(iconPath(serverID), b, 0o644); err != nil {
 		return "", fmt.Errorf("写图标缓存失败: %w", err)
 	}
+	clearIconFailed(serverID)
 	return toDataURI(b), nil
 }
 
 // IconClear 清掉某服的图标缓存(服务器换了 logo 时用)。
-func IconClear(serverID string) { _ = os.Remove(iconPath(serverID)) }
+func IconClear(serverID string) {
+	clearIconFailed(serverID)
+	_ = os.Remove(iconPath(serverID))
+}
 
 func registerIconCommands() {
 	bus.Register("account.icon", func(ctx context.Context, seq int64, a map[string]any) (any, error) {

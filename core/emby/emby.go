@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -353,11 +354,14 @@ type Client struct {
 // 合法地要几十秒,整体超时会把正常请求掐掉。这里先用整体超时占位,
 // 空闲超时要在 net 层实现(TODO C33)。
 func NewClient(version string) *Client {
+	tr := tlspolicy.TransportWith(func(t *http.Transport) {
+		t.DialContext = (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+		t.ResponseHeaderTimeout = 15 * time.Second
+	})
 	return &Client{
 		// ★ Transport 按 host 决定要不要放行自签名证书(见 net/tlspolicy)。
-		//   用默认 Transport 的话,用户勾了「允许自签名」也连不上自建服务器 ——
-		//   而报出来的是一句看不懂的 x509 英文。
-		HTTP:    &http.Client{Timeout: 60 * time.Second, Transport: tlspolicy.Transport()},
+		//   缩短建连/响应头超时,避免死服或抖动服长期拖死 command worker。
+		HTTP:    &http.Client{Timeout: 30 * time.Second, Transport: tr},
 		UA:      "LinPlayer/" + version,
 		Version: version,
 	}

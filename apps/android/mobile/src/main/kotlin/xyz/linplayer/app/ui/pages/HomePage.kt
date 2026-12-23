@@ -131,10 +131,13 @@ fun HomePage(nav: NavController) {
     var nextUp by keepState<Block<List<Item>>>("home.nextUp") { Block.Loading }
     var views by keepState<Block<List<View>>>("home.views") { Block.Loading }
     var latest by keepState<Map<String, List<Item>>>("home.latest") { emptyMap() }
+    var latestFailed by keepState<Set<String>>("home.latestFailed") { emptySet() }
     var accounts by keepState<List<Account>>("home.accounts") { emptyList() }
     var reload by remember { mutableStateOf(0) }
-    var forceTick by remember { mutableStateOf(0) }
+    var forceSeq by remember { mutableStateOf(0) }
+    var handledForceSeq by remember { mutableStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
+    var switchingServer by remember { mutableStateOf(false) }
     var seenLibVer by keepState("home.seenLibVer") { app.libraryVersion.value }
     var seenAccVer by keepState("home.seenAccVer") { app.accountsVersion.value }
     val curLibVer by app.libraryVersion.collectAsState()
@@ -144,7 +147,7 @@ fun HomePage(nav: NavController) {
             seenAccVer = curAccVer
             seenLibVer = curLibVer
             refreshing = true
-            forceTick++
+            forceSeq++
         } else if (curLibVer != seenLibVer) {
             seenLibVer = curLibVer
             reload++
@@ -164,48 +167,75 @@ fun HomePage(nav: NavController) {
 
     // 每一块独立走持久化磁盘 MetaCache + SWR 后台静默更新：
     // 杀后台冷启动也能 ~2ms 秒显本地缓存，新鲜期内 0 次请求极空间；仅下拉刷新/切服时强制全量重拉。
-    LaunchedEffect(reload, forceTick) {
-        val forceAll = forceTick > 0 && refreshing
-        if (reload == 0 && forceTick == 0 && views is Block.Ok) {
+    LaunchedEffect(reload, forceSeq) {
+        val thisForce = forceSeq
+        val forceAll = thisForce > handledForceSeq
+        if (forceAll) handledForceSeq = thisForce
+        if (reload == 0 && thisForce == 0 && views is Block.Ok) {
             refreshing = false
             return@LaunchedEffect
         }
+        val reqScope = app.cacheScope()
+        if (forceAll) latestFailed = emptySet()
         try {
             coroutineScope {
                 launch {
-                    hero = app.cachedBlock(
+                    val r = app.cachedBlock(
                         "home:hero", 600_000L, "emby.listRandom", args("limit" to 5), forceAll,
-                    ) { fresh -> hero = Block.Ok(Item.list(fresh)) }.map { Item.list(it) }
+                    ) { fresh -> if (app.cacheScope() == reqScope) hero = Block.Ok(Item.list(fresh)) }.map { Item.list(it) }
+                    if (app.cacheScope() == reqScope) hero = r
                 }
                 launch {
-                    resume = app.cachedBlock(
+                    val r = app.cachedBlock(
                         "home:resume", 45_000L, "emby.listResume", args("limit" to 12), forceAll || reload > 0,
-                    ) { fresh -> resume = Block.Ok(Item.list(fresh)) }.map { Item.list(it) }
+                    ) { fresh -> if (app.cacheScope() == reqScope) resume = Block.Ok(Item.list(fresh)) }.map { Item.list(it) }
+                    if (app.cacheScope() == reqScope) resume = r
                 }
                 launch {
-                    nextUp = app.cachedBlock(
+                    val r = app.cachedBlock(
                         "home:nextup", 90_000L, "emby.listNextUp", args("limit" to 20), forceAll || reload > 0,
-                    ) { fresh -> nextUp = Block.Ok(Item.list(fresh)) }.map { Item.list(it) }
+                    ) { fresh -> if (app.cacheScope() == reqScope) nextUp = Block.Ok(Item.list(fresh)) }.map { Item.list(it) }
+                    if (app.cacheScope() == reqScope) nextUp = r
                 }
-                launch { accounts = Account.list(app.block("account.listAccounts").valueOrNull) }
+                launch {
+                    val res = app.block("account.listAccounts")
+                    if (res is Block.Ok) accounts = Account.list(res.value)
+                }
                 launch {
                     val v = app.cachedBlock(
                         "home:views", 600_000L, "emby.views", null, forceAll,
-                    ) { fresh -> views = Block.Ok(View.list(fresh)) }.map { View.list(it) }
+                    ) { fresh -> if (app.cacheScope() == reqScope) views = Block.Ok(View.list(fresh)) }.map { View.list(it) }
+                    if (app.cacheScope() != reqScope) return@launch
                     views = v
                     v.valueOrNull?.forEach { view ->
                         launch {
                             val r = app.cachedBlock(
                                 "home:latest:${view.id}", 600_000L,
                                 "emby.listLatest", args("parent_id" to view.id, "limit" to 16), forceAll,
-                            ) { fresh -> latest = latest + (view.id to Item.list(fresh)) }
-                            r.valueOrNull?.let { latest = latest + (view.id to Item.list(it)) }
+                            ) { fresh ->
+                                if (app.cacheScope() == reqScope) {
+                                    latest = latest + (view.id to Item.list(fresh))
+                                    latestFailed = latestFailed - view.id
+                                }
+                            }
+                            if (app.cacheScope() != reqScope) return@launch
+                            when (r) {
+                                is Block.Ok -> {
+                                    latest = latest + (view.id to Item.list(r.value))
+                                    latestFailed = latestFailed - view.id
+                                }
+                                is Block.Fail -> {
+                                    // 失败不再让该行永久卡在骨架屏
+                                    latestFailed = latestFailed + view.id
+                                }
+                                is Block.Loading -> Unit
+                            }
                         }
                     }
                 }
             }
         } finally {
-            refreshing = false
+            if (forceSeq == thisForce) refreshing = false
         }
     }
 
@@ -228,24 +258,38 @@ fun HomePage(nav: NavController) {
     }
 
     val switchServer: (Account) -> Unit = { a ->
-        // 已经是这一台就什么都不做:再打一次 setActiveServer 会让整页白重拉
-        if (!a.isActive) scope.launch {
-            runCatching { app.call("account.setActiveServer", args("server_id" to a.id)) }
-                .onSuccess {
-                    /* ☠ 先把各块打回骨架。`PageCache.clear()`(在 boot 里)清的是那张哈希表,
-                       **清不掉当前 composition 手里的那几个 MutableState** —— 不打回去的话,
-                       新服务器的数据到位之前,屏幕上摆的是上一台的媒体库。那是界面在撒谎。 */
-                    hero = Block.Loading; resume = Block.Loading
-                    nextUp = Block.Loading
-                    views = Block.Loading; latest = emptyMap()
-                    // ★ **必须等 refreshSession**:首页各块读的是新会话,
-                    //   不等的话它们拿旧服务器的凭据去拉内容
-                    app.refreshSession()
-                    refreshing = true
-                    forceTick++
-                    app.toast("已切到「${a.name}」", ToastKind.Ok)
-                }
-                .onFailure { app.report(it) }
+        // 已经是这一台或正在切换时不再重复发命令
+        if (!a.isActive && !switchingServer) scope.launch {
+            switchingServer = true
+            val prevAccounts = accounts
+            val prevHero = hero
+            val prevResume = resume
+            val prevNextUp = nextUp
+            val prevViews = views
+            val prevLatest = latest
+            val prevLatestFailed = latestFailed
+            // 立刻乐观更新顶栏胶囊与骨架态，切服成功后由 curAccVer 唯一触发一次拉取
+            accounts = accounts.map { it.copy(isActive = it.id == a.id) }
+            hero = Block.Loading; resume = Block.Loading
+            nextUp = Block.Loading; views = Block.Loading
+            latest = emptyMap(); latestFailed = emptySet()
+            refreshing = true
+            try {
+                app.switchServer(a.id)
+                    .onSuccess {
+                        app.toast("已切到「${a.name}」", ToastKind.Ok)
+                    }
+                    .onFailure {
+                        accounts = prevAccounts
+                        hero = prevHero; resume = prevResume
+                        nextUp = prevNextUp; views = prevViews
+                        latest = prevLatest; latestFailed = prevLatestFailed
+                        refreshing = false
+                        app.report(it)
+                    }
+            } finally {
+                switchingServer = false
+            }
         }
     }
 
@@ -289,7 +333,7 @@ fun HomePage(nav: NavController) {
             onRefresh = {
                 app.bumpViewCoverEpoch()
                 refreshing = true
-                forceTick++
+                forceSeq++
             },
             modifier = Modifier.fillMaxSize().drawBehind {
                 val heroTone = heroToneState.value
@@ -344,10 +388,11 @@ fun HomePage(nav: NavController) {
                        首页从上到下五六条轨全带同一个后缀,那个词一个字的信息都不提供,
                        只是把每条标题拉长、把库名挤窄。 */
                     val items = latest[view.id]
-                    if (items == null) LpRowSkeleton(view.name, thumb = false)
-                    else if (items.isNotEmpty()) LpRow(
+                    if (items == null) {
+                        if (view.id !in latestFailed) LpRowSkeleton(view.name, thumb = false)
+                    } else if (items.isNotEmpty()) LpRow(
                         view.name, items,
-                        { app.imageUrl(it.id, "Primary", 330) }, open, thumb = false, menu = menu,
+                        { app.itemImageUrl(it, "Primary", 330) }, open, thumb = false, menu = menu,
                         onMore = { nav.navigate(Route.Library(view.id, view.name)) },
                     )
                 }
@@ -455,16 +500,21 @@ private fun RowBlock(
             title, block.value,
             {
                 if (thumb) {
-                    val sid = it.seriesId
-                    if (it.type == "Episode" && !sid.isNullOrEmpty()) {
-                        app.imageUrl(sid, "Backdrop", 330)
-                    } else if (it.type != "Episode") {
-                        app.imageUrl(it.id, "Backdrop", 330)
+                    val direct = it.backdropUrl ?: it.posterUrl
+                    if (!direct.isNullOrEmpty()) {
+                        app.proxiedImage(direct, 330)
                     } else {
-                        app.imageUrl(it.id, "Primary", 220)
+                        val sid = it.seriesId
+                        if (it.type == "Episode" && !sid.isNullOrEmpty()) {
+                            app.imageUrl(sid, "Backdrop", 330)
+                        } else if (it.type != "Episode") {
+                            app.imageUrl(it.id, "Backdrop", 330)
+                        } else {
+                            app.imageUrl(it.id, "Primary", 220)
+                        }
                     }
                 } else {
-                    app.imageUrl(it.id, "Primary", 330)
+                    app.itemImageUrl(it, "Primary", 330)
                 }
             },
             open, thumb = thumb, menu = menu,
@@ -515,7 +565,7 @@ private fun Hero(
 
             val currentItem = items.getOrNull(pager.currentPage)
             LaunchedEffect(currentItem?.id) {
-                onActiveBackdrop(currentItem?.let { app.imageUrl(it.id, "Backdrop", 120) })
+                onActiveBackdrop(currentItem?.let { app.itemImageUrl(it, "Backdrop", 120) })
             }
 
             /* 视差:往下滚时整块跟着走一半、并且淡出。
@@ -542,7 +592,7 @@ private fun Hero(
                     val extRatings = rememberExternalRatings(app, cur.type, cur.tmdbId, cur.imdbId)
                     Box(Modifier.fillMaxSize().pressable({ open(cur) })) {
                         NetImage(
-                            app.imageUrl(cur.id, "Backdrop", 720), null,
+                            app.itemImageUrl(cur, "Backdrop", 720), null,
                             Modifier.fillMaxSize(), corner = 0.dp, scale = ContentScale.Crop,
                         )
                         // 主题自适应柔和渐变：在 drawBehind 阶段读取 heroToneState，零整页重组

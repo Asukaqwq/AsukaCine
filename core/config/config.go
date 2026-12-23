@@ -67,6 +67,7 @@ var ErrCorrupt = errors.New("配置文件存在但解析失败")
 
 var (
 	mu      sync.RWMutex
+	saveMu  sync.Mutex
 	current *AppConfig
 )
 
@@ -127,6 +128,8 @@ func ReloadIfDiskExists() *AppConfig {
 // ★ 不许就地截断重写。断电 / 进程被杀在截断之后写入之前,配置文件就是 0 字节,
 // 而 0 字节的 JSON 解析失败 —— 按本包的规矩会变成 ErrCorrupt,用户进不去。
 func (c *AppConfig) Save() error {
+	saveMu.Lock()
+	defer saveMu.Unlock()
 	// 把强类型字段序列化回去,再合并进原始 map —— 没接的键因此不会丢
 	typed, err := json.Marshal(c)
 	if err != nil {

@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -110,30 +112,63 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         }
     }
 
+    private var capsLoaded = false
+
     /**
      * 启动时序第 4~5 步(SPEC §8.0)。
      *
      * ☠ **第 5 步必须同时看 `emby.currentSession` 和账号表。**
      * 只判 Emby 会话的话有一类用户永远进不了门 —— 这是有过的真实故障。
+     * ★ 先更新 `_session` / `_activeSource`,最后再递增版本号,避免收集器读到旧会话。
      */
     suspend fun boot() {
-        _caps.value = Capabilities.from(runCatching { core.callJson("system.capabilities") }.getOrNull())
-        val s = runCatching { Session.from(core.callJson("emby.currentSession")) }.getOrNull()
-        val accounts = runCatching { Account.list(core.callJson("account.listAccounts")) }.getOrDefault(emptyList())
-        // ☠ 换账号 / 退登必须清页面留存；同账号切内外网线路（accountServer 相同）不清空页面与缓存！
-        if (_session.value?.accountServer != s?.accountServer || _session.value?.userId != s?.userId) {
+        if (!capsLoaded) {
+            runCatching { core.callJson("system.capabilities") }
+                .onSuccess {
+                    _caps.value = Capabilities.from(it)
+                    capsLoaded = true
+                }
+        }
+        val (s, accountsRes) = coroutineScope {
+            val sDef = async { runCatching { Session.from(core.callJson("emby.currentSession")) }.getOrNull() }
+            val aDef = async { runCatching { core.callJson("account.listAccounts") } }
+            sDef.await() to aDef.await()
+        }
+        val accounts = accountsRes.getOrNull()?.let { Account.list(it) }
+        val prevSession = _session.value
+        val prevSourceId = _activeSource.value?.id
+        val nextSource = accounts?.firstOrNull { it.isActive && it.plugin != null } ?: if (accounts == null) _activeSource.value else null
+        val changed = prevSession?.accountServer != s?.accountServer ||
+            prevSession?.userId != s?.userId ||
+            prevSession?.server != s?.server ||
+            prevSourceId != nextSource?.id
+
+        _session.value = s
+        if (accounts != null) {
+            _activeSource.value = nextSource
+            _hasAnyAccount.value = accounts.isNotEmpty()
+        }
+        _loggedIn.value = s != null || (accounts?.isNotEmpty() ?: _hasAnyAccount.value)
+
+        // ☠ 换账号 / 退登必须清页面留存；同账号切内外网线路（accountServer 相同）不清空元数据缓存！
+        if (changed) {
             PageCache.clear()
             _libraryVersion.value += 1L
         }
         PageCache.remove("home.accounts")
         _accountsVersion.value += 1L
-        _session.value = s
-        _activeSource.value = accounts.firstOrNull { it.isActive && it.plugin != null }
-        _hasAnyAccount.value = accounts.isNotEmpty()
-        _loggedIn.value = s != null || accounts.isNotEmpty()
     }
 
     suspend fun refreshSession() = boot()
+
+    /** 统一切换活跃服务器并刷新会话，返回 Result 供调用方安全回滚 UI 高亮。 */
+    suspend fun switchServer(serverId: String): Result<Unit> = runCatching {
+        core.callJson(
+            "account.setActiveServer",
+            JsonObject(mapOf("server_id" to JsonPrimitive(serverId))),
+        )
+        boot()
+    }
 
     /**
      * 发一条命令,**自动把会话四件套并进参数**。
@@ -420,7 +455,7 @@ suspend fun AppState.cachedBlock(
                 MetaCache.scheduleBgRefresh(bg, fullKey) {
                     val fresh = runCatching { call(command, args) }.getOrNull() ?: return@scheduleBgRefresh
                     MetaCache.put(fullKey, fresh)
-                    if (fresh != hit.value) onFresh?.invoke(fresh)
+                    if (cacheScope() == sc && fresh != hit.value) onFresh?.invoke(fresh)
                 }
             }
             return Block.Ok(hit.value)
