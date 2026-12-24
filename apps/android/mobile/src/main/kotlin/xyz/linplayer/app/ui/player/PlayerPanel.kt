@@ -610,7 +610,6 @@ private fun VideoTabContent(
                                 DrawerLine()
                                 VidHubSwitchRow("原画直通对比", xyz.linplayer.app.data.UiPrefs.fxfgBypass.value) {
                                     xyz.linplayer.app.data.UiPrefs.setFxfgBypass(fxfgCtx, it)
-                                    FxfgController.setBypass(it)
                                 }
                             }
                         }

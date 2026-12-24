@@ -12,7 +12,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.delay
 import xyz.linplayer.app.core.CorePort
+
+private const val FXFG_SETTLE_DELAY_MS = 350L
 
 private fun applySurfaceFrameRate(surface: Surface?, fps: Float, enabled: Boolean) {
     if (surface == null || !surface.isValid) return
@@ -64,9 +67,12 @@ fun VideoSurface(
     fxfgPerf: Boolean = true,
     fxfgWide: Boolean = false,
     fxfgBypass: Boolean = false,
+    autoBypass: Boolean = false,
     displayHz: Float = 0f,
     srcFps: Double = 0.0,
     leaving: Boolean = false,
+    turning: Boolean = false,
+    videoReady: Boolean = true,
     onFxfgError: ((String) -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
@@ -75,26 +81,17 @@ fun VideoSurface(
     val wasFxfg = remember { mutableStateOf(false) }
 
     val resolvedFxfgMult = if (leaving) 0 else FxfgController.resolveMultiplier(fxfgMult, srcFps, displayHz)
+    val effectiveBypass = fxfgBypass || autoBypass
     val fpsState = remember { mutableStateOf(targetFps) }
     val matchState = remember { mutableStateOf(matchFrameRate) }
     val leavingState = remember { mutableStateOf(leaving) }
-    val fxfgMultState = remember { mutableStateOf(resolvedFxfgMult) }
-    val fxfgHalfState = remember { mutableStateOf(fxfgHalfFlow) }
-    val fxfgPerfState = remember { mutableStateOf(fxfgPerf) }
-    val fxfgWideState = remember { mutableStateOf(fxfgWide) }
-    val fxfgBypassState = remember { mutableStateOf(fxfgBypass) }
-    val hzState = remember { mutableStateOf(displayHz) }
+    val effectiveBypassState = remember { mutableStateOf(effectiveBypass) }
     val errCbState = remember { mutableStateOf(onFxfgError) }
 
     fpsState.value = targetFps
     matchState.value = matchFrameRate
     leavingState.value = leaving
-    fxfgMultState.value = resolvedFxfgMult
-    fxfgHalfState.value = fxfgHalfFlow
-    fxfgPerfState.value = fxfgPerf
-    fxfgWideState.value = fxfgWide
-    fxfgBypassState.value = fxfgBypass
-    hzState.value = displayHz
+    effectiveBypassState.value = effectiveBypass
     errCbState.value = onFxfgError
 
     LaunchedEffect(activeSurface.value, targetFps, matchFrameRate, leaving) {
@@ -106,6 +103,12 @@ fun VideoSurface(
         if (leaving) FxfgController.cancelPending()
     }
 
+    // 暂停、拖动进度条或倍速 ≠ 1× 时仅切换直通标志，不重建 FXFG / Swapchain
+    LaunchedEffect(effectiveBypass, FxfgController.active.value) {
+        FxfgController.setBypass(effectiveBypass)
+    }
+
+    // 由单一协程负责 FXFG 启停与防抖（surfaceChanged 不再直接抢跑），避免转屏风暴黑屏
     LaunchedEffect(
         activeSurface.value,
         activeSize.value,
@@ -113,17 +116,23 @@ fun VideoSurface(
         fxfgHalfFlow,
         fxfgPerf,
         fxfgWide,
-        fxfgBypass,
         displayHz,
         leaving,
+        turning,
+        videoReady,
     ) {
         if (leaving) return@LaunchedEffect
         val s = activeSurface.value ?: return@LaunchedEffect
         val (w, ht) = activeSize.value
         if (w <= 0 || ht <= 0 || !s.isValid) return@LaunchedEffect
+
         if (resolvedFxfgMult > 0 && FxfgController.isSupported) {
+            // 进播放页旋转未完成或视频尚未就绪时保持直出 SurfaceView，绝不提前抢占
+            if (turning || !videoReady) return@LaunchedEffect
+            // 等待转屏/布局尺寸稳定 350ms 后再拆建离屏捕获与 Vulkan（与参考实现 MPV-FXFG 一致）
+            delay(FXFG_SETTLE_DELAY_MS)
+            if (leavingState.value || !s.isValid) return@LaunchedEffect
             wasFxfg.value = true
-            // 确保 mpv 已绑着可见 Surface 后再让 FXFG 热切到离屏 ImageReader
             if (!FxfgController.active.value && !FxfgController.starting.value) {
                 core.setSurface(s, w, ht)
             }
@@ -137,7 +146,7 @@ fun VideoSurface(
                 halfFlow = fxfgHalfFlow,
                 performance = fxfgPerf,
                 wideMotion = fxfgWide,
-                bypass = fxfgBypass,
+                bypass = effectiveBypassState.value,
                 displayHz = displayHz,
                 onFallbackDirect = { msg ->
                     wasFxfg.value = false
@@ -165,32 +174,14 @@ fun VideoSurface(
                     override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) {
                         activeSurface.value = h.surface
                         activeSize.value = w to ht
+                        FxfgController.updateDisplayTarget(h.surface, w, ht)
                         if (leavingState.value) {
                             applySurfaceFrameRate(h.surface, 0f, false)
                             return
                         }
                         applySurfaceFrameRate(h.surface, fpsState.value, matchState.value)
-                        if (fxfgMultState.value > 0 && FxfgController.isSupported) {
-                            wasFxfg.value = true
-                            core.setSurface(h.surface, w, ht)
-                            FxfgController.attachOrUpdate(
-                                context = ctx,
-                                core = core,
-                                displaySurface = h.surface,
-                                displayW = w,
-                                displayH = ht,
-                                multiplier = fxfgMultState.value,
-                                halfFlow = fxfgHalfState.value,
-                                performance = fxfgPerfState.value,
-                                wideMotion = fxfgWideState.value,
-                                bypass = fxfgBypassState.value,
-                                displayHz = hzState.value,
-                                onFallbackDirect = { msg ->
-                                    wasFxfg.value = false
-                                    errCbState.value?.invoke(msg)
-                                },
-                            )
-                        } else {
+                        // FXFG 未运行时才直绑 mpv；已运行/启动中由上面的防抖 LaunchedEffect 统一接管
+                        if (!wasFxfg.value && !FxfgController.active.value && !FxfgController.starting.value) {
                             core.setSurface(h.surface, w, ht)
                         }
                     }
@@ -198,6 +189,7 @@ fun VideoSurface(
                     override fun surfaceDestroyed(h: SurfaceHolder) {
                         activeSurface.value = null
                         activeSize.value = 0 to 0
+                        FxfgController.updateDisplayTarget(null, 0, 0)
                         applySurfaceFrameRate(h.surface, 0f, false)
                         if (wasFxfg.value || FxfgController.active.value || FxfgController.starting.value) {
                             wasFxfg.value = false
@@ -216,6 +208,7 @@ fun VideoSurface(
         onDispose {
             val s = activeSurface.value
             activeSurface.value = null
+            FxfgController.updateDisplayTarget(null, 0, 0)
             applySurfaceFrameRate(s, 0f, false)
             Shot.bind(null)
             if (wasFxfg.value || FxfgController.active.value || FxfgController.starting.value) {

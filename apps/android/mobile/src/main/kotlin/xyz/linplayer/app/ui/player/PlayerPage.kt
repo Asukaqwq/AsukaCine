@@ -873,11 +873,23 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     /* 控制分派:整页只有这四个动作要认内核。
        ★ 写成四个具名函数而不是在八个调用点各写一个 if —— 漏一个的表现是
          「换成 ExoPlayer 之后快进不动」,而其它按钮都好使,看着像手势坏了。 */
+    var seekBypassTick by remember { mutableStateOf(0) }
+    var seekBypassActive by remember { mutableStateOf(false) }
+    LaunchedEffect(seekBypassTick) {
+        if (seekBypassTick == 0) return@LaunchedEffect
+        seekBypassActive = true
+        delay(500)
+        seekBypassActive = false
+    }
+
     fun doSeek(t: Double, exact: Boolean = false) {
         if (exo != null) exo.seekTo((t * 1000).toLong())
-        else scope.launch {
-            val a = if (exact) args("pos" to t, "exact" to true) else args("pos" to t)
-            runCatching { app.call("player.seek", a) }
+        else {
+            seekBypassTick++
+            scope.launch {
+                val a = if (exact) args("pos" to t, "exact" to true) else args("pos" to t)
+                runCatching { app.call("player.seek", a) }
+            }
         }
     }
     fun doPause(want: Boolean) {
@@ -1113,26 +1125,34 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         if (exo != null)
             ExoSurface(exo, subOff = subOff, fit = videoFit, hintAr = srcAr,
                 m = Modifier.fillMaxSize())
-        else VideoSurface(
-            app.core,
-            Modifier.fillMaxSize(),
-            targetFps = surfaceTargetFps,
-            matchFrameRate = matchFrameRate,
-            fxfgMult = xyz.linplayer.app.data.UiPrefs.fxfgMult.value,
-            fxfgHalfFlow = xyz.linplayer.app.data.UiPrefs.fxfgHalfFlow.value,
-            fxfgPerf = xyz.linplayer.app.data.UiPrefs.fxfgPerf.value,
-            fxfgWide = xyz.linplayer.app.data.UiPrefs.fxfgWide.value,
-            fxfgBypass = xyz.linplayer.app.data.UiPrefs.fxfgBypass.value,
-            displayHz = playerView.display?.refreshRate ?: 0f,
-            srcFps = detectedSrcFps,
-            leaving = leaving,
-            onFxfgError = { msg ->
-                if (!leaving) {
-                    xyz.linplayer.app.data.UiPrefs.setFxfgMult(playerView.context, 0)
-                    app.toast(msg, ToastKind.Error)
-                }
-            },
-        )
+        else {
+            val fxfgVideoReady = everMoved || detectedSrcFps > 1.0
+            val fxfgAutoBypass = paused || sliderDragging || seekPreview != null ||
+                seekBypassActive || longPressBoost || kotlin.math.abs(speed - 1.0) > 0.01
+            VideoSurface(
+                app.core,
+                Modifier.fillMaxSize(),
+                targetFps = surfaceTargetFps,
+                matchFrameRate = matchFrameRate,
+                fxfgMult = xyz.linplayer.app.data.UiPrefs.fxfgMult.value,
+                fxfgHalfFlow = xyz.linplayer.app.data.UiPrefs.fxfgHalfFlow.value,
+                fxfgPerf = xyz.linplayer.app.data.UiPrefs.fxfgPerf.value,
+                fxfgWide = xyz.linplayer.app.data.UiPrefs.fxfgWide.value,
+                fxfgBypass = xyz.linplayer.app.data.UiPrefs.fxfgBypass.value,
+                autoBypass = fxfgAutoBypass,
+                displayHz = playerView.display?.refreshRate ?: 0f,
+                srcFps = detectedSrcFps,
+                leaving = leaving,
+                turning = turning && !turnGaveUp,
+                videoReady = fxfgVideoReady,
+                onFxfgError = { msg ->
+                    if (!leaving) {
+                        xyz.linplayer.app.data.UiPrefs.setFxfgMult(playerView.context, 0)
+                        app.toast(msg, ToastKind.Error)
+                    }
+                },
+            )
+        }
 
         /* 弹幕层。**画在这儿而不是交给 mpv** —— 两个内核下都要有,
            而 mpv 的 osd-overlay 在 Exo 那条路上根本不存在(见 DanmakuLayer 顶上那段)。 */

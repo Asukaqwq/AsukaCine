@@ -11,9 +11,7 @@ import android.os.Looper
 import android.util.Log
 import android.view.Surface
 import androidx.compose.runtime.mutableStateOf
-import com.lsfg.android.session.NativeBridge
 import xyz.linplayer.app.core.CorePort
-import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -22,8 +20,9 @@ import kotlin.math.roundToLong
 /**
  * 安卓实验性 Frayxel (FXFG) Vulkan Compute 离屏插帧控制器。
  *
- * 管线: mpv (vo=gpu) → ImageReader (RGBA_8888, AHardwareBuffer) → libfxfg-android.so → SurfaceView Swapchain。
- * 无需重编 libmpv；在 API < 28、非 arm64 或初始化失败时自动回落 mpv 直出 SurfaceView。
+ * 管线: mpv (vo=gpu-next) → ImageReader (RGBA_8888, AHardwareBuffer) → liblp-fxfg-host.so
+ * (独立 CommandPool 宿主，调用 libfxfg-android.so 导出的 fxGetRealtimeApiVulkan) → SurfaceView Swapchain。
+ * 无需重编 libmpv；在 API < 29、非 arm64 或初始化失败时自动回落 mpv 直出 SurfaceView。
  */
 object FxfgController {
     private const val TAG = "LinPlayer-FXFG"
@@ -59,30 +58,56 @@ object FxfgController {
     @Volatile private var captureThread: HandlerThread? = null
     @Volatile private var currentKey: String = ""
 
+    // 最新可见 Surface 与尺寸，供异步 init 完成提交前校验（防止转屏途中提交过期 ImageReader）
+    @Volatile private var latestSurface: Surface? = null
+    @Volatile private var latestDisplayW = 0
+    @Volatile private var latestDisplayH = 0
+
+    // 在 nativeLock 保护下缓存上次下发的输出参数，避免重复 setOutputSurface/setter 触发 Swapchain 重建
+    private var lastOutputSurfaceHash = 0
+    private var lastOutputW = 0
+    private var lastOutputH = 0
+    private var lastPeriodNs = -1L
+    private var lastBypass: Boolean? = null
+
+    // 当前有效直通状态（手动原画直通 || 暂停/拖动/非 1× 自动直通）
+    @Volatile private var desiredBypass = false
+
     val isSupported: Boolean by lazy {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             Build.SUPPORTED_ABIS.any { it == "arm64-v8a" } &&
-            NativeBridge.isLoaded
+            FxfgNativeHost.isLoaded
     }
 
     fun version(): String = if (isSupported) {
-        runCatching { NativeBridge.nativeVersion() }.getOrDefault("unknown")
+        runCatching { FxfgNativeHost.nativeVersion() }.getOrDefault("unknown")
     } else {
         "unsupported"
     }
 
+    fun updateDisplayTarget(surface: Surface?, width: Int, height: Int) {
+        latestSurface = surface
+        latestDisplayW = width
+        latestDisplayH = height
+    }
+
     fun setBypass(bypass: Boolean) {
+        desiredBypass = bypass
         if (!isSupported || !active.value) return
-        runCatching { NativeBridge.setBypass(bypass) }
+        synchronized(nativeLock) {
+            if (lastBypass == bypass) return
+            lastBypass = bypass
+            runCatching { FxfgNativeHost.setBypass(bypass) }
+        }
     }
 
     fun updateStats() {
         if (!isSupported || !active.value) return
         runCatching {
             val now = System.nanoTime()
-            val gen = NativeBridge.getGeneratedFrameCount()
-            val posted = NativeBridge.getPostedFrameCount()
-            val unique = NativeBridge.getUniqueCaptureCount()
+            val gen = FxfgNativeHost.getGeneratedFrameCount()
+            val posted = FxfgNativeHost.getPostedFrameCount()
+            val unique = FxfgNativeHost.getUniqueCaptureCount()
             if (lastStatAtNs > 0L && now > lastStatAtNs) {
                 val dt = (now - lastStatAtNs) / 1_000_000_000.0
                 if (dt >= 0.25) {
@@ -100,8 +125,8 @@ object FxfgController {
                 lastUniqueCount = unique
             }
             generatedCount.value = gen
-            flowMs.value = NativeBridge.getGpuFlowMs()
-            fusionMs.value = NativeBridge.getGpuFusionMs()
+            flowMs.value = FxfgNativeHost.getGpuFlowMs()
+            fusionMs.value = FxfgNativeHost.getGpuFusionMs()
         }
     }
 
@@ -148,20 +173,23 @@ object FxfgController {
         displayHz: Float,
         onFallbackDirect: (String) -> Unit,
     ) {
+        updateDisplayTarget(displaySurface, displayW, displayH)
+        desiredBypass = bypass
         if (!isSupported || multiplier !in 2..6 || displayW <= 0 || displayH <= 0 || !displaySurface.isValid) {
             stopAndAttachDirect(core, displaySurface, displayW, displayH)
             return
         }
         val (cw, ch) = calcCaptureSize(displayW, displayH)
-        val key = "$cw|$ch|$multiplier|$halfFlow|$performance|$wideMotion|${displaySurface.hashCode()}"
+        val surfaceHash = System.identityHashCode(displaySurface)
+        val key = "$cw|$ch|$multiplier|$halfFlow|$performance|$wideMotion|$surfaceHash"
         val periodNs = if (displayHz > 1f) (1_000_000_000.0 / displayHz).roundToLong() else 0L
-        if (active.value && key == currentKey) {
-            resolvedMult.value = multiplier
-            synchronized(nativeLock) {
-                runCatching {
-                    NativeBridge.setOutputSurface(displaySurface, displayW, displayH)
-                    NativeBridge.setVsyncPeriodNs(periodNs)
-                    NativeBridge.setBypass(bypass)
+
+        // 同时对 active 与 starting 去重，避免旋转/重组期间重复取消正在初始化的 Vulkan 上下文
+        if ((active.value || starting.value) && key == currentKey) {
+            if (active.value) {
+                resolvedMult.value = multiplier
+                synchronized(nativeLock) {
+                    applyOutputParamsLocked(displaySurface, surfaceHash, displayW, displayH, periodNs, bypass)
                 }
             }
             return
@@ -202,13 +230,16 @@ object FxfgController {
                         starting.value = false
                         lastError.value = msg
                         currentKey = ""
-                        if (displaySurface.isValid) core.switchSurface(displaySurface, displayW, displayH)
+                        if (displaySurface.isValid && latestSurface === displaySurface) {
+                            core.switchSurface(displaySurface, displayW, displayH)
+                        }
                         closeReaderAndThread(oldReader, oldThread)
                         notify = true
                     }
                 }
                 if (notify) mainHandler.post { onFallbackDirect(msg) }
             }
+
             val thread = HandlerThread("lp-fxfg-capture").apply { start() }
             val myCaptureSid = captureSessionId + 1
             captureSessionId = myCaptureSid
@@ -236,7 +267,7 @@ object FxfgController {
                                     if (buf != null) {
                                         try {
                                             val ts = if (image.timestamp > 0L) image.timestamp else System.nanoTime()
-                                            NativeBridge.pushFrame(buf, ts)
+                                            FxfgNativeHost.pushFrame(buf, ts)
                                         } finally {
                                             runCatching { buf.close() }
                                         }
@@ -259,15 +290,12 @@ object FxfgController {
             }
 
             if (myToken != token) {
-                synchronized(nativeLock) {
-                    stopCaptureListenerLocked(reader)
-                }
+                synchronized(nativeLock) { stopCaptureListenerLocked(reader) }
                 closeReaderAndThread(reader, thread)
                 closeReaderAndThread(oldReader, oldThread)
                 return@execute
             }
 
-            val cacheDir = File(appCtx.filesDir, "fxfg_spv").apply { mkdirs() }
             val rc = synchronized(nativeLock) {
                 if (myToken != token) {
                     stopCaptureListenerLocked(reader)
@@ -278,8 +306,7 @@ object FxfgController {
                 captureReader = reader
                 captureThread = thread
                 runCatching {
-                    NativeBridge.initContext(
-                        cacheDir.absolutePath,
+                    FxfgNativeHost.initContext(
                         cw,
                         ch,
                         multiplier,
@@ -307,6 +334,32 @@ object FxfgController {
                 return@execute
             }
 
+            // 提交前二次校验 Surface 身份与预期捕获尺寸，若 init 期间发生转屏则丢弃过期结果
+            val (curCw, curCh) = calcCaptureSize(latestDisplayW, latestDisplayH)
+            val staleTarget = latestSurface !== displaySurface ||
+                !displaySurface.isValid ||
+                curCw != cw ||
+                curCh != ch
+            if (staleTarget) {
+                Log.i(TAG, "FXFG 目标已变更，丢弃过期初始化 ${cw}x$ch -> ${curCw}x$curCh")
+                synchronized(nativeLock) {
+                    stopCaptureListenerLocked(reader)
+                    destroyNativeLocked()
+                    if (captureReader === reader) {
+                        captureReader = null
+                        captureThread = null
+                    }
+                    if (myToken == token) {
+                        active.value = false
+                        starting.value = false
+                        currentKey = ""
+                    }
+                }
+                closeReaderAndThread(reader, thread)
+                closeReaderAndThread(oldReader, oldThread)
+                return@execute
+            }
+
             // 锁内热切 mpv 至离屏 ImageReader.surface，避免与 detachSync 并发交错；切完再关旧 reader
             var swRc = -1
             var cancelled = false
@@ -329,11 +382,21 @@ object FxfgController {
                             captureThread = null
                         }
                     } else {
-                        runCatching {
-                            NativeBridge.setOutputSurface(displaySurface, displayW, displayH)
-                            NativeBridge.setVsyncPeriodNs(periodNs)
-                            NativeBridge.setBypass(bypass)
-                        }
+                        applyOutputParamsLocked(
+                            displaySurface,
+                            surfaceHash,
+                            displayW,
+                            displayH,
+                            periodNs,
+                            desiredBypass,
+                        )
+                        active.value = true
+                        starting.value = false
+                        resolvedMult.value = multiplier
+                        lastError.value = null
+                        lastStatAtNs = 0L
+                        postedFps.value = 0.0
+                        inputFps.value = 0.0
                     }
                 }
             }
@@ -341,9 +404,6 @@ object FxfgController {
 
             if (cancelled) {
                 closeReaderAndThread(reader, thread)
-                active.value = false
-                starting.value = false
-                currentKey = ""
                 return@execute
             }
             if (swRc != 0) {
@@ -351,14 +411,7 @@ object FxfgController {
                 failAndFallback("FXFG 切换离屏 Surface 失败 (rc=$swRc)")
                 return@execute
             }
-            active.value = true
-            starting.value = false
-            resolvedMult.value = multiplier
-            lastError.value = null
-            lastStatAtNs = 0L
-            postedFps.value = 0.0
-            inputFps.value = 0.0
-            Log.i(TAG, "FXFG active: ${cw}x$ch -> ${displayW}x$displayH ${multiplier}x (half=$halfFlow perf=$performance wide=$wideMotion)")
+            Log.i(TAG, "FXFG active: ${cw}x$ch -> ${displayW}x$displayH ${multiplier}x (half=$halfFlow perf=$performance wide=$wideMotion bypass=$desiredBypass)")
         }
     }
 
@@ -367,6 +420,7 @@ object FxfgController {
         token++
         captureSessionId++
         starting.value = false
+        currentKey = ""
     }
 
     /** 停掉 FXFG 并把 mpv 热切回可见 SurfaceView。 */
@@ -416,6 +470,32 @@ object FxfgController {
         }
     }
 
+    private fun applyOutputParamsLocked(
+        displaySurface: Surface,
+        surfaceHash: Int,
+        displayW: Int,
+        displayH: Int,
+        periodNs: Long,
+        bypass: Boolean,
+    ) {
+        runCatching {
+            if (surfaceHash != lastOutputSurfaceHash || displayW != lastOutputW || displayH != lastOutputH) {
+                FxfgNativeHost.setOutputSurface(displaySurface, displayW, displayH)
+                lastOutputSurfaceHash = surfaceHash
+                lastOutputW = displayW
+                lastOutputH = displayH
+            }
+            if (periodNs != lastPeriodNs) {
+                FxfgNativeHost.setVsyncPeriodNs(periodNs)
+                lastPeriodNs = periodNs
+            }
+            if (lastBypass != bypass) {
+                FxfgNativeHost.setBypass(bypass)
+                lastBypass = bypass
+            }
+        }
+    }
+
     /** 先使会话失效并摘掉监听，再抢占一次 captureLock 以等待在途 pushFrame 返回。 */
     private fun stopCaptureListenerLocked(reader: ImageReader?) {
         captureSessionId++
@@ -423,11 +503,16 @@ object FxfgController {
         synchronized(captureLock) { }
     }
 
-    /** 严格按上游要求顺序销毁：先 destroyContext() 停并 join 渲染线程，再释放输出 Surface。 */
+    /** 严格按顺序销毁：先 destroyContext() 停并 join 渲染线程，再释放输出 Surface 与缓存状态。 */
     private fun destroyNativeLocked() {
+        lastOutputSurfaceHash = 0
+        lastOutputW = 0
+        lastOutputH = 0
+        lastPeriodNs = -1L
+        lastBypass = null
         if (!isSupported) return
-        runCatching { NativeBridge.destroyContext() }
-        runCatching { NativeBridge.setOutputSurface(null, 0, 0) }
+        runCatching { FxfgNativeHost.destroyContext() }
+        runCatching { FxfgNativeHost.setOutputSurface(null, 0, 0) }
     }
 
     private fun closeReaderAndThread(reader: ImageReader?, thread: HandlerThread?) {

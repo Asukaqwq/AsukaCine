@@ -14,6 +14,7 @@
 #   这个名字找函数,类名一混淆就对不上了。
 -keep class xyz.linplayer.app.core.Native { *; }
 -keep class com.lsfg.android.session.NativeBridge { *; }
+-keep class xyz.linplayer.app.ui.player.FxfgNativeHost { *; }
 
 # kotlinx.serialization 的生成序列化器
 -keepclassmembers class kotlinx.serialization.json.** { *** Companion; }
