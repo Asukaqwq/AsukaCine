@@ -10,13 +10,21 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"linplayer/core/bus"
 	"linplayer/core/config"
 	"linplayer/core/emby"
 	"linplayer/core/history"
+	"linplayer/core/interp"
+)
+
+var (
+	curPlayDV  atomic.Bool
+	curPlayHDR atomic.Bool
 )
 
 // current 当前这次播放的目标。上报三件套要靠它拿 PlaySessionId。
@@ -59,18 +67,44 @@ func onFileLoaded() {
 	bus.Emit("player.fileLoaded", map[string]any{"subs": len(subs)}, "")
 }
 
+// effectiveHwdec 计算本次播放实际喂给 mpv 的 hwdec 值。
+//   - 杜比视界且开启 DolbyAutoSW → "no"
+//   - 安卓零拷贝档（"mediacodec,mediacodec-copy"）遇 HDR / 杜比视界 → 自动回落 "mediacodec-copy"，避免 aimagereader 8-bit 截断
+//   - 非安卓端若收到安卓专属取值（如跨端同步偏好）→ 安全退回 "auto-safe"
+func effectiveHwdec(isAndroid bool, p config.Prefs, isDolbyVision, isHDR bool) (string, string) {
+	hw := strings.TrimSpace(p.Hwdec)
+	if hw == "" {
+		hw = "auto-safe"
+	}
+	if !isAndroid && strings.HasPrefix(hw, "mediacodec") {
+		hw = "auto-safe"
+	}
+	if isDolbyVision && p.DolbyAutoSW {
+		return "no", "杜比视界:自动切软解(hwdec=no)"
+	}
+	if isAndroid && hw == "mediacodec,mediacodec-copy" && (isHDR || isDolbyVision) {
+		return "mediacodec-copy", "HDR/杜比视界:零拷贝档自动回落 mediacodec-copy 保留 10-bit 色彩精度"
+	}
+	return hw, ""
+}
+
+func restorePlaybackHwdec() {
+	hw, _ := effectiveHwdec(interp.IsAndroid, config.Current().PrefsOf(), curPlayDV.Load(), curPlayHDR.Load())
+	if hw != "" {
+		setProp("hwdec", hw)
+	}
+}
+
 // applyPlaybackDefaults 起播前应用播放偏好。
 //
 // ★ **每次起播都要应用一次**,不是只在启动时设一遍:mpv 的这些属性会跨文件粘连,
 // 而用户可能在上一部片里临时调过倍速/解码。
-func applyPlaybackDefaults(p config.Prefs, isDolbyVision bool) {
-	hwdec := p.Hwdec
-	if isDolbyVision && p.DolbyAutoSW {
-		// ★ 杜比视界走硬解在多数 Windows 显卡上**出色偏移**(发绿/发紫),
-		//   软解画面才是对的。判据用 VideoRangeType,不是 VideoRange ——
-		//   只看 HDR 会把 HDR10 一起误判成 DV,白白掉进软解。
-		hwdec = "no"
-		bus.Logf("info", "杜比视界:自动切软解(hwdec=no)")
+func applyPlaybackDefaults(p config.Prefs, isDolbyVision, isHDR bool) {
+	curPlayDV.Store(isDolbyVision)
+	curPlayHDR.Store(isHDR)
+	hwdec, note := effectiveHwdec(interp.IsAndroid, p, isDolbyVision, isHDR)
+	if note != "" {
+		bus.Logf("info", "%s", note)
 	}
 	setProp("hwdec", hwdec)
 	setProp("speed", strconv.FormatFloat(p.DefaultSpeed, 'f', -1, 64))
@@ -209,7 +243,7 @@ func play(ctx context.Context, s *emby.Session, itemID string, resumeSecs float6
 		if r := ensureMpv(); r != 0 {
 			return nil, errors.New(mpvDownMsg)
 		}
-		applyPlaybackDefaults(prefs, target.IsDolbyVision)
+		applyPlaybackDefaults(prefs, target.IsDolbyVision, target.IsHDR)
 	}
 
 	// ★ 外挂字幕**先记下来,等 FILE_LOADED 再挂**。

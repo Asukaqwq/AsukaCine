@@ -38,6 +38,12 @@ constexpr int kFramegenFailed = -42;
 constexpr int kBufferAllocFailed = -43;
 constexpr int kMaxOutputs = FX_MAX_OUTPUTS;
 constexpr int kMaxSlots = 2;
+constexpr uint32_t kHashW = 16;
+constexpr uint32_t kHashH = 9;
+constexpr uint32_t kHashCells = kHashW * kHashH;
+constexpr int kDupMeanTh = 1;
+constexpr int kDupBlockTh = 4;
+constexpr uint32_t kDupMaxStreak = 8;
 
 struct Frame {
     AHardwareBuffer *ahb = nullptr;
@@ -86,11 +92,24 @@ struct HostState {
     VkCommandPool commandPoolB = VK_NULL_HANDLE;
     VkCommandBuffer cmdA = VK_NULL_HANDLE;
     VkCommandBuffer cmdB = VK_NULL_HANDLE;
+    VkCommandBuffer cmdHash = VK_NULL_HANDLE;
     VkFence fenceA = VK_NULL_HANDLE;
     VkFence fenceB = VK_NULL_HANDLE;
+    VkFence fenceHash = VK_NULL_HANDLE;
     bool fenceAInFlight = false;
     bool fenceBInFlight = false;
+    bool fenceHashInFlight = false;
     std::atomic<bool> deviceLost{false};
+
+    // 纯 GPU 16x9 亮度缩略比对资源：避免在 ImageReader 上加 USAGE_CPU_READ_OFTEN，保留 Adreno UBWC 压缩
+    VkImage hashImg = VK_NULL_HANDLE;
+    VkDeviceMemory hashImgMem = VK_NULL_HANDLE;
+    VkBuffer hashBuf = VK_NULL_HANDLE;
+    VkDeviceMemory hashBufMem = VK_NULL_HANDLE;
+    void *hashBufMapped = nullptr;
+    std::array<uint8_t, kHashCells> prevLuma{};
+    bool havePrevLuma = false;
+    uint32_t dupStreak = 0;
 
     PFN_vkCreateAndroidSurfaceKHR pCreateAndroidSurface = nullptr;
     PFN_vkDestroySurfaceKHR pDestroySurface = nullptr;
@@ -150,6 +169,7 @@ struct HostState {
     std::atomic<uint64_t> generatedCount{0};
     std::atomic<uint64_t> postedCount{0};
     std::atomic<uint64_t> uniqueCount{0};
+    std::atomic<uint64_t> skippedDupCount{0};
     std::atomic<uint64_t> captureCount{0};
 
     std::mutex statMu;
@@ -165,9 +185,6 @@ struct HostState {
 
     std::mutex lifecycleMu;
     std::mutex queueMu;
-    std::mutex hashMu;
-    uint64_t lastCaptureHash = 0;
-    bool haveCaptureHash = false;
 
     std::thread worker;
     std::mutex mu;
@@ -352,13 +369,27 @@ void destroyVulkanObjects() {
             if (slot.inputCopyMem) vkFreeMemory(g.device, slot.inputCopyMem, nullptr);
             slot = {};
         }
+        if (g.hashBufMapped && g.hashBufMem) {
+            vkUnmapMemory(g.device, g.hashBufMem);
+            g.hashBufMapped = nullptr;
+        }
+        if (g.hashBuf) vkDestroyBuffer(g.device, g.hashBuf, nullptr);
+        if (g.hashBufMem) vkFreeMemory(g.device, g.hashBufMem, nullptr);
+        g.hashBuf = VK_NULL_HANDLE;
+        g.hashBufMem = VK_NULL_HANDLE;
+        if (g.hashImg) vkDestroyImage(g.device, g.hashImg, nullptr);
+        if (g.hashImgMem) vkFreeMemory(g.device, g.hashImgMem, nullptr);
+        g.hashImg = VK_NULL_HANDLE;
+        g.hashImgMem = VK_NULL_HANDLE;
         if (g.cmdA && g.commandPoolA) vkFreeCommandBuffers(g.device, g.commandPoolA, 1, &g.cmdA);
+        if (g.cmdHash && g.commandPoolA) vkFreeCommandBuffers(g.device, g.commandPoolA, 1, &g.cmdHash);
         if (g.cmdB && g.commandPoolB) vkFreeCommandBuffers(g.device, g.commandPoolB, 1, &g.cmdB);
-        g.cmdA = g.cmdB = VK_NULL_HANDLE;
+        g.cmdA = g.cmdB = g.cmdHash = VK_NULL_HANDLE;
         if (g.fenceA) vkDestroyFence(g.device, g.fenceA, nullptr);
         if (g.fenceB) vkDestroyFence(g.device, g.fenceB, nullptr);
-        g.fenceA = g.fenceB = VK_NULL_HANDLE;
-        g.fenceAInFlight = g.fenceBInFlight = false;
+        if (g.fenceHash) vkDestroyFence(g.device, g.fenceHash, nullptr);
+        g.fenceA = g.fenceB = g.fenceHash = VK_NULL_HANDLE;
+        g.fenceAInFlight = g.fenceBInFlight = g.fenceHashInFlight = false;
         if (g.commandPoolA) vkDestroyCommandPool(g.device, g.commandPoolA, nullptr);
         if (g.commandPoolB) vkDestroyCommandPool(g.device, g.commandPoolB, nullptr);
         g.commandPoolA = g.commandPoolB = VK_NULL_HANDLE;
@@ -507,6 +538,7 @@ bool createInstanceAndDevice() {
     cbaiA.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cbaiA.commandBufferCount = 1;
     if (vkAllocateCommandBuffers(g.device, &cbaiA, &g.cmdA) != VK_SUCCESS) return false;
+    if (vkAllocateCommandBuffers(g.device, &cbaiA, &g.cmdHash) != VK_SUCCESS) return false;
 
     VkCommandBufferAllocateInfo cbaiB{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     cbaiB.commandPool = g.commandPoolB;
@@ -518,7 +550,30 @@ bool createInstanceAndDevice() {
     fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
     if (vkCreateFence(g.device, &fci, nullptr, &g.fenceA) != VK_SUCCESS) return false;
     if (vkCreateFence(g.device, &fci, nullptr, &g.fenceB) != VK_SUCCESS) return false;
-    g.fenceAInFlight = g.fenceBInFlight = false;
+    if (vkCreateFence(g.device, &fci, nullptr, &g.fenceHash) != VK_SUCCESS) return false;
+    g.fenceAInFlight = g.fenceBInFlight = g.fenceHashInFlight = false;
+
+    if (!makeImage(VK_FORMAT_R8G8B8A8_UNORM, kHashW, kHashH,
+                   VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                   g.hashImg, g.hashImgMem)) {
+        return false;
+    }
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size = (VkDeviceSize)kHashCells * 4u;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(g.device, &bci, nullptr, &g.hashBuf) != VK_SUCCESS) return false;
+    VkMemoryRequirements breq{};
+    vkGetBufferMemoryRequirements(g.device, g.hashBuf, &breq);
+    uint32_t btype = findMemoryType(breq.memoryTypeBits,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (btype == UINT32_MAX) return false;
+    VkMemoryAllocateInfo bai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    bai.allocationSize = breq.size;
+    bai.memoryTypeIndex = btype;
+    if (vkAllocateMemory(g.device, &bai, nullptr, &g.hashBufMem) != VK_SUCCESS) return false;
+    if (vkBindBufferMemory(g.device, g.hashBuf, g.hashBufMem, 0) != VK_SUCCESS) return false;
+    if (vkMapMemory(g.device, g.hashBufMem, 0, bci.size, 0, &g.hashBufMapped) != VK_SUCCESS) return false;
     return true;
 }
 
@@ -947,53 +1002,6 @@ void releaseFrame(Frame &f) {
     }
 }
 
-bool computeLumaHash(AHardwareBuffer *ahb, uint64_t &outHash) {
-    AHardwareBuffer_Desc desc{};
-    AHardwareBuffer_describe(ahb, &desc);
-    if (desc.width == 0 || desc.height == 0 || desc.stride < desc.width) return false;
-    if (desc.format != AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM &&
-        desc.format != AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM) {
-        return false;
-    }
-    void *data = nullptr;
-    if (AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &data) != 0 ||
-        !data) {
-        return false;
-    }
-    auto *base = static_cast<const uint8_t *>(data);
-    const size_t strideBytes = (size_t)desc.stride * 4u;
-    uint64_t hash = 1469598103934665603ULL;
-    for (uint32_t gy = 0; gy < 8; ++gy) {
-        uint32_t y0 = (uint32_t)((uint64_t)gy * desc.height / 8u);
-        uint32_t y1 = (uint32_t)((uint64_t)(gy + 1) * desc.height / 8u);
-        if (y1 <= y0) y1 = std::min(desc.height, y0 + 1u);
-        for (uint32_t gx = 0; gx < 8; ++gx) {
-            uint32_t x0 = (uint32_t)((uint64_t)gx * desc.width / 8u);
-            uint32_t x1 = (uint32_t)((uint64_t)(gx + 1) * desc.width / 8u);
-            if (x1 <= x0) x1 = std::min(desc.width, x0 + 1u);
-            uint32_t sum = 0;
-            for (uint32_t sy = 0; sy < 2; ++sy) {
-                uint32_t y = y0 + (y1 - y0) * (sy * 2u + 1u) / 4u;
-                if (y >= desc.height) y = desc.height - 1u;
-                const uint8_t *row = base + (size_t)y * strideBytes;
-                for (uint32_t sx = 0; sx < 2; ++sx) {
-                    uint32_t x = x0 + (x1 - x0) * (sx * 2u + 1u) / 4u;
-                    if (x >= desc.width) x = desc.width - 1u;
-                    const uint8_t *px = row + (size_t)x * 4u;
-                    sum += ((uint32_t)px[0] * 77u + (uint32_t)px[1] * 150u +
-                            (uint32_t)px[2] * 29u) >> 8;
-                }
-            }
-            uint8_t cell = (uint8_t)std::min<uint32_t>(255u, sum / 4u);
-            hash ^= cell;
-            hash *= 1099511628211ULL;
-        }
-    }
-    AHardwareBuffer_unlock(ahb, nullptr);
-    outHash = hash;
-    return true;
-}
-
 void recordFrameStats(double qMs, double lMs) {
     auto nowNs = (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -1050,15 +1058,98 @@ void enqueueSlot(int idx) {
     g.presentCv.notify_all();
 }
 
+// 纯 GPU 16x9 缩略比对（仅在 workerLoop 内执行，复用 commandPoolA）。
+// 成功返回 true 时，imp.image 已从 EXTERNAL 迁移至 TRANSFER_SRC_OPTIMAL 并由 g.queueFamily 持有。
+bool checkGpuDuplicateFrame(const ImportedAhb &imp, bool &isDup) {
+    isDup = false;
+    if (!g.hashImg || !g.hashBuf || !g.hashBufMapped) return false;
+    if (!waitFence(g.fenceHash, g.fenceHashInFlight)) return false;
+    if (vkResetCommandBuffer(g.cmdHash, 0) != VK_SUCCESS) return false;
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(g.cmdHash, &bi) != VK_SUCCESS) return false;
+
+    barrier(g.cmdHash, g.hashImg, VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    barrier(g.cmdHash, imp.image, VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0, VK_ACCESS_TRANSFER_READ_BIT,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_QUEUE_FAMILY_EXTERNAL, g.queueFamily);
+    VkImageBlit blit{};
+    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    blit.srcOffsets[1] = {(int32_t)imp.width, (int32_t)imp.height, 1};
+    blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    blit.dstOffsets[1] = {(int32_t)kHashW, (int32_t)kHashH, 1};
+    vkCmdBlitImage(g.cmdHash, imp.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g.hashImg,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+    barrier(g.cmdHash, g.hashImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.imageExtent = {kHashW, kHashH, 1};
+    vkCmdCopyImageToBuffer(g.cmdHash, g.hashImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           g.hashBuf, 1, &copy);
+    if (vkEndCommandBuffer(g.cmdHash) != VK_SUCCESS) return false;
+
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &g.cmdHash;
+    VkResult sr = VK_ERROR_UNKNOWN;
+    {
+        std::lock_guard<std::mutex> qlk(g.queueMu);
+        vkResetFences(g.device, 1, &g.fenceHash);
+        sr = vkQueueSubmit(g.queue, 1, &si, g.fenceHash);
+        if (sr == VK_SUCCESS) g.fenceHashInFlight = true;
+    }
+    if (sr != VK_SUCCESS) {
+        if (sr == VK_ERROR_DEVICE_LOST) g.deviceLost.store(true);
+        return false;
+    }
+    if (!waitFence(g.fenceHash, g.fenceHashInFlight)) return false;
+
+    const auto *px = static_cast<const uint8_t *>(g.hashBufMapped);
+    std::array<uint8_t, kHashCells> cur{};
+    uint32_t sum = 0;
+    uint32_t maxDiff = 0;
+    for (uint32_t i = 0; i < kHashCells; ++i) {
+        const uint8_t *p = px + i * 4u;
+        uint8_t y = (uint8_t)(((uint32_t)p[0] * 77u + (uint32_t)p[1] * 150u +
+                               (uint32_t)p[2] * 29u) >> 8);
+        cur[i] = y;
+        if (g.havePrevLuma) {
+            uint32_t d = (uint32_t)std::abs((int)y - (int)g.prevLuma[i]);
+            sum += d;
+            if (d > maxDiff) maxDiff = d;
+        }
+    }
+    if (g.havePrevLuma && (int)(sum / kHashCells) <= kDupMeanTh &&
+        (int)maxDiff <= kDupBlockTh && g.dupStreak < kDupMaxStreak) {
+        g.dupStreak++;
+        g.skippedDupCount.fetch_add(1);
+        isDup = true;
+    } else {
+        g.prevLuma = cur;
+        g.havePrevLuma = true;
+        g.dupStreak = 0;
+        g.uniqueCount.fetch_add(1);
+        isDup = false;
+    }
+    return true;
+}
+
 void updateRuntimeDiag() {
     char buf[320];
     snprintf(buf, sizeof(buf),
-             "FXFG-host %ux%u mult=%u swap=%ux%u ahb=%ux%u gen=%llu post=%llu uniq=%llu",
+             "FXFG-host %ux%u mult=%u swap=%ux%u ahb=%ux%u gen=%llu post=%llu uniq=%llu skip=%llu",
              g.width, g.height, g.multiplier, g.swapExtent.width, g.swapExtent.height,
              g.lastAhbW.load(), g.lastAhbH.load(),
              (unsigned long long)g.generatedCount.load(),
              (unsigned long long)g.postedCount.load(),
-             (unsigned long long)g.uniqueCount.load());
+             (unsigned long long)g.uniqueCount.load(),
+             (unsigned long long)g.skippedDupCount.load());
     g.setDiag(buf);
 }
 
@@ -1072,8 +1163,31 @@ void processFrame(Frame f) {
         releaseFrame(f);
         return;
     }
+    ImportedAhb imp;
+    if (!importAhb(f.ahb, imp)) {
+        releaseFrame(f);
+        return;
+    }
+
+    const bool bypassed = g.bypass.load(std::memory_order_relaxed);
+    bool impAcquired = false;
+    if (!bypassed) {
+        bool isDup = false;
+        impAcquired = checkGpuDuplicateFrame(imp, isDup);
+        if (impAcquired && isDup) {
+            if (f.timestampNs > 0) {
+                g.haveSourceTs = true;
+                g.lastSourceTs = f.timestampNs;
+            }
+            destroyImported(imp);
+            releaseFrame(f);
+            return;
+        }
+    }
+
     int slotIdx = acquireSlot();
     if (slotIdx < 0) {
+        destroyImported(imp);
         releaseFrame(f);
         return;
     }
@@ -1086,7 +1200,6 @@ void processFrame(Frame f) {
             start - std::chrono::steady_clock::time_point(std::chrono::nanoseconds(f.pushNs))).count();
         if (queueMs < 0.0) queueMs = 0.0;
     }
-    const bool bypassed = g.bypass.load(std::memory_order_relaxed);
     FrameSlot &slot = g.slots[slotIdx];
     slot.bypass = bypassed;
     slot.multiplier = g.multiplier;
@@ -1096,13 +1209,6 @@ void processFrame(Frame f) {
     slot.pushNs = f.pushNs;
     slot.queueMs = queueMs;
     slot.serial = 0;
-
-    ImportedAhb imp;
-    if (!importAhb(f.ahb, imp)) {
-        releaseSlot(slotIdx);
-        releaseFrame(f);
-        return;
-    }
 
     if (vkResetCommandBuffer(g.cmdA, 0) != VK_SUCCESS) {
         destroyImported(imp);
@@ -1122,9 +1228,11 @@ void processFrame(Frame f) {
     barrier(g.cmdA, slot.inputCopy, VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-    barrier(g.cmdA, imp.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            0, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_FAMILY_EXTERNAL, g.queueFamily);
+    if (!impAcquired) {
+        barrier(g.cmdA, imp.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                0, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_FAMILY_EXTERNAL, g.queueFamily);
+    }
     VkImageBlit region{};
     region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     region.srcOffsets[1] = {(int32_t)imp.width, (int32_t)imp.height, 1};
@@ -1385,13 +1493,11 @@ int initContext(int width, int height, int multiplier, bool halfFlow, bool perfo
     g.generatedCount = 0;
     g.postedCount = 0;
     g.uniqueCount = 0;
+    g.skippedDupCount = 0;
     g.captureCount = 0;
+    g.havePrevLuma = false;
+    g.dupStreak = 0;
     g.deviceLost.store(false);
-    {
-        std::lock_guard<std::mutex> lk(g.hashMu);
-        g.lastCaptureHash = 0;
-        g.haveCaptureHash = false;
-    }
     {
         std::lock_guard<std::mutex> lk(g.statMu);
         g.latencyMs = 0;
@@ -1579,18 +1685,6 @@ Java_xyz_linplayer_app_ui_player_FxfgNativeHost_pushFrame(
     if (!ahb) return;
     AHardwareBuffer_acquire(ahb);
     g.captureCount.fetch_add(1);
-    bool unique = true;
-    uint64_t hash = 0;
-    if (computeLumaHash(ahb, hash)) {
-        std::lock_guard<std::mutex> hlk(g.hashMu);
-        if (g.haveCaptureHash && hash == g.lastCaptureHash) {
-            unique = false;
-        } else {
-            g.haveCaptureHash = true;
-            g.lastCaptureHash = hash;
-        }
-    }
-    if (unique) g.uniqueCount.fetch_add(1);
     {
         std::lock_guard<std::mutex> lk(g.mu);
         if (g.hasPending && g.pending.ahb) {

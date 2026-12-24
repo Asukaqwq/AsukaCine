@@ -362,7 +362,7 @@ func registerPrefsCommands(version string) {
 
 		// ★ 拒而不是夹:静默夹紧 = 用户以为设上了(同 prefs.setPrefetchSettings 的理由)
 		if v, ok := s["hwdec"].(string); ok {
-			if v != "auto-safe" && v != "no" {
+			if v != "auto-safe" && v != "mediacodec,mediacodec-copy" && v != "mediacodec-copy" && v != "no" {
 				return nil, bus.NewErr(bus.EInvalid, "未知的解码方式: %s", v)
 			}
 			p.Hwdec = v

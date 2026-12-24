@@ -48,6 +48,7 @@ type PlaybackTarget struct {
 	PlaySessionID string            `json:"play_session_id"`
 	PlayMethod    string            `json:"play_method"` // "DirectStream" | "Transcode"
 	IsDolbyVision bool              `json:"is_dolby_vision"`
+	IsHDR         bool              `json:"-"` // 供安卓零拷贝硬解在 10-bit HDR/HLG/PQ 下自动回落 mediacodec-copy
 	SourceName    string            `json:"-"` // 媒体源发布名/文件名，供 Go 侧 Emby 规范字幕导出命名
 	ExternalSubs  []ExternalSub     `json:"external_subs"`
 	EmbeddedSubs  []EmbeddedSub     `json:"-"` // 供 Go 侧内封字幕提取使用，不改变 resolveStream 对外 JSON 契约
@@ -158,6 +159,7 @@ func (c *Client) ResolveStream(ctx context.Context, s *Session, itemID, mediaSou
 		// ★ 在这里算而不是丢给调用方:PlaybackInfo 的 MediaStreams 只有这条路上拿得到,
 		//   调用方手里的版本列表是**另一次请求**,两边可能选的不是同一个版本。
 		IsDolbyVision: hasDolbyVision(ms),
+		IsHDR:         hasHDR(ms),
 		SourceName:    deref(ms.Name),
 		ExternalSubs:  externalSubs(s, ms, itemID, msID),
 		EmbeddedSubs:  embeddedSubs(s, ms, itemID, msID),
@@ -225,6 +227,29 @@ func hasDolbyVision(ms rawMediaSource) bool {
 		if strings.Contains(rt, "dovi") || strings.Contains(rt, "dolby") ||
 			strings.Contains(codec, "dvhe") || strings.Contains(codec, "dvh1") ||
 			strings.Contains(codec, "dav1") || strings.Contains(profile, "dolby vision") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasHDR(ms rawMediaSource) bool {
+	if hasDolbyVision(ms) {
+		return true
+	}
+	for _, st := range ms.MediaStreams {
+		if deref(st.Type) != "Video" {
+			continue
+		}
+		vr := strings.ToLower(deref(st.VideoRange))
+		rt := strings.ToLower(deref(st.VideoRangeType))
+		ct := strings.ToLower(deref(st.ColorTransfer))
+		if vr == "hdr" ||
+			strings.Contains(rt, "hdr") || strings.Contains(rt, "hlg") ||
+			strings.Contains(rt, "pq") || strings.Contains(rt, "dovi") ||
+			strings.Contains(rt, "dolby") ||
+			strings.Contains(ct, "smpte2084") || strings.Contains(ct, "arib-std-b67") ||
+			strings.Contains(ct, "hlg") || strings.Contains(ct, "pq") {
 			return true
 		}
 	}

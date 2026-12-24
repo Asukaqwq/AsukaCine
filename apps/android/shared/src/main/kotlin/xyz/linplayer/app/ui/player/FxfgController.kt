@@ -252,9 +252,9 @@ object FxfgController {
                     ch,
                     PixelFormat.RGBA_8888,
                     5,
+                    // 移除 USAGE_CPU_READ_OFTEN 以保留 Adreno UBWC 显存压缩；重复帧检测改在 GPU 侧 16×9 缩略完成
                     HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or
-                        HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or
-                        HardwareBuffer.USAGE_CPU_READ_OFTEN,
+                        HardwareBuffer.USAGE_GPU_COLOR_OUTPUT,
                 ).also { r ->
                     r.setOnImageAvailableListener(
                         { source ->

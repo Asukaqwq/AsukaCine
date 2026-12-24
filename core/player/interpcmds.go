@@ -199,10 +199,7 @@ func interpOff() {
 		setProp("override-display-fps", "0")
 		applyAndroidRenderEco(false)
 	}
-	hw := config.Current().PrefsOf().Hwdec
-	if hw != "" {
-		setProp("hwdec", hw)
-	}
+	restorePlaybackHwdec()
 	curInterp.Store("off")
 }
 
@@ -436,9 +433,7 @@ func fallbackToSmooth(gen int64, level, note string) {
 		return
 	}
 	setProp("vf", "")
-	if hw := config.Current().PrefsOf().Hwdec; hw != "" {
-		setProp("hwdec", hw)
-	}
+	restorePlaybackHwdec()
 	_ = mountInterp(interp.NativeSmoothID)
 	bus.Logf("info", "补帧:%s 回退原生平滑 —— %s", level, note)
 	bus.Emit("player.interpReverted", InterpApplied{Level: interp.NativeSmoothID, Reverted: true, Note: note}, "")
@@ -459,9 +454,7 @@ func revertInterp(gen int64, level, note string) {
 		setProp("override-display-fps", "0")
 		applyAndroidRenderEco(false)
 	}
-	if hw := config.Current().PrefsOf().Hwdec; hw != "" {
-		setProp("hwdec", hw)
-	}
+	restorePlaybackHwdec()
 	curInterp.Store("off")
 	bus.Logf("warn", "补帧:%s 撤掉 —— %s", level, note)
 	bus.Emit("player.interpReverted", InterpApplied{Level: level, Reverted: true, Note: note}, "")

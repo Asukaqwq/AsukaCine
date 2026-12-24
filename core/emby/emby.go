@@ -196,6 +196,8 @@ type rawMediaStream struct {
 	// VideoRange 只有 SDR/HDR 两档,**分不出 DoVi 和 HDR10** —— 判杜比视界必须看这个
 	// (取值 DOVI / HDR10 / HLG / HDR10Plus)。老服务器可能不发,故还要看 codec/profile 兜底。
 	VideoRangeType *string `json:"VideoRangeType"`
+	BitDepth       *int64  `json:"BitDepth"`
+	ColorTransfer  *string `json:"ColorTransfer"`
 	IsDefault      *bool   `json:"IsDefault"`
 	Index          *int64  `json:"Index"`
 	// 外挂字幕三件套。不解析这几个字段 = 分不出外挂和内封,

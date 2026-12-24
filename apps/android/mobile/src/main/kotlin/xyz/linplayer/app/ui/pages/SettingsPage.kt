@@ -653,10 +653,25 @@ private fun PlayerPrefsPanel() {
 
         GroupLabel("解码与画质")
         Panel(Modifier.padding(horizontal = Sp.x16)) {
-            SegRow("硬件解码", listOf("自动", "关闭"),
-                if (prefs.str("hwdec") == "no") "关闭" else "自动",
-                { v -> pick("hwdec", if (v == "关闭") "no" else "auto-safe") },
-                sub = "关掉更费电,但少数机型的花屏、绿屏只能靠它（mpv 内核生效）")
+            val curHwdecLabel = when (prefs.str("hwdec")) {
+                "no" -> "关闭"
+                "mediacodec,mediacodec-copy" -> "零拷贝"
+                else -> "兼容"
+            }
+            SegRow(
+                "硬件解码",
+                listOf("零拷贝", "兼容", "关闭"),
+                curHwdecLabel,
+                { v ->
+                    val mode = when (v) {
+                        "零拷贝" -> "mediacodec,mediacodec-copy"
+                        "关闭" -> "no"
+                        else -> "mediacodec-copy"
+                    }
+                    pick("hwdec", mode)
+                },
+                sub = "零拷贝最省电（10-bit HDR 自动回落兼容）；老设备花屏/绿屏选兼容或关闭（mpv 内核生效）",
+            )
             Hairline()
             LpCell("杜比视界自动软解", sub = "DoVi 片源走硬解常见偏色,自动切软解画面才是对的（mpv 内核生效）",
                 switch = prefs.bool("dolby_auto_sw"), onSwitch = { v -> flip("dolby_auto_sw", v) })

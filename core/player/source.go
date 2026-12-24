@@ -55,7 +55,7 @@ func PlaySourceRecorded(url, title string, resumeSecs float64,
 	// ★ 源播放没有 Emby 的 MediaStreams,**判不出 DV** → 按用户设的默认解码方式走。
 	//   硬塞一个 isDolbyVision=true 会让所有网盘片都跑软解,白白卡顿。
 	setShaderScope("") // 源没有「剧」这个概念,档位按全局记
-	applyPlaybackDefaults(prefs, false)
+	applyPlaybackDefaults(prefs, false, false)
 
 	/* ★★ 换片时 pending 字幕和当前目标**必须在 loadfile 之前复位**。
 	   排在后面的话,上一片的外挂字幕会挂到这一片上,而且旧的 current 还会被

@@ -93,10 +93,44 @@ func TestApplyPlaybackDefaults(t *testing.T) {
 		}
 	}()
 	p := config.DefaultPrefs()
-	applyPlaybackDefaults(p, false)
-	applyPlaybackDefaults(p, true)
+	applyPlaybackDefaults(p, false, false)
+	applyPlaybackDefaults(p, true, true)
 	p.DolbyAutoSW = false
-	applyPlaybackDefaults(p, true)
+	applyPlaybackDefaults(p, true, true)
+}
+
+func TestEffectiveHwdec(t *testing.T) {
+	base := config.DefaultPrefs()
+	cases := []struct {
+		name      string
+		isAndroid bool
+		hwdec     string
+		dolbySW   bool
+		dv        bool
+		hdr       bool
+		want      string
+	}{
+		{"android_zero_copy_sdr", true, "mediacodec,mediacodec-copy", true, false, false, "mediacodec,mediacodec-copy"},
+		{"android_zero_copy_hdr_fallback", true, "mediacodec,mediacodec-copy", true, false, true, "mediacodec-copy"},
+		{"android_zero_copy_dv_sw", true, "mediacodec,mediacodec-copy", true, true, true, "no"},
+		{"android_zero_copy_dv_nosw_fallback", true, "mediacodec,mediacodec-copy", false, true, false, "mediacodec-copy"},
+		{"android_compat_sdr", true, "mediacodec-copy", true, false, false, "mediacodec-copy"},
+		{"android_autosafe_hdr", true, "auto-safe", true, false, true, "auto-safe"},
+		{"android_off", true, "no", true, false, false, "no"},
+		{"desktop_ignores_android_hwdec", false, "mediacodec,mediacodec-copy", true, false, false, "auto-safe"},
+		{"desktop_dv_sw", false, "auto-safe", true, true, true, "no"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := base
+			p.Hwdec = tc.hwdec
+			p.DolbyAutoSW = tc.dolbySW
+			got, _ := effectiveHwdec(tc.isAndroid, p, tc.dv, tc.hdr)
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
 
 func TestSeekMode(t *testing.T) {

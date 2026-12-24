@@ -1029,14 +1029,16 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     // 实时播放统计（仅在浮层开启时 1Hz 采样，关闭零开销；同时兼容 mpv 与 ExoPlayer）
     LaunchedEffect(showStats, engine, exo, activeItemId) {
         if (!showStats) return@LaunchedEffect
+        val powerSampler = PowerSampler(playerView.context.applicationContext)
         while (true) {
             val spd = clock.netSpeed.value
+            val powerRows = powerSampler.rows()
             statsRows = if (exo != null) {
-                buildExoStatsRows(exo, speed, spd)
+                buildExoStatsRows(exo, speed, spd, powerRows)
             } else {
                 FxfgController.updateStats()
                 val opts = runCatching { app.call("player.opts") }.getOrNull().obj()
-                buildMpvStatsRows(opts, speed, spd, matchFrameRate)
+                buildMpvStatsRows(opts, speed, spd, matchFrameRate, powerRows)
             }
             delay(1_000)
         }
@@ -2328,11 +2330,86 @@ private fun cleanOpt(o: JsonObject?, key: String): String =
 private fun optDouble(o: JsonObject?, key: String): Double =
     o.dbl(key) ?: o.str(key)?.trim()?.toDoubleOrNull() ?: 0.0
 
+private class PowerSampler(private val context: android.content.Context) {
+    private val bm = context.getSystemService(android.content.Context.BATTERY_SERVICE) as? android.os.BatteryManager
+    private val historyWatts = ArrayDeque<Double>()
+
+    fun rows(): List<Pair<String, String>> {
+        val intent = runCatching {
+            context.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val status = intent?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val plugged = intent?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val charging = plugged != 0 || status == android.os.BatteryManager.BATTERY_STATUS_CHARGING
+        val mv = intent?.getIntExtra(android.os.BatteryManager.EXTRA_VOLTAGE, -1) ?: -1
+        val voltageV = if (mv > 1000) mv / 1000.0 else null
+        val tempTenths = intent?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
+        val tempC = if (tempTenths in -200..1000) tempTenths / 10.0 else null
+        val level = intent?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val levelPct = if (level >= 0 && scale > 0) (level * 100 / scale) else null
+
+        val rawNow = runCatching {
+            bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: Int.MIN_VALUE
+        }.getOrDefault(Int.MIN_VALUE)
+        val rawAvg = runCatching {
+            bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE) ?: Int.MIN_VALUE
+        }.getOrDefault(Int.MIN_VALUE)
+        val raw = when {
+            rawNow != Int.MIN_VALUE && rawNow != Int.MAX_VALUE && rawNow != 0 -> rawNow
+            rawAvg != Int.MIN_VALUE && rawAvg != Int.MAX_VALUE && rawAvg != 0 -> rawAvg
+            else -> 0
+        }
+        val currentMa = if (raw != 0) {
+            val absRaw = kotlin.math.abs(raw.toDouble())
+            when {
+                absRaw > 100_000_000.0 -> null
+                // 部分手机/内核直接以 mA 上报电流；< 20_000 按 mA 处理，否则按 µA 折算
+                absRaw >= 20_000.0 -> absRaw / 1000.0
+                else -> absRaw
+            }
+        } else {
+            null
+        }
+        val watts = if (!charging && currentMa != null && voltageV != null) {
+            (currentMa / 1000.0) * voltageV
+        } else {
+            historyWatts.clear()
+            null
+        }
+        val avgWatts = if (watts != null) {
+            historyWatts.addLast(watts)
+            if (historyWatts.size > 10) historyWatts.removeFirst()
+            historyWatts.average()
+        } else {
+            null
+        }
+
+        val powerText = when {
+            charging -> if (currentMa != null) String.format(java.util.Locale.US, "充电中 · %.0f mA", currentMa) else "充电中（请拔线测放电）"
+            watts != null && avgWatts != null -> String.format(java.util.Locale.US, "%.2f W · 均 %.2f W", watts, avgWatts)
+            currentMa != null -> String.format(java.util.Locale.US, "%.0f mA", currentMa)
+            else -> "当前机型未提供电流"
+        }
+        val battParts = buildList {
+            if (!charging && currentMa != null) add(String.format(java.util.Locale.US, "%.0f mA", currentMa))
+            if (voltageV != null) add(String.format(java.util.Locale.US, "%.2f V", voltageV))
+            if (tempC != null) add(String.format(java.util.Locale.US, "%.1f℃", tempC))
+            if (levelPct != null) add("${levelPct}%")
+        }
+        return buildList {
+            add("整机功耗" to powerText)
+            if (battParts.isNotEmpty()) add("电池状态" to battParts.joinToString(" · "))
+        }
+    }
+}
+
 private fun buildMpvStatsRows(
     o: JsonObject?,
     speed: Double,
     netSpeed: String,
     matchFrameRate: Boolean = false,
+    powerRows: List<Pair<String, String>> = emptyList(),
 ): List<Pair<String, String>> = buildList {
     val hwdec = cleanOpt(o, "hwdec-current")
     val vo = cleanOpt(o, "current-vo")
@@ -2413,6 +2490,8 @@ private fun buildMpvStatsRows(
         )
     }
 
+    addAll(powerRows)
+
     val vb = optDouble(o, "video-bitrate")
     val ab = optDouble(o, "audio-bitrate")
     val rates = buildList {
@@ -2470,8 +2549,10 @@ private fun buildExoStatsRows(
     exo: androidx.media3.exoplayer.ExoPlayer,
     speed: Double,
     netSpeed: String,
+    powerRows: List<Pair<String, String>> = emptyList(),
 ): List<Pair<String, String>> = buildList {
     add("播放内核" to "ExoPlayer (Media3)")
+    addAll(powerRows)
     val vf = exo.videoFormat
     if (vf != null) {
         val codec = (vf.sampleMimeType ?: vf.codecs ?: "").substringAfter("/").uppercase()

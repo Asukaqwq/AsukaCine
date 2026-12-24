@@ -1625,6 +1625,7 @@ func (a *Adapter) ResolveStream(ctx context.Context, s *emby.Session, itemID, me
 		PlaySessionID: chosen.AssetID,
 		PlayMethod:    "DirectStream",
 		IsDolbyVision: chosen.DolbyVision != nil,
+		IsHDR:         chosen.DolbyVision != nil || videoRangeTypeOf(*chosen) != nil,
 		ExternalSubs:  subs,
 		Headers: map[string]string{
 			"Authorization": s.Token,
