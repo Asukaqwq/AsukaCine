@@ -1,7 +1,7 @@
 # AsukaMod_LinPlayer
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v2.2.1-2563EB?style=flat" alt="Version">
+  <img src="https://img.shields.io/badge/Version-v2.2.2-2563EB?style=flat" alt="Version">
   <img src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white" alt="Go">
   <img src="https://img.shields.io/badge/Rust-Slint-DEA584?logo=rust&logoColor=white" alt="Rust + Slint">
   <img src="https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin + Compose">
@@ -38,7 +38,7 @@
 - **片头/片尾智能跳过与无缝连播**：支持 **TMDB 跨季跳过映射** 与 **ARM → AniSkip MAL 自动解析**（番剧优先 AniSkip 避免美版剪辑时间偏移）；片尾跳过或播完自动无缝连播下一集。
 - **剧集元数据与封面补全**：透传分集简介（overview），缺失分集缩略图时自动使用 **TMDB `still_path`** 与绝对集号兜底；支持 `primary_tag` 自动刷新媒体库封面。
 - **媒体库可见性与观看记录管理**：支持自定义显示/隐藏媒体库与折叠分组，观看记录自动过滤已隐藏媒体库条目；修复未刮削影片（`tmdb=0`）续播进度串档与 Windows 详情页单集标已看误标整季的问题。
-- **Android 熄屏后台播放**：新增熄屏后台音频播放开关，并完整暴露全部可用 Android 设置项。
+- **Android 熄屏后台播放与媒体封面**：新增熄屏后台音频播放开关与全部可用 Android 设置项；通知栏/锁屏媒体卡片支持异步加载影片封面（优先横版 `Backdrop`，缺失回落剧照/竖版 `Primary`）。
 
 ### 4. 全链路性能、缓存与稳定性优化
 - **0ms 本地同步与持久化 SWR 缓存（双端）**：退出播放 0ms 原地同步详情页进度与当前集，免闪烁重载；Android 端采用 `filesDir` 持久化 `MetaCache`（跨线路共享、不被系统缓存清理误删）；Windows 端支持 SWR 详情校对、DPI 感知缩放，以及进托盘/播放时自动裁剪主界面图片内存缓存与停表省电。

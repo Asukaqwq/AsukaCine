@@ -334,17 +334,20 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var srcAr by remember(route.itemId) { mutableFloatStateOf(route.ar) }
     // 优先复用详情页已落盘的本地持久化缓存（0ms 拿整季分集与标题，零重复请求极空间）
     LaunchedEffect(activeItemId) {
-        if (route.src != null) return@LaunchedEffect
+        if (route.src != null) {
+            PlaybackService.updateArtwork("", emptyList())
+            return@LaunchedEffect
+        }
         val detailObj = app.cachedBlock(
             "detail_v1:$activeItemId",
             300_000L,
             "emby.itemDetail",
             args("item_id" to activeItemId),
-        ).valueOrNull.obj() ?: return@LaunchedEffect
+        ).valueOrNull.obj()
         val sid = detailObj.str("season_id")
         if (!sid.isNullOrBlank()) activeSeasonId = sid
-        val serId = detailObj.str("series_id")
-        if (!serId.isNullOrBlank()) activeSeriesId = serId
+        val serId = detailObj.str("series_id")?.takeIf { it.isNotBlank() }
+        if (serId != null) activeSeriesId = serId
         val sName = detailObj.str("series_name")?.takeIf { it.isNotBlank() }
         if (sName != null) activeSeriesName = sName
         val epName = detailObj.str("name")?.takeIf { it.isNotBlank() }
@@ -356,6 +359,26 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         } else if (epName != null && activeTitle.isBlank()) {
             activeTitle = epName
         }
+        // 更新通知栏/锁屏媒体封面（优先横版 Backdrop，缺失时回落剧照/竖版 Primary；剧集优先整剧图避免切集闪烁）
+        val directPoster = detailObj.str("poster_url")?.takeIf { it.isNotBlank() }
+        val directBackdrop = detailObj.str("backdrop_url")?.takeIf { it.isNotBlank() }
+        val artUrls = if (serId != null) {
+            listOfNotNull(
+                app.imageUrl(serId, "Backdrop", 512),
+                directBackdrop?.let { app.proxiedImage(it, 512) },
+                app.imageUrl(activeItemId, "Primary", 512),
+                directPoster?.let { app.proxiedImage(it, 512) },
+                app.imageUrl(serId, "Primary", 512),
+            )
+        } else {
+            listOfNotNull(
+                directBackdrop?.let { app.proxiedImage(it, 512) },
+                app.imageUrl(activeItemId, "Backdrop", 512),
+                directPoster?.let { app.proxiedImage(it, 512) },
+                app.imageUrl(activeItemId, "Primary", 512),
+            )
+        }.distinct()
+        PlaybackService.updateArtwork(serId ?: activeItemId, artUrls)
     }
     LaunchedEffect(activeSeasonId) {
         val sid = activeSeasonId ?: return@LaunchedEffect

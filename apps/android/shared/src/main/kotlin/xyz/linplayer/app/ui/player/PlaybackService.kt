@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -21,11 +22,20 @@ import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.size.Precision
+import coil3.size.Scale
+import coil3.toBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import xyz.linplayer.app.MainActivity
 import xyz.linplayer.app.core.CoreClient
@@ -62,13 +72,18 @@ class PlaybackService : Service() {
     private var curTitle: String = "LinPlayer"
     private var curDurationMs: Long = 0L
     private var curPosMs: Long = 0L
+    private var curArtBitmap: Bitmap? = null
+    private var loadedArtKey: String = ""
+    private var artworkJob: Job? = null
     private var lastPaused: Boolean = false
     private var lastMetaTitle: String = ""
     private var lastMetaDurMs: Long = -1L
+    private var lastMetaArtBitmap: Bitmap? = null
     private var lastNotiTitle: String? = null
     private var lastNotiPaused: Boolean = false
     private var lastNotiPrev: Boolean = false
     private var lastNotiNext: Boolean = false
+    private var lastNotiArtBitmap: Bitmap? = null
     private var lastStateSyncMs: Long = 0L
     private var resumeOnGain: Boolean = false
     private var noisyRegistered: Boolean = false
@@ -124,6 +139,10 @@ class PlaybackService : Service() {
             isActive = true
         }
 
+        if (pendingArtKey.isNotEmpty() || pendingArtUrls.isNotEmpty()) {
+            loadArtwork(pendingArtKey, pendingArtUrls)
+        }
+
         // mpv 播放状态跟着核心层的 player.status 走；ExoPlayer 由 PlayerPage 经 updateExternalState 同步
         scope.launch {
             core.events.collect { ev ->
@@ -165,14 +184,20 @@ class PlaybackService : Service() {
 
         syncLocksLocked()
 
-        if (resolvedTitle != lastMetaTitle || curDurationMs != lastMetaDurMs) {
+        if (resolvedTitle != lastMetaTitle || curDurationMs != lastMetaDurMs || curArtBitmap !== lastMetaArtBitmap) {
             lastMetaTitle = resolvedTitle
             lastMetaDurMs = curDurationMs
+            lastMetaArtBitmap = curArtBitmap
             val meta = MediaMetadataCompat.Builder()
                 .putString(MediaMetadataCompat.METADATA_KEY_TITLE, resolvedTitle)
                 .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "LinPlayer")
             if (curDurationMs > 0L) {
                 meta.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, curDurationMs)
+            }
+            curArtBitmap?.let { bmp ->
+                // 同时写入 ART 与 ALBUM_ART，兼容 AOSP 与 OriginOS/HyperOS/OneUI 等系统媒体卡片
+                meta.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, bmp)
+                meta.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bmp)
             }
             session.setMetadata(meta.build())
         }
@@ -198,15 +223,69 @@ class PlaybackService : Service() {
             )
         }
 
-        // 仅标题 / 暂停态 / 上下集按钮变化时更新系统通知，直接比较字段避免 4Hz 字符串拼接分配
+        // 仅标题 / 暂停态 / 上下集按钮 / 封面图变化时更新系统通知，直接比较引用避免 4Hz 分配
         if (forceNotify || resolvedTitle != lastNotiTitle || paused != lastNotiPaused ||
-            hasPrevEpisode != lastNotiPrev || hasNextEpisode != lastNotiNext
+            hasPrevEpisode != lastNotiPrev || hasNextEpisode != lastNotiNext ||
+            curArtBitmap !== lastNotiArtBitmap
         ) {
             lastNotiTitle = resolvedTitle
             lastNotiPaused = paused
             lastNotiPrev = hasPrevEpisode
             lastNotiNext = hasNextEpisode
+            lastNotiArtBitmap = curArtBitmap
             notify(resolvedTitle, paused)
+        }
+    }
+
+    private fun loadArtwork(key: String, urls: List<String>) {
+        if (key == loadedArtKey && (curArtBitmap != null || urls.isEmpty())) return
+        artworkJob?.cancel()
+        loadedArtKey = key
+        if (urls.isEmpty()) {
+            if (curArtBitmap != null) {
+                curArtBitmap = null
+                updateSessionAndNoti(curTitle, lastPaused, curPosMs, curDurationMs, forceNotify = true)
+            }
+            return
+        }
+        // 切到新影片/新剧集时先清掉旧封面，避免加载期间仍显示上一部影片的海报
+        if (curArtBitmap != null) {
+            curArtBitmap = null
+            updateSessionAndNoti(curTitle, lastPaused, curPosMs, curDurationMs, forceNotify = true)
+        }
+        artworkJob = scope.launch {
+            val bmp = withContext(Dispatchers.IO) {
+                val loader = SingletonImageLoader.get(this@PlaybackService)
+                for (url in urls) {
+                    val req = ImageRequest.Builder(this@PlaybackService)
+                        .data(url)
+                        .size(ARTWORK_MAX_PX, ARTWORK_MAX_PX)
+                        .precision(Precision.INEXACT)
+                        .scale(Scale.FIT)
+                        // 必须关掉 HARDWARE Bitmap，否则 MediaSession/通知栏跨 Binder 序列化可能失败
+                        .allowHardware(false)
+                        .build()
+                    val res = runCatching { loader.execute(req) }.getOrNull()
+                    if (res is SuccessResult) {
+                        val raw = runCatching { res.image.toBitmap() }.getOrNull() ?: continue
+                        val maxSide = maxOf(raw.width, raw.height)
+                        return@withContext if (maxSide > ARTWORK_MAX_PX) {
+                            val ratio = ARTWORK_MAX_PX.toFloat() / maxSide
+                            val w = (raw.width * ratio).toInt().coerceAtLeast(1)
+                            val h = (raw.height * ratio).toInt().coerceAtLeast(1)
+                            Bitmap.createScaledBitmap(raw, w, h, true)
+                        } else {
+                            raw
+                        }
+                    }
+                }
+                null
+            }
+            if (loadedArtKey != key) return@launch
+            curArtBitmap = bmp
+            if (bmp != null) {
+                updateSessionAndNoti(curTitle, lastPaused, curPosMs, curDurationMs, forceNotify = true)
+            }
         }
     }
 
@@ -254,6 +333,11 @@ class PlaybackService : Service() {
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        artworkJob?.cancel()
+        artworkJob = null
+        curArtBitmap = null
+        lastMetaArtBitmap = null
+        lastNotiArtBitmap = null
         if (noisyRegistered) {
             runCatching { unregisterReceiver(noisyReceiver) }
             noisyRegistered = false
@@ -404,6 +488,7 @@ class PlaybackService : Service() {
             .setOngoing(!paused)
             .setSilent(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        curArtBitmap?.let { b.setLargeIcon(it) }
 
         val compactIndices = mutableListOf<Int>()
         var idx = 0
@@ -444,6 +529,7 @@ class PlaybackService : Service() {
     companion object {
         private const val CHANNEL = "playback"
         private const val NOTI_ID = 1001
+        private const val ARTWORK_MAX_PX = 448
         private const val ACTION_PREV = "xyz.linplayer.action.PREV"
         private const val ACTION_TOGGLE = "xyz.linplayer.action.TOGGLE"
         private const val ACTION_NEXT = "xyz.linplayer.action.NEXT"
@@ -458,6 +544,8 @@ class PlaybackService : Service() {
         @Volatile private var lastExtDurMs: Long = -1L
         @Volatile private var lastExtDispatchMs: Long = 0L
         @Volatile private var mpvTitleOverride: String = ""
+        @Volatile private var pendingArtKey: String = ""
+        @Volatile private var pendingArtUrls: List<String> = emptyList()
         @Volatile private var hasPrevEpisode: Boolean = false
         @Volatile private var hasNextEpisode: Boolean = false
         @Volatile private var episodePrev: (() -> Unit)? = null
@@ -500,6 +588,16 @@ class PlaybackService : Service() {
             }
         }
 
+        fun updateArtwork(key: String, urls: List<String>) {
+            val cleaned = urls.filter { it.isNotBlank() }.distinct()
+            if (key == pendingArtKey && cleaned == pendingArtUrls) return
+            pendingArtKey = key
+            pendingArtUrls = cleaned
+            instance?.let { svc ->
+                svc.scope.launch { svc.loadArtwork(key, cleaned) }
+            }
+        }
+
         fun setEpisodeNav(
             hasPrev: Boolean,
             hasNext: Boolean,
@@ -535,6 +633,8 @@ class PlaybackService : Service() {
             lastExtDurMs = -1L
             lastExtDispatchMs = 0L
             mpvTitleOverride = ""
+            pendingArtKey = ""
+            pendingArtUrls = emptyList()
             hasPrevEpisode = false
             hasNextEpisode = false
             episodePrev = null
