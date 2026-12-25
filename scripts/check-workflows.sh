@@ -109,7 +109,7 @@ import yaml, glob, sys
 
 NEED = ['DANDANPLAY_APP_ID', 'DANDANPLAY_APP_SECRET', 'TMDB_API_KEY',
         'LP_SYNC_PROXY_BASE', 'LP_SYNC_PROXY_KEY', 'LP_BANGUMI_REDIRECT_URI',
-        'LP_AFDIAN_SPONSOR_URL', 'LP_PLUGIN_MARKET_URL',
+        'LP_PLUGIN_MARKET_URL',
         'LP_ICON_LIBRARY_SOURCES', 'LP_CF_TEST_URL']
 # ★ 2026-09-06:加上安卓那条。build-core-android.sh 也读同一批编译期凭据,
 #   漏配的表现一模一样(弹幕搜不到 / 排行榜空白),而 CI 全绿。
@@ -117,7 +117,7 @@ NEED = ['DANDANPLAY_APP_ID', 'DANDANPLAY_APP_SECRET', 'TMDB_API_KEY',
 #   build-core-android.sh / build-core.sh —— 它们**覆盖**前面那一步的产物。
 #   闸门只认被调的那个脚本名时,「Pack Android」这一步整个不受检查,
 #   于是带凭据的 .so 被零凭据版本静默顶掉,而 CI 全绿、APK 正常。真栽过。
-BUILD_STEPS = ('pack-win.sh', 'pack-win-slint.sh', 'pack-linux.sh', 'pack-android.sh', 'build-core.sh', 'build-core-android.sh')
+BUILD_STEPS = ('pack-win-slint.sh', 'pack-linux.sh', 'pack-android.sh', 'build-core.sh', 'build-core-android.sh')
 bad = []
 checked = 0
 for f in sorted(glob.glob('.github/workflows/*.yml')):
@@ -132,9 +132,6 @@ for f in sorted(glob.glob('.github/workflows/*.yml')):
             # 变量可以挂在 step 或 job 上,两处都算。
             env = dict((job.get('env') or {}), **(step.get('env') or {}))
             miss = [k for k in NEED if not str(env.get(k, '')).strip()]
-            # 出包步骤还要 SENTRY_DSN:缺了 = 发行包不带崩溃上报,CI 照绿
-            if run.lstrip().startswith('bash scripts/pack-') and not str(env.get('SENTRY_DSN', '')).strip():
-                miss.append('SENTRY_DSN')
             if miss:
                 bad.append('%s  缺少: %s' % (label, ', '.join(miss)))
 

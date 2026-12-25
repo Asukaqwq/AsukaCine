@@ -761,7 +761,6 @@ export component MainWindow inherits Window {
     callback export-qr-payload();
     callback import-qr-payload(string);
     callback copy-diagnostics();
-    callback send-feedback(string);
     callback refresh-diagnostics();
 
     public function focus-root() {
@@ -1529,7 +1528,6 @@ export component MainWindow inherits Window {
                 export-qr-payload => { root.export-qr-payload(); }
                 import-qr-payload(p) => { root.import-qr-payload(p); }
                 copy-diagnostics => { root.copy-diagnostics(); }
-                send-feedback(t) => { root.send-feedback(t); }
                 refresh-diagnostics => { root.refresh-diagnostics(); }
             }
         }

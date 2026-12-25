@@ -237,7 +237,7 @@ var (
 // FastWorkerCount 是快池(纯本地配置/会话/偏好命令) worker 数量,避免被慢 HTTP 请求饿死。
 const (
 	WorkerCount     = 12
-	FastWorkerCount = 2
+	FastWorkerCount = 4
 )
 
 var fastCommands = map[string]bool{
@@ -253,6 +253,12 @@ var fastCommands = map[string]bool{
 	"emby.currentSession":          true,
 	"emby.blockedList":             true,
 	"emby.setBlocked":              true,
+	"player.setPause":              true,
+	"player.setVolume":             true,
+	"player.setSpeed":              true,
+	"player.seek":                  true,
+	"player.opts":                  true,
+	"player.setDisplayHz":          true,
 	"system.ping":                  true,
 	"system.capabilities":          true,
 	"system.dataPaths":             true,

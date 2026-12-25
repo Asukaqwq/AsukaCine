@@ -1,11 +1,9 @@
 package sync
 
 import (
+	"context"
 	"testing"
 	"time"
-
-	"linplayer/core/config"
-	"linplayer/core/paths"
 )
 
 // 开播提醒(D366):只提醒刚开播的、每集只提醒一次;按周放送的看今天是不是放送日、过没过放送时刻。
@@ -36,22 +34,9 @@ func TestDueEntries(t *testing.T) {
 	}
 }
 
-// 解锁凭据不落盘 = 用户每次开应用都得重输一遍订单号,而爱发电订单号是 20 多位。
-// 这条链路没有报错通道:写失败时界面照样显示「已解锁」,下次启动才暴露。
-func TestUnlockCalendar_凭据要落盘(t *testing.T) {
-	paths.SetRoot(t.TempDir())
-	if _, err := config.Load(); err != nil {
-		t.Fatal(err)
-	}
-
-	unlockCalendar("202609201234567890")
-
-	// 从磁盘重新读:只改内存里那份的话,用户重启后又是上锁状态
-	c, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := c.PrefsOf().CalendarUnlockOrder; got != "202609201234567890" {
-		t.Fatalf("解锁凭据没落盘,读回来是 %q", got)
+// 自用定制版默认解锁追剧日历，无需联网或订单号校验。
+func TestAfdianVerify_自用版默认解锁(t *testing.T) {
+	if r := AfdianVerify(context.Background(), ""); !r.Valid {
+		t.Fatalf("自用版应默认返回 Valid=true, got %+v", r)
 	}
 }

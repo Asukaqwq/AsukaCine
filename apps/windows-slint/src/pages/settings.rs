@@ -62,7 +62,7 @@ pub fn tab_matches(tab_id: i32, query: &str) -> bool {
         4 => "网络 加速 代理 http socks5 多线程 预取 缓存 线程 预加载 预热 片头 cf cloudflare 优选 ip 测速 proxy prefetch preload",
         5 => "同步 账号 跨服 续播 回传 trakt bangumi 番组 观看 记录 历史 恢复 屏蔽 解除 sync history blocked",
         6 => "快捷键 键位 改键 鼠标 手势 冲突 shortcut hotkey mouse",
-        7 => "存储 数据 目录 缓存 清理 快捷方式 备份 导出 导入 口令 搬迁 更新 检查 镜像 诊断 反馈 版本 关于 storage cache backup update diagnostics about",
+        7 => "存储 数据 目录 缓存 清理 快捷方式 备份 导出 导入 口令 搬迁 更新 检查 镜像 诊断 版本 关于 storage cache backup update diagnostics about",
         _ => "",
     };
     q.split_whitespace().all(|tok| hay.contains(tok))
@@ -2574,22 +2574,6 @@ pub fn copy_diagnostics(ctx: &AppCtx) {
             win_chrome::copy_to_clipboard(&pretty);
             ctx.toast("已复制脱敏诊断信息到剪贴板", false);
         }
-        Err(e) => ctx.toast(e.advice(), true),
-    });
-}
-
-pub fn send_feedback(ctx: &AppCtx, text: String) {
-    let t = text.trim().to_string();
-    if t.is_empty() {
-        ctx.toast("请输入反馈描述", true);
-        return;
-    }
-    let ctx = ctx.clone();
-    std::thread::spawn(move || match ctx.core.system_send_report(json!({
-        "kind": "feedback",
-        "text": t,
-    })) {
-        Ok(_) => ctx.toast("问题反馈已脱敏提交，感谢支持", false),
         Err(e) => ctx.toast(e.advice(), true),
     });
 }

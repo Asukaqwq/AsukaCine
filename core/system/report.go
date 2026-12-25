@@ -7,91 +7,50 @@ package system
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"regexp"
 	"runtime"
 	"strings"
 
 	"linplayer/core/bus"
-	"linplayer/core/httpx"
 	"linplayer/core/paths"
 )
 
 // 自建代理(oauth-proxy)的地址和共享密钥,由 `-ldflags -X` 注入(见 core/cmd/sealsecrets)。
-// 两者都不进提交:地址是我们自己的中转,密钥拿到就能刷代理。空 = 这个构建没配。
+// 两者都不进提交:空 = 这个构建没配。
 var (
 	proxyBase string
 	proxyKey  string
 )
 
-// ProxyBase / ProxyKey 给 core/sync(Trakt/Bangumi 换 token、爱发电校验)用同一份注入值,
-// 不再往两个包各注一份 —— 两份就会有一份漏配。
+// ProxyBase / ProxyKey 保留给 core/sync(Trakt/Bangumi 换 token)按需复用。
 func ProxyBase() string { return strings.TrimRight(strings.TrimSpace(proxyBase), "/") }
 func ProxyKey() string  { return proxyKey }
 
-// postProxy 往自建代理 POST 一段 JSON,原样交回状态码和响应体。
-func postProxy(ctx context.Context, path string, body any) (int, []byte, error) {
-	base := strings.TrimRight(strings.TrimSpace(proxyBase), "/")
-	if base == "" {
-		return 0, nil, fmt.Errorf("这个构建没有配反馈服务(需要在构建环境里提供 LP_SYNC_PROXY_BASE)")
-	}
-	b, err := json.Marshal(body)
-	if err != nil {
-		return 0, nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, strings.NewReader(string(b)))
-	if err != nil {
-		return 0, nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if proxyKey != "" {
-		req.Header.Set("X-LinPlayer-Key", proxyKey)
-	}
-	resp, err := httpx.Client().Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
-	out, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	return resp.StatusCode, out, err
-}
-
-// maxLogBytes 日志只带尾部。TG 单文件上限 50MB,这里卡小是为了国内慢链路也发得出去。
+// maxLogBytes 本地脱敏导出日志尾部上限。
 const maxLogBytes = 256 << 10
 
 func registerReportCommands() {
 	bus.Register("system.sendReport", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
-		kind, _ := a["kind"].(string)
-		if kind != "crash" {
-			kind = "feedback"
-		}
-		text, _ := a["text"].(string)
-		crash, _ := a["crash"].(string)
-		log, _ := a["log"].(string)
-		if strings.TrimSpace(text+crash+log) == "" {
-			return nil, bus.NewErr(bus.EInvalid, "报告是空的")
-		}
-		r := buildReport(kind, text, crash, log)
-		// dry:发不出去时给「复制报告」用 —— 复制出去的也必须是脱敏后的那份
+		// 自用定制版已彻底移除向上游开发者代理上传崩溃/反馈报告的网络行为；
+		// 仅保留 dry=true 本地脱敏格式化，供本地排障与契约兼容。
 		if dry, _ := a["dry"].(bool); dry {
+			kind, _ := a["kind"].(string)
+			if kind != "crash" {
+				kind = "feedback"
+			}
+			text, _ := a["text"].(string)
+			crash, _ := a["crash"].(string)
+			log, _ := a["log"].(string)
+			if strings.TrimSpace(text+crash+log) == "" {
+				return nil, bus.NewErr(bus.EInvalid, "报告是空的")
+			}
+			r := buildReport(kind, text, crash, log)
 			return fmt.Sprintf("LinPlayer %s · %s · %s\n\n%s\n\n== 崩溃 ==\n%s\n\n== 日志 ==\n%s",
 				r.Kind, r.Version, r.Platform, r.Text, r.Crash, r.Log), nil
 		}
-		code, body, err := postProxy(ctx, "/report", r)
-		if err != nil {
-			return nil, bus.NewErr(bus.ENetwork, "发送失败: %v", err)
-		}
-		if code == 429 {
-			return nil, bus.NewErr(bus.EUpstream, "发得太频繁了,过一分钟再试")
-		}
-		if code < 200 || code >= 300 {
-			return nil, bus.NewErr(bus.EUpstream, "发送失败: HTTP %d %s", code, strings.TrimSpace(string(body)))
-		}
-		return nil, nil
+		return nil, bus.NewErr(bus.EUnsupported, "自用版已禁用远程报告上传")
 	})
 }
 

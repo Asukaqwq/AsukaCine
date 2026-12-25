@@ -166,7 +166,6 @@ jobs:
           LP_ICON_LIBRARY_SOURCES: ${{ secrets.LP_ICON_LIBRARY_SOURCES }}
           LP_CF_TEST_URL: ${{ secrets.LP_CF_TEST_URL }}
           LP_BANGUMI_REDIRECT_URI: ${{ secrets.LP_BANGUMI_REDIRECT_URI }}
-          LP_AFDIAN_SPONSOR_URL: ${{ secrets.LP_AFDIAN_SPONSOR_URL }}
           LP_PLUGIN_MARKET_URL: ${{ secrets.LP_PLUGIN_MARKET_URL }}
         run: bash scripts/build-core-android.sh arm64-v8a
 
@@ -192,8 +191,6 @@ jobs:
           echo "已写入临时签名配置 apps/android/keystore.properties"
 
       - name: Assemble & verify Release APK
-        env:
-          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
         run: |
           set -euo pipefail
           chmod +x apps/android/gradlew
@@ -293,9 +290,7 @@ jobs:
           LP_ICON_LIBRARY_SOURCES: ${{ secrets.LP_ICON_LIBRARY_SOURCES }}
           LP_CF_TEST_URL: ${{ secrets.LP_CF_TEST_URL }}
           LP_BANGUMI_REDIRECT_URI: ${{ secrets.LP_BANGUMI_REDIRECT_URI }}
-          LP_AFDIAN_SPONSOR_URL: ${{ secrets.LP_AFDIAN_SPONSOR_URL }}
           LP_PLUGIN_MARKET_URL: ${{ secrets.LP_PLUGIN_MARKET_URL }}
-          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
         run: bash scripts/pack-win-slint.sh "$GITHUB_WORKSPACE/release"
 
       - name: Verify Windows package

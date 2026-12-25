@@ -92,10 +92,6 @@ pub struct CoreClient {
 }
 
 impl CoreClient {
-    pub fn start(core_dll: &Path, data_dir: &Path, version: &str) -> Result<Self> {
-        Self::start_with_options(core_dll, data_dir, version, false)
-    }
-
     pub fn start_with_options(
         core_dll: &Path,
         data_dir: &Path,

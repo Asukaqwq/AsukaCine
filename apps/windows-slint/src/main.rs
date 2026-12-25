@@ -2034,10 +2034,6 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
-        main_ui.on_send_feedback(move |t| settings::send_feedback(&c, t.into()));
-    }
-    {
-        let c = ctx.clone();
         main_ui.on_refresh_diagnostics(move || settings::load(&c, LP_VERSION));
     }
 

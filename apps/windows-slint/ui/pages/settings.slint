@@ -855,7 +855,6 @@ export component SettingsPage inherits Rectangle {
     private property <string> new-dm-name: "";
     private property <string> new-dm-url: "";
     private property <string> bangumi-token-input: "";
-    private property <string> feedback-input: "";
     private property <string> editing-sc-id: "";
     private property <string> editing-sc-combo: "";
     private property <string> shortcut-scope-filter: "all";
@@ -935,7 +934,6 @@ export component SettingsPage inherits Rectangle {
     callback export-qr-payload();
     callback import-qr-payload(string);
     callback copy-diagnostics();
-    callback send-feedback(string);
     callback refresh-diagnostics();
 
     background: Theme.bg;
@@ -3820,19 +3818,6 @@ export component SettingsPage inherits Rectangle {
                                         alignment: start;
                                         SettingActionBtn { label: "复制诊断信息"; clicked => { root.copy-diagnostics(); } }
                                         SettingActionBtn { label: "刷新状态"; clicked => { root.refresh-diagnostics(); } }
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        CinemaInput { text <=> root.feedback-input; placeholder: "问题反馈（附带脱敏日志）"; horizontal-stretch: 1; input-height: 36px; }
-                                        SettingActionBtn {
-                                            label: "提交";
-                                            primary: true;
-                                            clicked => {
-                                                root.send-feedback(root.feedback-input);
-                                                root.feedback-input = "";
-                                            }
-                                        }
                                     }
                                 }
                             }

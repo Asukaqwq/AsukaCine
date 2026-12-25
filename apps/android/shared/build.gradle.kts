@@ -26,14 +26,13 @@ android {
 
     defaultConfig {
         minSdk = 24
-        buildConfigField("String", "SENTRY_DSN", "\"${System.getenv("SENTRY_DSN") ?: ""}\"")
         buildConfigField("String", "VERSION_NAME", "\"$lpVersion\"")
         consumerProguardFiles("proguard-rules.pro")
     }
 
     sourceSets {
         getByName("main") {
-            jniLibs.srcDirs("src/main/jniLibs", "${repoRoot}/third_party/fxfg-android")
+            jniLibs.directories.add("${repoRoot}/third_party/fxfg-android")
         }
     }
 
@@ -88,8 +87,6 @@ dependencies {
     api("androidx.media:media:1.8.0")
     api("androidx.work:work-runtime-ktx:2.10.1")
     api("androidx.media3:media3-exoplayer:1.11.0")
-    api("io.sentry:sentry-android-core:8.57.0")
-    api("io.sentry:sentry-android-ndk:8.57.0")
     api("androidx.window:window:1.5.1")
     api("androidx.profileinstaller:profileinstaller:1.4.1")
 

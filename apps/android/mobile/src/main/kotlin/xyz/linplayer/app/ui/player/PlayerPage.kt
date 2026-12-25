@@ -1032,7 +1032,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         val powerSampler = PowerSampler(playerView.context.applicationContext)
         while (true) {
             val spd = clock.netSpeed.value
-            val powerRows = powerSampler.rows()
+            val powerRows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { powerSampler.rows() }
             statsRows = if (exo != null) {
                 buildExoStatsRows(exo, speed, spd, powerRows)
             } else {

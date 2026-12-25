@@ -27,7 +27,6 @@ android {
         minSdk = 24
         targetSdk = 36
         versionName = lpVersion
-        buildConfigField("String", "SENTRY_DSN", "\"${System.getenv("SENTRY_DSN") ?: ""}\"")
         versionCode = lpVersion.split("-")[0].split(".").let {
             it.getOrElse(0) { "0" }.toInt() * 10000 +
                 it.getOrElse(1) { "0" }.toInt() * 100 +

@@ -230,8 +230,7 @@ fun rememberServerIcon(serverId: String): ImageBitmap? {
     return img
 }
 
-suspend fun calendarUnlocked(app: AppState): Boolean =
-    !runCatching { app.call("prefs.getPrefs") }.getOrNull().obj().str("calendar_unlock_order").isNullOrEmpty()
+suspend fun calendarUnlocked(app: AppState): Boolean = true
 
 suspend fun runUpdate(app: AppState, ctx: Context, onProgress: (JsonObject?) -> Unit) {
     if (runCatching { app.call("system.downloadUpdate") }.onFailure { app.report(it) }.isFailure) return
