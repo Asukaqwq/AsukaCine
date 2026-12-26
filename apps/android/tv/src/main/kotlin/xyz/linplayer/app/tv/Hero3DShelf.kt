@@ -30,6 +30,9 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -143,12 +146,15 @@ fun Hero3DStage(
     val isFocused by interactionSource.collectIsFocusedAsState()
     val whole = remember { BringIntoViewRequester() }
 
-    // 失焦后 8 秒自动优雅翻页，聚焦时暂停以免抢遥控器手感
-    LaunchedEffect(isFocused, n) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    // 失焦后 8 秒自动优雅翻页，聚焦或退后台时暂停以免抢遥控器手感或空转耗电
+    LaunchedEffect(lifecycleOwner, isFocused, n) {
         if (isFocused || n < 2) return@LaunchedEffect
-        while (true) {
-            delay(HeroAutoIntervalMs)
-            targetStep = if (n >= 3) targetStep + 1 else (targetStep + 1) % n
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(HeroAutoIntervalMs)
+                targetStep = if (n >= 3) targetStep + 1 else (targetStep + 1) % n
+            }
         }
     }
 

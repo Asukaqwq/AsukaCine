@@ -70,6 +70,8 @@ func sourcesFor(m Meta) []source {
 /* ponytail: 只有内存缓存,不落盘。
    一次起播最多三个小 JSON,连播时命中的就是这份内存表;
    重启后重查的代价是三次几百字节的请求。真要落盘,照 danmaku/cache.go 那套加。 */
+const cacheMaxEntries = 1024
+
 var (
 	cacheMu  sync.Mutex
 	cache    = map[string]cached{}
@@ -141,8 +143,19 @@ func Lookup(ctx context.Context, m Meta) *Result {
 	if out.Intro == nil && out.Outro == nil {
 		res = nil
 	}
+	now := time.Now()
 	cacheMu.Lock()
-	cache[k] = cached{res: res, at: time.Now(), empty: res == nil}
+	if len(cache) >= cacheMaxEntries {
+		for ek, ev := range cache {
+			if ev.empty && now.Sub(ev.at) >= negative {
+				delete(cache, ek)
+			}
+		}
+		if len(cache) >= cacheMaxEntries {
+			clear(cache)
+		}
+	}
+	cache[k] = cached{res: res, at: now, empty: res == nil}
 	cacheMu.Unlock()
 	return res
 }

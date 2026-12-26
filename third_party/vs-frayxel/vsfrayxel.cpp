@@ -17,6 +17,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <emmintrin.h>
 #include <limits>
 #include <numeric>
 #include <string>
@@ -71,13 +72,28 @@ void pack_rgb24_to_rgba8(const VSFrame* frame, int w, int h, const VSAPI* vsapi,
     const ptrdiff_t g_stride = vsapi->getStride(frame, 1);
     const ptrdiff_t b_stride = vsapi->getStride(frame, 2);
 
+    const __m128i alpha = _mm_set1_epi8(static_cast<char>(0xFF));
     uint32_t* out = dst.data();
     for (int y = 0; y < h; ++y) {
         const uint8_t* rr = r_ptr + static_cast<ptrdiff_t>(y) * r_stride;
         const uint8_t* gg = g_ptr + static_cast<ptrdiff_t>(y) * g_stride;
         const uint8_t* bb = b_ptr + static_cast<ptrdiff_t>(y) * b_stride;
         uint32_t* row = out + static_cast<size_t>(y) * static_cast<size_t>(w);
-        for (int x = 0; x < w; ++x) {
+        int x = 0;
+        for (; x + 16 <= w; x += 16) {
+            const __m128i r = _mm_loadu_si128(reinterpret_cast<const __m128i*>(rr + x));
+            const __m128i g = _mm_loadu_si128(reinterpret_cast<const __m128i*>(gg + x));
+            const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(bb + x));
+            const __m128i rg_lo = _mm_unpacklo_epi8(r, g);
+            const __m128i rg_hi = _mm_unpackhi_epi8(r, g);
+            const __m128i ba_lo = _mm_unpacklo_epi8(b, alpha);
+            const __m128i ba_hi = _mm_unpackhi_epi8(b, alpha);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(row + x), _mm_unpacklo_epi16(rg_lo, ba_lo));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(row + x + 4), _mm_unpackhi_epi16(rg_lo, ba_lo));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(row + x + 8), _mm_unpacklo_epi16(rg_hi, ba_hi));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(row + x + 12), _mm_unpackhi_epi16(rg_hi, ba_hi));
+        }
+        for (; x < w; ++x) {
             row[x] = static_cast<uint32_t>(rr[x]) |
                      (static_cast<uint32_t>(gg[x]) << 8) |
                      (static_cast<uint32_t>(bb[x]) << 16) |
@@ -94,12 +110,29 @@ void unpack_rgba8_to_rgb24(const uint8_t* src, UINT row_pitch, int w, int h, VSF
     const ptrdiff_t g_stride = vsapi->getStride(dst, 1);
     const ptrdiff_t b_stride = vsapi->getStride(dst, 2);
 
+    const __m128i mask = _mm_set1_epi32(0xFF);
     for (int y = 0; y < h; ++y) {
         const uint32_t* row = reinterpret_cast<const uint32_t*>(src + static_cast<size_t>(y) * row_pitch);
         uint8_t* rr = r_ptr + static_cast<ptrdiff_t>(y) * r_stride;
         uint8_t* gg = g_ptr + static_cast<ptrdiff_t>(y) * g_stride;
         uint8_t* bb = b_ptr + static_cast<ptrdiff_t>(y) * b_stride;
-        for (int x = 0; x < w; ++x) {
+        int x = 0;
+        for (; x + 16 <= w; x += 16) {
+            const __m128i p0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + x));
+            const __m128i p1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + x + 4));
+            const __m128i p2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + x + 8));
+            const __m128i p3 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + x + 12));
+            const __m128i r01 = _mm_packs_epi32(_mm_and_si128(p0, mask), _mm_and_si128(p1, mask));
+            const __m128i r23 = _mm_packs_epi32(_mm_and_si128(p2, mask), _mm_and_si128(p3, mask));
+            const __m128i g01 = _mm_packs_epi32(_mm_and_si128(_mm_srli_epi32(p0, 8), mask), _mm_and_si128(_mm_srli_epi32(p1, 8), mask));
+            const __m128i g23 = _mm_packs_epi32(_mm_and_si128(_mm_srli_epi32(p2, 8), mask), _mm_and_si128(_mm_srli_epi32(p3, 8), mask));
+            const __m128i b01 = _mm_packs_epi32(_mm_and_si128(_mm_srli_epi32(p0, 16), mask), _mm_and_si128(_mm_srli_epi32(p1, 16), mask));
+            const __m128i b23 = _mm_packs_epi32(_mm_and_si128(_mm_srli_epi32(p2, 16), mask), _mm_and_si128(_mm_srli_epi32(p3, 16), mask));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(rr + x), _mm_packus_epi16(r01, r23));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(gg + x), _mm_packus_epi16(g01, g23));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(bb + x), _mm_packus_epi16(b01, b23));
+        }
+        for (; x < w; ++x) {
             const uint32_t px = row[x];
             rr[x] = static_cast<uint8_t>(px & 0xFFu);
             gg[x] = static_cast<uint8_t>((px >> 8) & 0xFFu);
@@ -481,7 +514,8 @@ void VS_CC frayxel_create(const VSMap* in, VSMap* out, void*, VSCore* core, cons
     d->vi_out = *vi_in;
     d->multi = multi;
     d->mode = mode;
-    d->max_cached_pairs = static_cast<size_t>(std::max(4, 16 / multi + 2));
+    // 仅保留当前与上一帧对（覆盖顺序播放与相邻回退/乱序），4K 下可省 200~390 MB 内存
+    d->max_cached_pairs = 2;
 
     if (d->vi_out.numFrames > 0) {
         const int64_t scaled = static_cast<int64_t>(d->vi_out.numFrames) * static_cast<int64_t>(multi);

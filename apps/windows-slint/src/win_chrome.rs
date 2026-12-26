@@ -601,9 +601,13 @@ fn is_rect_fullscreen(hwnd: HWND) -> bool {
 
 static HIGH_RES_TIMER_ON: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static HIGH_RES_WANTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static MAIN_MINIMIZED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// 将 Windows 系统定时器精度提高到 1ms（默认 15.625ms 会把 Slint 高刷 180Hz/5ms 帧调度节流成 ~30-60fps），
-/// 退出时通过 Drop 自动调用 `timeEndPeriod(1)` 归还系统功耗；支持托盘/隐藏态按需释放。
+/// 退出时通过 Drop 自动调用 `timeEndPeriod(1)` 归还系统功耗；支持托盘/隐藏/最小化态按需释放。
 pub struct HighResTimerGuard;
 
 impl Drop for HighResTimerGuard {
@@ -612,8 +616,10 @@ impl Drop for HighResTimerGuard {
     }
 }
 
-pub fn set_high_res_timer(enabled: bool) {
-    if enabled {
+fn apply_high_res_timer() {
+    let want = HIGH_RES_WANTED.load(std::sync::atomic::Ordering::Acquire)
+        && !MAIN_MINIMIZED.load(std::sync::atomic::Ordering::Acquire);
+    if want {
         if !HIGH_RES_TIMER_ON.swap(true, std::sync::atomic::Ordering::SeqCst) {
             unsafe {
                 if timeBeginPeriod(1) != 0 {
@@ -626,6 +632,22 @@ pub fn set_high_res_timer(enabled: bool) {
             let _ = timeEndPeriod(1);
         }
     }
+}
+
+pub fn set_high_res_timer(enabled: bool) {
+    HIGH_RES_WANTED.store(enabled, std::sync::atomic::Ordering::Release);
+    apply_high_res_timer();
+}
+
+pub fn is_main_minimized() -> bool {
+    MAIN_MINIMIZED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn is_hwnd_foreground(hwnd_val: isize) -> bool {
+    if hwnd_val == 0 {
+        return false;
+    }
+    unsafe { GetForegroundWindow().0 as isize == hwnd_val }
 }
 
 pub fn enable_high_res_timer() -> HighResTimerGuard {
@@ -976,6 +998,9 @@ unsafe extern "system" fn frameless_wndproc(
         }
     } else if msg == WM_SIZE {
         unsafe {
+            let minimized = IsIconic(hwnd).as_bool();
+            MAIN_MINIMIZED.store(minimized, std::sync::atomic::Ordering::Release);
+            apply_high_res_timer();
             sync_zoomed_state(hwnd);
             sync_linked_overlay(hwnd);
         }

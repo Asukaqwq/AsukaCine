@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 // sourceMap 一份解开的 sourcemap:按生成行存好的段。
@@ -153,17 +152,11 @@ func (r *Runtime) MapStack(stack string) string {
 	})
 }
 
-var smOnce sync.Map // 运行时 → *sourceMap(解一次就够,mappings 上万段)
-
 func (r *Runtime) sourceMap() *sourceMap {
-	if v, ok := smOnce.Load(r); ok {
-		sm, _ := v.(*sourceMap)
-		return sm
-	}
-	var sm *sourceMap
-	if len(r.opt.SourceMap) > 0 {
-		sm = parseSourceMap(r.opt.SourceMap)
-	}
-	smOnce.Store(r, sm)
-	return sm
+	r.smOnce.Do(func() {
+		if len(r.opt.SourceMap) > 0 {
+			r.sm = parseSourceMap(r.opt.SourceMap)
+		}
+	})
+	return r.sm
 }

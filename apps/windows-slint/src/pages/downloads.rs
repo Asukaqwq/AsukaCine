@@ -141,15 +141,28 @@ fn estimate_speed(task_id: &str, received_bytes: u64, is_downloading: bool) -> f
 }
 
 pub fn refresh(ctx: &AppCtx) {
+    refresh_inner(ctx, true);
+}
+
+pub fn refresh_poll(ctx: &AppCtx) {
+    refresh_inner(ctx, false);
+}
+
+fn refresh_inner(ctx: &AppCtx, fetch_threads: bool) {
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        // 读取当前核心层并发线程数(不传 threads = 只读, UI_PC.md §7.9)
-        let threads = ctx
-            .core
-            .download_set_threads(json!({}))
-            .ok()
-            .and_then(|v| v.get("threads").and_then(Value::as_i64))
-            .unwrap_or(2) as i32;
+        // 800ms 轮询跳过只读线程数 RPC，仅在进页/主动刷新时读取
+        let threads = if fetch_threads {
+            Some(
+                ctx.core
+                    .download_set_threads(json!({}))
+                    .ok()
+                    .and_then(|v| v.get("threads").and_then(Value::as_i64))
+                    .unwrap_or(2) as i32,
+            )
+        } else {
+            None
+        };
 
         let list = ctx.core.download_list(json!({})).unwrap_or(Value::Null);
         let server_url = ctx
@@ -478,11 +491,32 @@ pub fn refresh(ctx: &AppCtx) {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
-            ui.set_downloads_threads(threads);
+            if let Some(t) = threads {
+                ui.set_downloads_threads(t);
+            }
 
             let flat_slint: Vec<DownloadItemData> =
                 flat_rows.iter().map(DownloadTaskDto::into_slint).collect();
-            ui.set_downloads_tasks(ModelRc::from(Rc::new(VecModel::from(flat_slint))));
+            let cur_tasks = ui.get_downloads_tasks();
+            if let Some(vm) = cur_tasks.as_any().downcast_ref::<VecModel<DownloadItemData>>() {
+                let same_order = vm.row_count() == flat_slint.len()
+                    && flat_slint.iter().enumerate().all(|(i, row)| {
+                        vm.row_data(i)
+                            .map(|old| old.id == row.id)
+                            .unwrap_or(false)
+                    });
+                if same_order {
+                    for (i, row) in flat_slint.into_iter().enumerate() {
+                        if vm.row_data(i).map(|o| o != row).unwrap_or(true) {
+                            vm.set_row_data(i, row);
+                        }
+                    }
+                } else {
+                    ui.set_downloads_tasks(ModelRc::from(Rc::new(VecModel::from(flat_slint))));
+                }
+            } else {
+                ui.set_downloads_tasks(ModelRc::from(Rc::new(VecModel::from(flat_slint))));
+            }
 
             let open_key = ui.get_downloads_modal_group_key().to_string();
             let modal_is_open = ui.get_downloads_modal_open() && !open_key.is_empty();
@@ -515,13 +549,68 @@ pub fn refresh(ctx: &AppCtx) {
                 })
                 .collect();
 
-            ui.set_downloads_groups(ModelRc::from(Rc::new(VecModel::from(group_slint))));
+            // 序列未变时原地更新，避免 800ms 轮询整表销毁重建触发海报淡入闪烁
+            let cur_groups = ui.get_downloads_groups();
+            if let Some(vm) = cur_groups.as_any().downcast_ref::<VecModel<DownloadGroupData>>() {
+                let same_order = vm.row_count() == group_slint.len()
+                    && group_slint.iter().enumerate().all(|(i, row)| {
+                        vm.row_data(i)
+                            .map(|old| old.group_key == row.group_key)
+                            .unwrap_or(false)
+                    });
+                if same_order {
+                    for (i, mut row) in group_slint.into_iter().enumerate() {
+                        if let Some(old) = vm.row_data(i) {
+                            if !row.has_poster && old.has_poster {
+                                row.poster = old.poster.clone();
+                                row.has_poster = true;
+                            }
+                            if old.title != row.title
+                                || old.subtitle != row.subtitle
+                                || old.badge_text != row.badge_text
+                                || old.total_count != row.total_count
+                                || old.completed_count != row.completed_count
+                                || old.active_downloading != row.active_downloading
+                                || (old.overall_progress - row.overall_progress).abs() > 0.0005
+                                || old.has_poster != row.has_poster
+                            {
+                                vm.set_row_data(i, row);
+                            }
+                        } else {
+                            vm.set_row_data(i, row);
+                        }
+                    }
+                } else {
+                    ui.set_downloads_groups(ModelRc::from(Rc::new(VecModel::from(group_slint))));
+                }
+            } else {
+                ui.set_downloads_groups(ModelRc::from(Rc::new(VecModel::from(group_slint))));
+            }
 
             if modal_is_open {
                 if let Some((title, sub, tasks_ui)) = matched_modal {
                     ui.set_downloads_modal_title(title.into());
                     ui.set_downloads_modal_subtitle(sub.into());
-                    ui.set_downloads_modal_tasks(ModelRc::from(Rc::new(VecModel::from(tasks_ui))));
+                    let cur_mt = ui.get_downloads_modal_tasks();
+                    if let Some(vm) = cur_mt.as_any().downcast_ref::<VecModel<DownloadItemData>>() {
+                        let same_order = vm.row_count() == tasks_ui.len()
+                            && tasks_ui.iter().enumerate().all(|(i, row)| {
+                                vm.row_data(i)
+                                    .map(|old| old.id == row.id)
+                                    .unwrap_or(false)
+                            });
+                        if same_order {
+                            for (i, row) in tasks_ui.into_iter().enumerate() {
+                                if vm.row_data(i).map(|o| o != row).unwrap_or(true) {
+                                    vm.set_row_data(i, row);
+                                }
+                            }
+                        } else {
+                            ui.set_downloads_modal_tasks(ModelRc::from(Rc::new(VecModel::from(tasks_ui))));
+                        }
+                    } else {
+                        ui.set_downloads_modal_tasks(ModelRc::from(Rc::new(VecModel::from(tasks_ui))));
+                    }
                 } else {
                     ui.set_downloads_modal_open(false);
                     ui.set_downloads_modal_group_key("".into());

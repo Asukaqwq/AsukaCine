@@ -449,11 +449,33 @@ const (
 //
 // ★ `paused` / `buffering` 是 UI 直接读的字段。不发的表现是暂停按钮状态永远反着,
 // 以及起播兜底那句 `if (!buffering)` 永远不成立。
-var mpvPlaying atomic.Bool
+var (
+	mpvPlaying atomic.Bool
+	statusWake = make(chan struct{}, 1)
+	propCStr   map[string]*C.char
+)
+
+func init() {
+	propCStr = map[string]*C.char{
+		"time-pos":         C.CString("time-pos"),
+		"duration":         C.CString("duration"),
+		"pause":            C.CString("pause"),
+		"paused-for-cache": C.CString("paused-for-cache"),
+		"eof-reached":      C.CString("eof-reached"),
+		"volume":           C.CString("volume"),
+		"frame-drop-count": C.CString("frame-drop-count"),
+		"hwdec-current":    C.CString("hwdec-current"),
+	}
+}
+
+func wakeStatus() {
+	select {
+	case statusWake <- struct{}{}:
+	default:
+	}
+}
 
 func pumpStatus() {
-	t := time.NewTicker(250 * time.Millisecond)
-	defer t.Stop()
 	type snap struct {
 		posMs, durMs int64
 		paused, buf  bool
@@ -464,12 +486,47 @@ func pumpStatus() {
 	var lastSnap snap
 	var haveSnap bool
 	var idleTicks int
+	var timer *time.Timer
+	stopTimer := func() {
+		if timer != nil {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		}
+	}
+	defer stopTimer()
 	for !drainStop.Load() {
-		<-t.C
 		// 熄屏后台音频播放时 Surface 会解绑（videoOutReady=false, vo=null），
 		// 但 mpvPlaying && Current()!=nil 表示 mpv 仍在播（排除 Android 走 Exo 内核时的空闲轮询）。
 		active := videoOutReady() || (mpvPlaying.Load() && Current() != nil)
 		if !active {
+			haveSnap = false
+			idleTicks = 0
+			stopTimer()
+			<-statusWake
+			continue
+		}
+		if timer == nil {
+			timer = time.NewTimer(250 * time.Millisecond)
+		} else {
+			stopTimer()
+			timer.Reset(250 * time.Millisecond)
+		}
+		select {
+		case <-timer.C:
+		case <-statusWake:
+			if drainStop.Load() {
+				return
+			}
+			continue
+		}
+		if drainStop.Load() {
+			return
+		}
+		if !(videoOutReady() || (mpvPlaying.Load() && Current() != nil)) {
 			haveSnap = false
 			idleTicks = 0
 			continue
@@ -537,8 +594,11 @@ func prop(name string) string {
 	if h == nil {
 		return ""
 	}
-	cn := C.CString(name)
-	defer C.free(unsafe.Pointer(cn))
+	cn, cached := propCStr[name]
+	if !cached {
+		cn = C.CString(name)
+		defer C.free(unsafe.Pointer(cn))
+	}
 	p := C.mpv_get_property_string(h, cn)
 	if p == nil {
 		return ""
@@ -593,6 +653,7 @@ func GLInit(getProcAddress unsafe.Pointer, ctx unsafe.Pointer) int32 {
 	}
 	rctx = out
 	rctxSet.Store(true)
+	wakeStatus()
 	bus.Logf("info", "视频通道 B 已就绪(render context 已建立)")
 	logGLIdentity(getProcAddress, ctx)
 	return 0
@@ -842,6 +903,7 @@ func Close() {
 	flushPendingVolume()
 	mpvPlaying.Store(false)
 	drainStop.Store(true)
+	wakeStatus()
 	mpvMu.Lock()
 	h := mpvH
 	mpvH = nil

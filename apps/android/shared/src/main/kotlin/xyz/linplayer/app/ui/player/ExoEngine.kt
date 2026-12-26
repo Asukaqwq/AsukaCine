@@ -435,10 +435,18 @@ private fun LibassLayer(player: ExoPlayer, m: Modifier, videoW: Int, videoH: Int
     var size by remember { mutableStateOf(IntSize.Zero) }
     var frame by remember { mutableIntStateOf(0) }
     var playWhenReady by remember(player) { mutableStateOf(player.playWhenReady) }
+    var seekTick by remember(player) { mutableIntStateOf(0) }
     DisposableEffect(player) {
         val l = object : Player.Listener {
             override fun onPlayWhenReadyChanged(pwr: Boolean, reason: Int) {
                 playWhenReady = pwr
+            }
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                seekTick++
             }
         }
         player.addListener(l)
@@ -467,7 +475,7 @@ private fun LibassLayer(player: ExoPlayer, m: Modifier, videoW: Int, videoH: Int
     var front by remember(buffers) { mutableIntStateOf(0) }
     var hasBitmap by remember(buffers) { mutableStateOf(false) }
 
-    LaunchedEffect(buffers, player, assActive, playWhenReady) {
+    LaunchedEffect(buffers, player, assActive, playWhenReady, seekTick) {
         val bufs = buffers ?: return@LaunchedEffect
         if (!assActive) return@LaunchedEffect
         var back = 1
@@ -501,7 +509,9 @@ private fun LibassLayer(player: ExoPlayer, m: Modifier, videoW: Int, videoH: Int
                     frame++
                 }
             }
-            delay(if (playWhenReady) 33 else 250)
+            // 暂停时仅在建图/seek(seekTick)后重绘一次即挂起，消除 4Hz 无意义轮询
+            if (!playWhenReady) break
+            delay(33)
         }
     }
 

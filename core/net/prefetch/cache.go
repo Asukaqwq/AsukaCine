@@ -124,12 +124,10 @@ func (l *live) sliceFrom(at int) []byte {
 	return out
 }
 
-func (l *live) snapshot() []byte {
+func (l *live) bytes() []byte {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	out := make([]byte, len(l.data))
-	copy(out, l.data)
-	return out
+	return l.data
 }
 
 func (l *live) finish() {
@@ -298,6 +296,17 @@ func (d *diskCache) has(c int64) bool {
 	defer d.mu.Unlock()
 	v, ok := d.slots[d.slotOf(c)]
 	return ok && v == c
+}
+
+// slotsSnapshot 单次加锁复制当前有效槽位映射，避免 CachedSpans 逐块加解锁。
+func (d *diskCache) slotsSnapshot() map[int64]int64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make(map[int64]int64, len(d.slots))
+	for k, v := range d.slots {
+		out[k] = v
+	}
+	return out
 }
 
 // put 写入一段并标记就绪。

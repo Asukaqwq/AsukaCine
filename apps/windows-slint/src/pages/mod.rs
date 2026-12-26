@@ -91,6 +91,25 @@ pub fn active_detail_season() -> String {
         .unwrap_or_default()
 }
 
+static ACTIVE_ROUTE_KIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_active_route_kind(route: &str) {
+    let k = match route {
+        "home" => 1,
+        "downloads" => 2,
+        _ => 0,
+    };
+    ACTIVE_ROUTE_KIND.store(k, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn is_home_route() -> bool {
+    ACTIVE_ROUTE_KIND.load(std::sync::atomic::Ordering::Relaxed) == 1
+}
+
+pub fn is_downloads_route() -> bool {
+    ACTIVE_ROUTE_KIND.load(std::sync::atomic::Ordering::Relaxed) == 2
+}
+
 impl AppCtx {
     pub fn current_session(&self) -> Option<Session> {
         self.session.read().ok().and_then(|g| g.clone())
@@ -376,6 +395,7 @@ impl AppCtx {
     }
 
     pub fn navigate(&self, route: &str) {
+        set_active_route_kind(route);
         images::set_active_route(route);
         let route = route.to_string();
         let ui_weak = self.ui.clone();

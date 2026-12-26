@@ -66,7 +66,13 @@ func (r *Runtime) installFetch(n *goja.Object) {
 		}
 		seq++
 		id := seq
-		ctx, cancel := context.WithCancel(context.Background())
+		var ctx context.Context
+		var cancel context.CancelFunc
+		if req.LP.Timeout.Total > 0 {
+			ctx, cancel = context.WithTimeout(r.ctx, time.Duration(req.LP.Timeout.Total)*time.Millisecond)
+		} else {
+			ctx, cancel = context.WithCancel(r.ctx)
+		}
 		inflight.Store(id, cancel)
 		p := r.async(func() (any, error) {
 			res, err := r.doFetch(ctx, req)
@@ -77,7 +83,7 @@ func (r *Runtime) installFetch(n *goja.Object) {
 			}
 			h := r.bodySeq.Add(1)
 			bh := &bodyHandle{rc: res.Body, idle: req.idle(), stop: func() { inflight.Delete(id); cancel() }}
-			bh.t = time.AfterFunc(bh.idle, func() { _ = res.Body.Close() })
+			bh.t = time.AfterFunc(bh.idle, func() { r.closeBody(h) })
 			r.bodies.Store(h, bh)
 			hdr := map[string]string{}
 			for k := range res.Header {
@@ -213,9 +219,11 @@ func (r *Runtime) doFetch(ctx context.Context, q *fetchReq) (*http.Response, err
 
 func (r *Runtime) roundTrip(ctx context.Context, q *fetchReq) (*http.Response, error) {
 	if q.LP.Timeout.Total > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(q.LP.Timeout.Total)*time.Millisecond)
-		_ = cancel // body 读完前不能取消;超时自然触发
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, time.Duration(q.LP.Timeout.Total)*time.Millisecond)
+			defer cancel()
+		}
 	}
 	u, _ := url.Parse(q.URL)
 	if err := r.checkLAN(ctx, u); err != nil {

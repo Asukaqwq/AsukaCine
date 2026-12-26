@@ -187,6 +187,7 @@ fn refresh_accounts_inner(ctx: &AppCtx, allow_auto_nav: bool) {
                     .collect();
                 ui.set_servers_list(ModelRc::from(Rc::new(VecModel::from(rows))));
                 if !has_active && auto_gate {
+                    super::set_active_route_kind("servers");
                     ui.set_current_route("servers".into());
                 }
             }

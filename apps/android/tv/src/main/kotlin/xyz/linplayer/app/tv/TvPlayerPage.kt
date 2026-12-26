@@ -18,7 +18,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -396,13 +398,16 @@ fun TvPlayerPage(r: TvRoute.Player) {
                 if (ui.everMoved) onFinished(app, ui, target, scope) { leave() } else ui.failed = "ExoPlayer 一帧都没放出来就结束了"
                 return@LaunchedEffect
             }
-            delay(250)
+            delay(if (ui.paused) 1000 else 250)
         }
     }
     // 黑幕兜底:4 秒且不在缓冲 → 撤;12 秒无条件撤(状态事件发不出来时 buffering 停在初值 true)
     LaunchedEffect(target) { delay(4000); if (!ui.buffering) ui.everMoved = true }
     LaunchedEffect(target) { delay(12_000); ui.everMoved = true }
-    LaunchedEffect(Unit) { sampleNetSpeed { ui.netSpeed = it } }
+    LaunchedEffect(ui.osd, ui.buffering) {
+        if (!ui.osd && !ui.buffering) return@LaunchedEffect
+        sampleNetSpeed { ui.netSpeed = it }
+    }
     // 缓冲末端只在 OSD 亮着时要:事件里没有这个字段,命令版才有
     LaunchedEffect(ui.osd, exo) {
         while (ui.osd) {
@@ -456,22 +461,24 @@ fun TvPlayerPage(r: TvRoute.Player) {
     // 跳过片头 / 片尾:每片各跳一次;倒回去看片头不许被再踹走
     var skippedIntro by remember(target) { mutableStateOf(false) }
     var skippedOutro by remember(target) { mutableStateOf(false) }
-    LaunchedEffect(ui.position.toLong(), ui.intro, ui.outro) {
-        val p = ui.position
-        val intro = ui.intro
-        val outro = ui.outro
-        when {
-            intro != null && !skippedIntro && p >= intro.start && p < intro.endInclusive - 1 -> {
-                skippedIntro = true
-                if (ui.skipAuto) { doSeekExact(intro.endInclusive); app.toast("已跳过片头") }
-                else { ui.skipWhat = "intro"; delay(SkipShowMs); if (ui.skipWhat == "intro") ui.skipWhat = null }
-            }
-            // 片尾只在后面还有内容时才跳【继承 PC A-18】:片尾就是片子最后一段时,跳过去等于直接播完
-            outro != null && !skippedOutro && p >= outro.start && p < outro.endInclusive - 1 &&
-                (outro.endInclusive < ui.duration - 2 || ui.next(target.itemId) != null) -> {
-                skippedOutro = true
-                if (ui.skipAuto) skipOutro(ui, target) { doSeekExact(it) }
-                else { ui.skipWhat = "outro"; delay(SkipShowMs); if (ui.skipWhat == "outro") ui.skipWhat = null }
+    LaunchedEffect(target, ui.intro, ui.outro) {
+        snapshotFlow { ui.position.toLong() }.distinctUntilChanged().collect {
+            val p = ui.position
+            val intro = ui.intro
+            val outro = ui.outro
+            when {
+                intro != null && !skippedIntro && p >= intro.start && p < intro.endInclusive - 1 -> {
+                    skippedIntro = true
+                    if (ui.skipAuto) { doSeekExact(intro.endInclusive); app.toast("已跳过片头") }
+                    else { ui.skipWhat = "intro"; delay(SkipShowMs); if (ui.skipWhat == "intro") ui.skipWhat = null }
+                }
+                // 片尾只在后面还有内容时才跳【继承 PC A-18】:片尾就是片子最后一段时,跳过去等于直接播完
+                outro != null && !skippedOutro && p >= outro.start && p < outro.endInclusive - 1 &&
+                    (outro.endInclusive < ui.duration - 2 || ui.next(target.itemId) != null) -> {
+                    skippedOutro = true
+                    if (ui.skipAuto) skipOutro(ui, target) { doSeekExact(it) }
+                    else { ui.skipWhat = "outro"; delay(SkipShowMs); if (ui.skipWhat == "outro") ui.skipWhat = null }
+                }
             }
         }
     }
@@ -857,7 +864,16 @@ fun TvPlayerPage(r: TvRoute.Player) {
     ) {
         if (exo != null) ExoSurface(exo, subOff = subOffPref, fit = ui.fit, m = Modifier.fillMaxSize())
         else VideoSurface(app.core, Modifier.fillMaxSize())
-        if (DanmakuStyle.enabled.value) DanmakuLayer(DanmakuStyle.layout.value, ui.position, ui.paused, ui.speed, Modifier.fillMaxSize())
+        if (DanmakuStyle.enabled.value) {
+            DanmakuLayer(
+                DanmakuStyle.layout.value,
+                { ui.position },
+                ui.paused,
+                ui.speed,
+                Modifier.fillMaxSize(),
+                buffering = ui.buffering,
+            )
+        }
 
         /* 插件覆盖层。摆在 OSD **之前**:盖住控制条等于把暂停和进度条一起弄没,
            接管控制条是 `osd[]` 贡献点的事。不声明 interactive 的那批连焦点都进不去。 */

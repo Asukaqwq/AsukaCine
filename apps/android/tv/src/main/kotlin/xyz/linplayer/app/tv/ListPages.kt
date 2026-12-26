@@ -28,7 +28,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -252,20 +255,25 @@ fun DownloadsPage() {
     var tasks by remember { mutableStateOf<List<Task>?>(null) }
     var speeds by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
     var tick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(tick) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, tick) {
         var last = emptyMap<String, Pair<Long, Long>>()
-        while (true) {
-            runCatching { app.call("download.list") }.getOrNull()?.let { e ->
-                val now = System.nanoTime()
-                val list = tasksOf(e)
-                speeds = list.associate { tk ->
-                    val prev = last[tk.id]
-                    tk.id to if (prev == null) 0.0 else (tk.got - prev.first) * 1e9 / (now - prev.second).coerceAtLeast(1)
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                var activeAny = false
+                runCatching { app.call("download.list") }.getOrNull()?.let { e ->
+                    val now = System.nanoTime()
+                    val list = tasksOf(e)
+                    activeAny = list.any { it.status == "downloading" || it.status == "queued" }
+                    speeds = list.associate { tk ->
+                        val prev = last[tk.id]
+                        tk.id to if (prev == null) 0.0 else (tk.got - prev.first) * 1e9 / (now - prev.second).coerceAtLeast(1)
+                    }
+                    last = list.associate { it.id to (it.got to now) }
+                    tasks = list
                 }
-                last = list.associate { it.id to (it.got to now) }
-                tasks = list
+                delay(if (activeAny) 2000L else 5000L)
             }
-            delay(2000)
         }
     }
     val list = tasks

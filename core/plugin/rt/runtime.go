@@ -73,11 +73,13 @@ type Runtime struct {
 
 	logs *ring[LogEntry]
 	// slots 「壳问一句插件答一句」的回调槽(见 slots.go)。只在 JS 线程上碰。
-	slots *goja.Object
-	reqs *ring[RequestEntry]
-	kv   *kvStore
-	sec  *secretStore
-	jars *jarSet
+	slots  *goja.Object
+	reqs   *ring[RequestEntry]
+	kv     *kvStore
+	sec    *secretStore
+	jars   *jarSet
+	smOnce sync.Once
+	sm     *sourceMap
 
 	timerSeq   int64
 	timers     map[int64]*time.Timer
@@ -462,6 +464,18 @@ func (r *Runtime) Close() {
 	for _, f := range r.disposes {
 		f()
 	}
+	r.bodies.Range(func(k, _ any) bool {
+		if h, ok := k.(int64); ok {
+			r.closeBody(h)
+		}
+		return true
+	})
+	r.transports.Range(func(_, v any) bool {
+		if tr, ok := v.(*http.Transport); ok {
+			tr.CloseIdleConnections()
+		}
+		return true
+	})
 	r.kv.flush()
 	r.mu.Lock()
 	pending := make([]*call, 0, len(r.calls))

@@ -145,8 +145,9 @@ func (h *Handle) CachedSpans() [][2]float64 {
 		out = append(out, [2]float64{a, b})
 		run = -1
 	}
+	slots := o.disk.slotsSnapshot()
 	for c := int64(0); c < chunks; c++ {
-		if o.disk.has(c) {
+		if v, ok := slots[o.disk.slotOf(c)]; ok && v == c {
 			if run < 0 {
 				run = c
 			}
@@ -427,7 +428,7 @@ func (o *origin) fetchChunk(ctx context.Context, c int64, l *live) []byte {
 
 		badAddr, retry := o.fetchOnce(ctx, u, start, end, l)
 		if !badAddr && !retry && l.len() == want {
-			return l.snapshot()
+			return l.bytes()
 		}
 		if !badAddr && !retry {
 			// 长度不符:同 URL 重试(短了不能收,见函数头)
@@ -468,22 +469,31 @@ func (o *origin) fetchOnce(ctx context.Context, u string, start, end int64, l *l
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
 	req.Header.Set("User-Agent", o.ua)
 
-	// 建连 + 等响应头:这一段可以用整体超时,它本来就该在几秒内完成
-	type res struct {
-		r   *http.Response
-		err error
-	}
-	ch := make(chan res, 1)
-	go func() { r, e := o.client.Do(req); ch <- res{r, e} }()
-	var resp *http.Response
-	select {
-	case v := <-ch:
-		if v.err != nil {
-			return false, true // 纯网络抖动,重试同一 URL
+	// 建连 + 等响应头 + 收体：单协程直调并复用同一个 AfterFunc 定时器，避免超时丢弃 resp.Body 泄漏与多余 goroutine。
+	timeout := chunkTimeout()
+	idleTimedOut := false
+	var timerMu sync.Mutex
+	var timer *time.Timer
+	timer = time.AfterFunc(timeout, func() {
+		timerMu.Lock()
+		idleTimedOut = true
+		timerMu.Unlock()
+		cancel()
+	})
+	defer timer.Stop()
+
+	resp, err := o.client.Do(req)
+	if err != nil {
+		timerMu.Lock()
+		timedOut := idleTimedOut
+		timerMu.Unlock()
+		if timedOut {
+			return true, false // 连响应头都等不到 = 这个地址不灵
 		}
-		resp = v.r
-	case <-time.After(chunkTimeout()):
-		return true, false // 连响应头都等不到 = 这个地址不灵
+		if reqCtx.Err() != nil {
+			return false, false
+		}
+		return false, true // 纯网络抖动,重试同一 URL
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
@@ -496,22 +506,9 @@ func (o *origin) fetchOnce(ctx context.Context, u string, start, end int64, l *l
 	// 打的是 Emby 直链、又真跳转了 = 拿到一个新落点,连同新的有效期一起换上
 	o.noteResolved(u, resp.Request.URL.String(), slot.ttl())
 
-	/* 收体:**每来一块就重置计时**,只有真的停止吐字节才判死。
-	   ★ 在当前 worker 协程内直接 Read，单请求仅用一个可复用 AfterFunc 定时器，
-	     消除每 4–16KB 块新建 goroutine+channel+timer 及超时/取消时的 Read/Close 竞态。 */
+	timer.Reset(timeout)
 	skip := l.len()
 	buf := make([]byte, 64*1024)
-	timeout := chunkTimeout()
-	idleTimedOut := false
-	var timerMu sync.Mutex
-	var timer *time.Timer
-	timer = time.AfterFunc(timeout, func() {
-		timerMu.Lock()
-		idleTimedOut = true
-		timerMu.Unlock()
-		cancel()
-	})
-	defer timer.Stop()
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {

@@ -451,7 +451,12 @@ func (c *Client) additionalParts(ctx context.Context, s *Session, itemID string)
 }
 
 // seasonToSeries 记录 seasonID → seriesID，供 SeasonEpisodes 走标准 /Shows/{seriesId}/Episodes?SeasonId=... 接口。
-var seasonToSeries sync.Map
+const seasonToSeriesMax = 2048
+
+var (
+	seasonToSeriesMu sync.Mutex
+	seasonToSeries   = map[string]string{}
+)
 
 // Seasons 某剧的季列表。
 //
@@ -491,7 +496,12 @@ func (c *Client) Seasons(ctx context.Context, s *Session, seriesID string) ([]Se
 		}
 		sid := jstr(m, "Id")
 		if sid != "" && seriesID != "" {
-			seasonToSeries.Store(s.Server+"|"+sid, seriesID)
+			seasonToSeriesMu.Lock()
+			if len(seasonToSeries) >= seasonToSeriesMax {
+				clear(seasonToSeries)
+			}
+			seasonToSeries[s.Server+"|"+sid] = seriesID
+			seasonToSeriesMu.Unlock()
 		}
 		ud, _ := m["UserData"].(map[string]any)
 		_, hasImg := jmap(m, "ImageTags")["Primary"]
@@ -521,8 +531,11 @@ func (c *Client) SeasonEpisodes(ctx context.Context, s *Session, parentID string
 
 	var seriesID string
 	var isSeason bool
-	if v, ok := seasonToSeries.Load(s.Server + "|" + parentID); ok {
-		seriesID, _ = v.(string)
+	seasonToSeriesMu.Lock()
+	v, ok := seasonToSeries[s.Server+"|"+parentID]
+	seasonToSeriesMu.Unlock()
+	if ok {
+		seriesID = v
 		isSeason = seriesID != ""
 	} else if strings.HasPrefix(parentID, "season_") {
 		seriesID = "collection_" + strings.TrimPrefix(parentID, "season_")

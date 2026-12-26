@@ -441,8 +441,6 @@ component DualRangeSlider inherits Rectangle {
         background: #FFFFFF;
         border-width: 1.5px;
         border-color: root.range-color;
-        drop-shadow-blur: 6px;
-        drop-shadow-color: #00000088;
         animate width { duration: 90ms; }
         animate height { duration: 90ms; }
 
@@ -467,8 +465,6 @@ component DualRangeSlider inherits Rectangle {
         background: #FFFFFF;
         border-width: 1.5px;
         border-color: root.range-color;
-        drop-shadow-blur: 6px;
-        drop-shadow-color: #00000088;
         animate width { duration: 90ms; }
         animate height { duration: 90ms; }
 
@@ -986,8 +982,6 @@ export component PlayerOverlayWindow inherits Window {
             background: #0E10168C;
             border-width: 1px;
             border-color: #FFFFFF26;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: #00000066;
             opacity: root.volume-osd-visible ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
             animate opacity { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -2761,8 +2755,6 @@ export component PlayerOverlayWindow inherits Window {
             background: #0A0C12C8;
             border-width: 1px;
             border-color: #FFFFFF22;
-            drop-shadow-blur: 14px;
-            drop-shadow-color: #00000066;
             opacity: show-mini ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
             animate opacity { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -2904,8 +2896,6 @@ export component PlayerOverlayWindow inherits Window {
                     height: seek-ta.has-hover || seek-ta.pressed ? 13px : 0px;
                     border-radius: 6.5px;
                     background: #FFFFFF;
-                    drop-shadow-blur: 8px;
-                    drop-shadow-color: #00000080;
                     x: clamp(parent.width * prog - self.width / 2, 0px, max(0px, parent.width - self.width));
                     y: (parent.height - self.height) / 2;
                     animate width { duration: 110ms; }
@@ -3135,8 +3125,6 @@ export component PlayerOverlayWindow inherits Window {
             background: #0A0C12CC;
             border-width: 1px;
             border-color: #FFFFFF28;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: #00000066;
             opacity: shown ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
             animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -3243,8 +3231,6 @@ export component PlayerOverlayWindow inherits Window {
             background: sk-ta.has-hover ? #1A1E28CC : #0A0C12C0;
             border-width: 1px;
             border-color: #FFFFFF2A;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: #00000066;
             opacity: shown ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
             animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -3309,8 +3295,6 @@ export component PlayerOverlayWindow inherits Window {
             background: #0B0D13CC;
             border-width: 1px;
             border-color: #FFFFFF26;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: #00000077;
             opacity: root.stats-visible ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
             animate opacity { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -3407,8 +3391,6 @@ export component PlayerOverlayWindow inherits Window {
             background: root.toast-is-error ? #2A1215D8 : #0E1016C8;
             border-width: 1px;
             border-color: root.toast-is-error ? #F8717166 : #FFFFFF2E;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: #00000066;
             opacity: shown ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
             animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }

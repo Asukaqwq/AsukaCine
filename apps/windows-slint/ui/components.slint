@@ -131,9 +131,8 @@ export component CinemaPlayButton inherits Rectangle {
             : (root.force-dark-hero
                 ? (ta.pressed ? #C8C8CE : (ta.has-hover ? #F0F0F5 : #FFFFFF))
                 : (ta.pressed ? Theme.primary-hover : (ta.has-hover ? Theme.primary-hover : Theme.primary-bg)));
-        drop-shadow-blur: 10px;
-        drop-shadow-offset-y: ta.pressed ? 1px : (ta.has-hover ? 5px : 2px);
-        drop-shadow-color: Theme.shadow-card;
+        border-width: 1px;
+        border-color: root.force-dark-hero ? #FFFFFF55 : transparent;
         animate y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
         animate background { duration: Theme.dur-fast; }
 
@@ -190,11 +189,8 @@ export component AccentButton inherits Rectangle {
         background: !root.enabled
             ? Theme.surface-pill
             : (ta.pressed ? Theme.primary-hover : (ta.has-hover ? Theme.primary-hover : Theme.primary-bg));
-        drop-shadow-blur: 8px;
-        drop-shadow-color: ta.has-hover && root.enabled ? Theme.shadow-card : transparent;
         animate y { duration: 140ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
         animate background { duration: Theme.dur-fast; }
-        animate drop-shadow-color { duration: Theme.dur-fast; }
 
         HorizontalLayout {
             padding-left: 16px;
@@ -377,8 +373,6 @@ export component SegmentedControl inherits Rectangle {
         height: parent.height - 6px;
         border-radius: root.pill ? Theme.radius-pill : 6.5px;
         background: Theme.primary-bg;
-        drop-shadow-blur: 6px;
-        drop-shadow-color: Theme.shadow-card;
         animate x { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     }
 
@@ -611,8 +605,8 @@ export component CinemaToggle inherits Rectangle {
         height: 19px;
         border-radius: 9.5px;
         background: #FFFFFF;
-        drop-shadow-blur: 4px;
-        drop-shadow-color: #00000044;
+        border-width: 1px;
+        border-color: #00000022;
         x: root.checked ? parent.width - self.width - 3px : 3px;
         y: 3px;
         animate x { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -674,8 +668,6 @@ export component CinemaSlider inherits Rectangle {
         height: root.hot ? 14px : 0px;
         border-radius: 7px;
         background: root.on-dark-media ? #FFFFFF : Theme.primary-bg;
-        drop-shadow-blur: 8px;
-        drop-shadow-color: Theme.shadow-card;
         x: clamp(parent.width * root.ratio - self.width / 2, 0px, max(0px, parent.width - self.width));
         y: (parent.height - self.height) / 2;
         animate width { duration: Theme.dur-fast; }

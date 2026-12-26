@@ -3402,6 +3402,7 @@ impl PlayerController {
                 let mut last_cursor_hidden: Option<bool> = None;
                 let mut last_dm_empty = true;
                 let mut last_dm_pos: f64 = -1.0;
+                let mut last_dm_cache: Vec<DanmakuLineData> = Vec::new();
                 let mut last_geo: Option<(bool, i32, i32, i32, i32)> = None;
 
                 while *ctrl_tick.playing.lock().unwrap() {
@@ -3525,25 +3526,50 @@ impl PlayerController {
                     if dm_enabled && dm_active_motion {
                         if !is_paused || last_dm_empty || (now_pos - last_dm_pos).abs() > 0.005 {
                             let layout = ctrl_tick.danmaku.read().unwrap();
-                            let lines: Vec<DanmakuLineData> = layout
-                                .active_at(now_pos, vw, vh)
-                                .into_iter()
-                                .take(90)
-                                .map(|(x, y, it)| DanmakuLineData {
-                                    text: SharedString::from(it.text.as_str()),
-                                    x_frac: (x / vw) as f32,
-                                    y_frac: (y / vh).clamp(0.02, 0.92) as f32,
-                                    color: Color::from_rgb_u8(
-                                        ((it.color >> 16) & 0xFF) as u8,
-                                        ((it.color >> 8) & 0xFF) as u8,
-                                        (it.color & 0xFF) as u8,
-                                    ),
-                                })
-                                .collect();
+                            let mut active_buf = Vec::new();
+                            layout.active_at_into(now_pos, vw, vh, &mut active_buf);
+                            let mut lines: Vec<DanmakuLineData> =
+                                Vec::with_capacity(active_buf.len().min(90));
+                            let mut changed = active_buf.len().min(90) != last_dm_cache.len();
+                            let min_dx = (0.5 / vw) as f32;
+                            for (idx, (x, y, it)) in active_buf.into_iter().take(90).enumerate() {
+                                let x_frac = (x / vw) as f32;
+                                let y_frac = (y / vh).clamp(0.02, 0.92) as f32;
+                                let color = Color::from_rgb_u8(
+                                    ((it.color >> 16) & 0xFF) as u8,
+                                    ((it.color >> 8) & 0xFF) as u8,
+                                    (it.color & 0xFF) as u8,
+                                );
+                                // 复用相同文本的 SharedString（仅 refcount 递增），避免 60Hz 反复堆拷贝
+                                let text = if let Some(prev) = last_dm_cache.get(idx) {
+                                    if prev.text.as_str() == it.text.as_str() {
+                                        if (prev.x_frac - x_frac).abs() >= min_dx
+                                            || (prev.y_frac - y_frac).abs() >= min_dx
+                                            || prev.color != color
+                                        {
+                                            changed = true;
+                                        }
+                                        prev.text.clone()
+                                    } else {
+                                        changed = true;
+                                        SharedString::from(it.text.as_str())
+                                    }
+                                } else {
+                                    changed = true;
+                                    SharedString::from(it.text.as_str())
+                                };
+                                lines.push(DanmakuLineData {
+                                    text,
+                                    x_frac,
+                                    y_frac,
+                                    color,
+                                });
+                            }
                             has_visible_dm = !lines.is_empty();
-                            if has_visible_dm || !last_dm_empty {
+                            if changed || (has_visible_dm != !last_dm_empty) {
                                 last_dm_empty = !has_visible_dm;
                                 last_dm_pos = now_pos;
+                                last_dm_cache.clone_from(&lines);
                                 dm_update = Some(lines);
                             }
                         } else {
@@ -3552,6 +3578,7 @@ impl PlayerController {
                     } else if !last_dm_empty {
                         last_dm_empty = true;
                         last_dm_pos = -1.0;
+                        last_dm_cache.clear();
                         dm_update = Some(Vec::new());
                     }
 
@@ -3615,7 +3642,9 @@ impl PlayerController {
                                         let mut iter = dm_lines.into_iter();
                                         for i in 0..common {
                                             if let Some(row) = iter.next() {
-                                                vm.set_row_data(i, row);
+                                                if vm.row_data(i).map(|o| o != row).unwrap_or(true) {
+                                                    vm.set_row_data(i, row);
+                                                }
                                             }
                                         }
                                         if new_len > old_len {
@@ -3638,9 +3667,14 @@ impl PlayerController {
                     }
 
                     let target_interval = if has_visible_dm && !is_paused {
-                        Duration::from_micros(
-                            (1_000_000.0 / display_hz.clamp(30.0, 240.0)).round() as u64,
-                        )
+                        if win_chrome::is_hwnd_foreground(parent_hwnd) {
+                            // 封顶 60Hz：高刷屏（144/240Hz）下降低 2.4~4× 浮层 Skia 合成与主线程唤醒开销
+                            Duration::from_micros(
+                                (1_000_000.0 / display_hz.clamp(30.0, 60.0)).round() as u64,
+                            )
+                        } else {
+                            Duration::from_millis(40)
+                        }
                     } else {
                         // 无滚动弹幕或暂停时降频至 20Hz，既保证悬停热区灵敏响应，又彻底消除高刷空转
                         Duration::from_millis(50)

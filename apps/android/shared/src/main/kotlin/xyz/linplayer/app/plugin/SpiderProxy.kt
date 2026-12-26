@@ -8,7 +8,10 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * TVBox 约定的本地代理(D353):jar 把地址写成 `http://127.0.0.1:9978/proxy?...`,
@@ -18,8 +21,11 @@ import java.util.concurrent.Executors
  */
 object SpiderProxy {
     private const val PREFERRED = 9978
+    private const val SMALL_BODY_LIMIT = 256 * 1024
     private val loaders = CopyOnWriteArrayList<ClassLoader>()
-    private val pool = Executors.newCachedThreadPool()
+    private val pool = ThreadPoolExecutor(
+        2, 16, 30L, TimeUnit.SECONDS, LinkedBlockingQueue(64),
+    ).apply { allowCoreThreadTimeOut(true) }
     @Volatile var port = 0; private set
 
     /** 最近加载的 jar 排前面:同时有几个 jar 时,多半是正在播的那个在代理。 */
@@ -33,7 +39,16 @@ object SpiderProxy {
         val loopback = InetAddress.getByName("127.0.0.1")
         val ss = runCatching { ServerSocket(PREFERRED, 50, loopback) }.getOrElse { ServerSocket(0, 50, loopback) }
         port = ss.localPort
-        Thread({ while (true) { val s = runCatching { ss.accept() }.getOrNull() ?: break; pool.execute { serve(s) } } }, "spider-proxy").start()
+        Thread({
+            while (true) {
+                val s = runCatching { ss.accept() }.getOrNull() ?: break
+                try {
+                    pool.execute { serve(s) }
+                } catch (_: RejectedExecutionException) {
+                    runCatching { s.close() }
+                }
+            }
+        }, "spider-proxy").start()
     }
 
     private fun serve(sock: Socket) = sock.use { s ->
@@ -58,11 +73,47 @@ object SpiderProxy {
     }
 
     private fun reply(out: OutputStream, code: Int, mime: String, body: InputStream, headers: Map<String, String>? = null) {
-        val bytes = body.use { it.readBytes() }
-        val head = StringBuilder("HTTP/1.1 $code OK\r\nContent-Type: $mime\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n")
-        headers?.forEach { (k, v) -> head.append("$k: $v\r\n") }
-        out.write(head.append("\r\n").toString().toByteArray())
-        out.write(bytes)
-        out.flush()
+        body.use { stream ->
+            val probe = ByteArray(SMALL_BODY_LIMIT)
+            var filled = 0
+            while (filled < probe.size) {
+                val n = stream.read(probe, filled, probe.size - filled)
+                if (n < 0) break
+                filled += n
+            }
+            val next = if (filled == probe.size) stream.read() else -1
+            val filteredHeaders = headers?.filterKeys {
+                !it.equals("Content-Length", ignoreCase = true) && !it.equals("Transfer-Encoding", ignoreCase = true)
+            }
+            if (next < 0) {
+                val head = StringBuilder("HTTP/1.1 $code OK\r\nContent-Type: $mime\r\nContent-Length: $filled\r\nConnection: close\r\n")
+                filteredHeaders?.forEach { (k, v) -> head.append("$k: $v\r\n") }
+                out.write(head.append("\r\n").toString().toByteArray())
+                if (filled > 0) out.write(probe, 0, filled)
+                out.flush()
+                return
+            }
+            // 大响应走 HTTP/1.1 分块流式传输，避免整片视频 readBytes() 撑爆 :spider 进程内存
+            val head = StringBuilder("HTTP/1.1 $code OK\r\nContent-Type: $mime\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n")
+            filteredHeaders?.forEach { (k, v) -> head.append("$k: $v\r\n") }
+            out.write(head.append("\r\n").toString().toByteArray())
+            val writeChunk: (ByteArray, Int, Int) -> Unit = { buf, off, len ->
+                out.write(("${len.toString(16)}\r\n").toByteArray())
+                out.write(buf, off, len)
+                out.write("\r\n".toByteArray())
+            }
+            writeChunk(probe, 0, filled)
+            val tail = ByteArray(64 * 1024)
+            tail[0] = next.toByte()
+            val extra = stream.read(tail, 1, tail.size - 1)
+            writeChunk(tail, 0, if (extra > 0) extra + 1 else 1)
+            while (true) {
+                val n = stream.read(tail)
+                if (n < 0) break
+                if (n > 0) writeChunk(tail, 0, n)
+            }
+            out.write("0\r\n\r\n".toByteArray())
+            out.flush()
+        }
     }
 }

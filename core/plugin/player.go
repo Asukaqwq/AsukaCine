@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"linplayer/core/bus"
@@ -123,6 +124,30 @@ observeProp 订阅一个 mpv 属性。
 ☠ 值没变就不回调:不去重的话一个 4Hz 的订阅每秒四次把插件叫醒,
   而插件多半只想知道「变了」。
 */
+func scalarEqual(a, b any) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	switch x := a.(type) {
+	case string:
+		y, ok := b.(string)
+		return ok && x == y
+	case bool:
+		y, ok := b.(bool)
+		return ok && x == y
+	case float64:
+		y, ok := b.(float64)
+		return ok && x == y
+	case int:
+		y, ok := b.(int)
+		return ok && x == y
+	case int64:
+		y, ok := b.(int64)
+		return ok && x == y
+	}
+	return fmt.Sprint(a) == fmt.Sprint(b)
+}
+
 func observeProp(prop string, hz float64, cb func(any)) (func(), error) {
 	if hz <= 0 {
 		hz = 4
@@ -134,16 +159,25 @@ func observeProp(prop string, hz float64, cb func(any)) (func(), error) {
 		var last any
 		var seen bool
 		var badOnce bool
+		var idleTicks int
 		for {
 			select {
 			case <-stop:
 				return
 			case <-t.C:
+				evMu.Lock()
+				active := evLast.started && !evLast.paused && !evLast.eof
+				evMu.Unlock()
+				if !active && seen {
+					idleTicks++
+					if idleTicks%4 != 0 {
+						continue
+					}
+				} else {
+					idleTicks = 0
+				}
 				out, err := bus.Invoke(context.Background(), "player.mpvGet", map[string]any{"name": prop})
 				if err != nil {
-					/* 属性名拼错时每一轮都会错。上一版直接 continue,表现是
-					   「订阅了但从不回调」—— 插件作者会以为是这个属性没变化。
-					   头一次就说出来,之后不刷屏(播放没起来时也会错)。 */
 					if !badOnce {
 						badOnce = true
 						bus.Logf("warn", "插件订阅的 mpv 属性 %s 读不到:%v", prop, err)
@@ -153,7 +187,7 @@ func observeProp(prop string, hz float64, cb func(any)) (func(), error) {
 				badOnce = false
 				m, _ := out.(map[string]any)
 				v := m["value"]
-				if seen && fmt.Sprint(v) == fmt.Sprint(last) {
+				if seen && scalarEqual(v, last) {
 					continue
 				}
 				last, seen = v, true
@@ -161,13 +195,9 @@ func observeProp(prop string, hz float64, cb func(any)) (func(), error) {
 			}
 		}
 	}()
-	var once bool
+	var once sync.Once
 	return func() {
-		if once {
-			return
-		}
-		once = true
-		close(stop)
+		once.Do(func() { close(stop) })
 	}, nil
 }
 

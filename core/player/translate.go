@@ -646,20 +646,30 @@ func runTranslationJob(ctx context.Context, myGen uint64, trackID int, mediaTitl
 		}
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
+		var lastEmitDone int = -1
+		var lastEmitEnd float64 = -1
+		var lastEmitState string
 
 		for {
 			curEnd := maxCoveredEnd(covered, ext.CachedEndSec)
-			aiTrans.mu.Lock()
-			if aiTrans.gen == myGen {
-				aiTrans.status.State = "translating"
-				aiTrans.status.Done = len(allTrans)
-				aiTrans.status.Total = countTranslatableCues(doc)
-				aiTrans.status.Partial = true
-				aiTrans.status.CachedEndSec = curEnd
-				aiTrans.status.Message = fmt.Sprintf("已翻译 %d 句（覆盖至 %s），随播放/缓冲自动续译中…", len(allTrans), formatClockSec(curEnd))
+			doneNow := len(allTrans)
+			shouldEmit := lastEmitState != "translating" || doneNow != lastEmitDone || math.Abs(curEnd-lastEmitEnd) >= 1.0
+			if shouldEmit {
+				lastEmitState = "translating"
+				lastEmitDone = doneNow
+				lastEmitEnd = curEnd
+				aiTrans.mu.Lock()
+				if aiTrans.gen == myGen {
+					aiTrans.status.State = "translating"
+					aiTrans.status.Done = doneNow
+					aiTrans.status.Total = countTranslatableCues(doc)
+					aiTrans.status.Partial = true
+					aiTrans.status.CachedEndSec = curEnd
+					aiTrans.status.Message = fmt.Sprintf("已翻译 %d 句（覆盖至 %s），随播放/缓冲自动续译中…", doneNow, formatClockSec(curEnd))
+				}
+				aiTrans.mu.Unlock()
+				aiTrans.emitStatus()
 			}
-			aiTrans.mu.Unlock()
-			aiTrans.emitStatus()
 
 			select {
 			case <-ctx.Done():

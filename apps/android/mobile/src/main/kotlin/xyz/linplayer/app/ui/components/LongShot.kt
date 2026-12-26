@@ -16,7 +16,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import xyz.linplayer.app.core.Logs
 import xyz.linplayer.app.ui.player.Shot
 
@@ -92,19 +94,31 @@ object LongShot {
             // 先回到顶:从半路开始截出来的长图缺开头,而用户不会注意到自己滚过
             frame(); st.scrollBy(-Int.MAX_VALUE.toFloat()); frame()
 
-            val frames = mutableListOf<Bitmap>()
+            val slices = mutableListOf<Bitmap>()
             val deltas = mutableListOf<Int>()
-            frames.add(grab(root, w, h))
+            slices.add(grab(root, w, h))
             repeat(MAX_SCREENS - 1) {
                 val moved = st.scrollBy(h.toFloat()).toInt()
                 if (moved <= 0) return@repeat
                 frame()
                 deltas.add(moved)
-                frames.add(grab(root, w, h))
+                val full = grab(root, w, h)
+                // 只裁留底部真正滚动出来的 moved 行并立刻释放整屏位图，避免 12 屏堆满内存
+                if (moved < h) {
+                    val strip = Bitmap.createBitmap(full, 0, h - moved, w, moved)
+                    full.recycle()
+                    slices.add(strip)
+                } else {
+                    slices.add(full)
+                }
             }
-            return runCatching { stitch(activity, frames, w, h, deltas) }
-                .onFailure { Logs.e(TAG, "拼长图失败: " + it) }
-                .getOrNull()
+            val appCtx = activity.applicationContext
+            return runCatching {
+                withContext(Dispatchers.IO) { stitch(appCtx, slices, w, h, deltas) }
+            }.onFailure {
+                slices.forEach { if (!it.isRecycled) it.recycle() }
+                Logs.e(TAG, "拼长图失败: " + it)
+            }.getOrNull()
         } finally {
             capturing.value = false
         }
@@ -123,22 +137,29 @@ object LongShot {
     }
 
     private fun stitch(
-        activity: Activity, frames: List<Bitmap>, w: Int, h: Int, deltas: List<Int>,
+        ctx: android.content.Context, frames: List<Bitmap>, w: Int, h: Int, deltas: List<Int>,
     ): String {
         val slices = longShotSlices(h, deltas)
         val out = Bitmap.createBitmap(w, longShotHeight(h, deltas), Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
-        slices.forEachIndexed { i, s ->
-            val src = frames.getOrNull(i) ?: return@forEachIndexed
-            c.drawBitmap(src,
-                Rect(0, s.srcTop, w, s.srcTop + s.height),
-                Rect(0, s.dstTop, w, s.dstTop + s.height), null)
+        try {
+            slices.forEachIndexed { i, s ->
+                val src = frames.getOrNull(i) ?: return@forEachIndexed
+                if (src.isRecycled) return@forEachIndexed
+                val srcTop = if (i == 0 || src.height >= h) s.srcTop else 0
+                val copyH = s.height.coerceAtMost(src.height - srcTop).coerceAtLeast(0)
+                if (copyH > 0) {
+                    c.drawBitmap(src,
+                        Rect(0, srcTop, w, srcTop + copyH),
+                        Rect(0, s.dstTop, w, s.dstTop + copyH), null)
+                }
+                src.recycle()
+            }
+            return Shot.save(ctx, out)
+        } finally {
+            frames.forEach { if (!it.isRecycled) it.recycle() }
+            if (!out.isRecycled) out.recycle()
         }
-        // 画完就放:一屏 10MB,十二屏攒着不放的话拼图那一刻正好是内存峰值
-        frames.forEach { it.recycle() }
-        val where = Shot.save(activity, out)
-        out.recycle()
-        return where
     }
 }
 

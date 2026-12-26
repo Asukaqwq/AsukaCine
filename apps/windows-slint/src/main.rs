@@ -2215,12 +2215,14 @@ fn main() -> Result<()> {
     settings::load(&ctx, LP_VERSION);
     search::load_history(&ctx);
 
-    // 离线下载实时进度轮询（仅在主窗可见、下载页停留、非播放态且存在活跃任务时按 800ms 轮询，空闲/托盘零开销）
+    // 离线下载实时进度轮询（后台原子过滤非下载页/最小化/托盘态，空闲零 UI 唤醒）
     {
         let c = ctx.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_millis(800));
             if !c.main_visible.load(std::sync::atomic::Ordering::Relaxed)
+                || win_chrome::is_main_minimized()
+                || !pages::is_downloads_route()
                 || !downloads::has_active_tasks()
             {
                 continue;
@@ -2230,19 +2232,22 @@ fn main() -> Result<()> {
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     if ui.get_current_route().as_str() == "downloads" && !ui.get_playing_active() {
-                        downloads::refresh(&c2);
+                        downloads::refresh_poll(&c2);
                     }
                 }
             });
         });
     }
 
-    // 自动轮播首页 Hero(每 8 秒轻柔切换,仅在主窗可见、首页且未播放时)
+    // 自动轮播首页 Hero（每 8 秒轻柔切换，后台过滤非首页/最小化/托盘态，避免触发不可见动画）
     {
         let c = ctx.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_secs(8));
-            if !c.main_visible.load(std::sync::atomic::Ordering::Relaxed) {
+            if !c.main_visible.load(std::sync::atomic::Ordering::Relaxed)
+                || win_chrome::is_main_minimized()
+                || !pages::is_home_route()
+            {
                 continue;
             }
             let ui_weak = c.ui.clone();
@@ -2250,6 +2255,7 @@ fn main() -> Result<()> {
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     if c2.main_visible.load(std::sync::atomic::Ordering::Relaxed)
+                        && !win_chrome::is_main_minimized()
                         && ui.get_current_route().as_str() == "home"
                         && !ui.get_playing_active()
                         && ui.get_home_hero_count() > 1

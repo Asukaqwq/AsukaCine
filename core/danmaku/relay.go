@@ -31,6 +31,8 @@ type relayPoint struct {
 	episodeNo int64
 }
 
+const relayTabMax = 1024
+
 var (
 	relayMu  sync.Mutex
 	relayTab = map[string]relayPoint{}
@@ -83,6 +85,9 @@ func relayRemember(in *MatchInput, c *MatchCandidate) {
 		return // 这个源的 id 加不了,记了也没用
 	}
 	relayMu.Lock()
+	if len(relayTab) >= relayTabMax {
+		clear(relayTab)
+	}
 	relayTab[key] = relayPoint{
 		sourceID: c.SourceID, animeID: c.AnimeID, title: c.AnimeTitle,
 		episodeID: c.EpisodeID, episodeNo: *in.EpisodeNo,

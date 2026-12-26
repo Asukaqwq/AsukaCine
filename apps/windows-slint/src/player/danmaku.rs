@@ -92,10 +92,17 @@ impl DanmakuLayout {
         Some(layout)
     }
 
-    /// 取出当前时刻 `now` 可见的弹幕及归一化位置(x_px, y_px, item)。
-    pub fn active_at(&self, now: f64, viewport_w: f64, viewport_h: f64) -> Vec<(f64, f64, &DanmakuItem)> {
+    /// 取出当前时刻 `now` 可见的弹幕及归一化位置(x_px, y_px, item)，复用输出缓冲以降低高频堆分配。
+    pub fn active_at_into<'a>(
+        &'a self,
+        now: f64,
+        viewport_w: f64,
+        viewport_h: f64,
+        out: &mut Vec<(f64, f64, &'a DanmakuItem)>,
+    ) {
+        out.clear();
         if self.items.is_empty() || viewport_w <= 0.0 || viewport_h <= 0.0 {
-            return Vec::new();
+            return;
         }
         let max_dur = self.roll_seconds.max(self.fix_seconds);
         let start_t = now - max_dur;
@@ -103,7 +110,6 @@ impl DanmakuLayout {
 
         let sx = viewport_w / self.res_x.max(1.0);
         let sy = viewport_h / self.res_y.max(1.0);
-        let mut out = Vec::new();
         for item in &self.items[idx..] {
             if item.time > now {
                 break;
@@ -139,6 +145,12 @@ impl DanmakuLayout {
                 _ => {}
             }
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn active_at(&self, now: f64, viewport_w: f64, viewport_h: f64) -> Vec<(f64, f64, &DanmakuItem)> {
+        let mut out = Vec::new();
+        self.active_at_into(now, viewport_w, viewport_h, &mut out);
         out
     }
 }

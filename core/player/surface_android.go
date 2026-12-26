@@ -130,6 +130,7 @@ func SetSurface(kind int32, handle int64, width, height int32) int32 {
 		C.free(unsafe.Pointer(ck))
 		surfWid = handle
 		surfReady.Store(true)
+		wakeStatus()
 		bus.Logf("info", "surface 已热切 %dx%d (vo=%s)", width, height, nextVo)
 		return 0
 	}
@@ -152,6 +153,7 @@ func SetSurface(kind int32, handle int64, width, height int32) int32 {
 	}
 	surfWid = handle
 	surfReady.Store(true)
+	wakeStatus()
 	bus.Logf("info", "surface 已绑定 %dx%d (vo=%s)", width, height, voName)
 	return 0
 }

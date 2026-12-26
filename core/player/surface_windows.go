@@ -151,6 +151,7 @@ func SetSurface(kind int32, handle int64, width, height int32) int32 {
 		}
 		surfWid = handle
 		surfReady.Store(true)
+		wakeStatus()
 		bus.Logf("info", "Windows 原生表面已首次绑定 hwnd=%d (%dx%d, vo=%s)", handle, width, height, vo)
 		return 0
 	}
@@ -190,6 +191,7 @@ func SetSurface(kind int32, handle int64, width, height int32) int32 {
 	}
 	surfWid = handle
 	surfReady.Store(true)
+	wakeStatus()
 	bus.Logf("info", "Windows 原生表面已绑定 hwnd=%d (%dx%d, vo=%s)", handle, width, height, vo)
 	return 0
 }

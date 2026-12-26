@@ -46,9 +46,6 @@ func onPlayerStatus(raw json.RawMessage) {
 		return
 	}
 	now := playerSnapshot{itemID: s.ItemID, paused: s.Paused, eof: s.EOF, buffering: s.Buffering}
-	// 形状由定义源说了算(见 nowplaying.go):item / positionSec / durationSec
-	np := nowPlaying(s.ItemID, s.Position, s.Duration)
-	np["paused"] = s.Paused
 
 	evMu.Lock()
 	prev := evLast
@@ -58,12 +55,30 @@ func onPlayerStatus(raw json.RawMessage) {
 	evLast = now
 	evMu.Unlock()
 
+	startedNow := now.started && !prev.started
+	epChanged := now.started && prev.started && now.itemID != prev.itemID
+	stoppedNow := !now.started && prev.started
+	pauseChanged := now.started && prev.started && now.paused != prev.paused
+	eofNow := now.started && prev.started && now.eof && !prev.eof
+	bufChanged := now.started && prev.started && now.buffering != prev.buffering
+
+	if !startedNow && !epChanged && !stoppedNow && !pauseChanged && !eofNow && !bufChanged {
+		return
+	}
+
+	var np map[string]any
+	if startedNow || epChanged || pauseChanged {
+		// 形状由定义源说了算(见 nowplaying.go):item / positionSec / durationSec
+		np = nowPlaying(s.ItemID, s.Position, s.Duration)
+		np["paused"] = s.Paused
+	}
+
 	switch {
-	case now.started && !prev.started:
+	case startedNow:
 		rt.EmitAppEvent("player.start", np)
-	case now.started && prev.started && now.itemID != prev.itemID:
+	case epChanged:
 		rt.EmitAppEvent("player.episodeChange", np)
-	case !now.started && prev.started:
+	case stoppedNow:
 		reason := "stop"
 		if prev.eof {
 			reason = "eof"
@@ -72,22 +87,20 @@ func onPlayerStatus(raw json.RawMessage) {
 		end["reason"] = reason
 		rt.EmitAppEvent("player.end", end)
 	}
-	if now.started && prev.started {
-		if now.paused != prev.paused {
-			if now.paused {
-				rt.EmitAppEvent("player.pause", np)
-			} else {
-				rt.EmitAppEvent("player.resume", np)
-			}
+	if pauseChanged {
+		if now.paused {
+			rt.EmitAppEvent("player.pause", np)
+		} else {
+			rt.EmitAppEvent("player.resume", np)
 		}
-		if now.eof && !prev.eof {
-			eof := nowPlaying(now.itemID, s.Position, s.Duration)
-			eof["reason"] = "eof"
-			rt.EmitAppEvent("player.end", eof)
-		}
-		if now.buffering != prev.buffering {
-			rt.EmitAppEvent("player.buffering", map[string]any{"buffering": now.buffering})
-		}
+	}
+	if eofNow {
+		eof := nowPlaying(now.itemID, s.Position, s.Duration)
+		eof["reason"] = "eof"
+		rt.EmitAppEvent("player.end", eof)
+	}
+	if bufChanged {
+		rt.EmitAppEvent("player.buffering", map[string]any{"buffering": now.buffering})
 	}
 }
 

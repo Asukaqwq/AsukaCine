@@ -37,7 +37,10 @@ var (
 
 // npTTL 条目信息的缓存时限。连看一部番时同一集会被问好几次(start / pause / resume),
 // 而这些字段在一次播放里不会变。
-const npTTL = 30 * time.Minute
+const (
+	npTTL    = 30 * time.Minute
+	npMaxLen = 256
+)
 
 // nowPlaying 组一条 NowPlaying。取不到条目详情时 item 只有 id ——
 // 少字段比少事件好:插件至少知道「在播这一条」。
@@ -62,8 +65,19 @@ func mediaItemOf(itemID string) map[string]any {
 	npMu.Unlock()
 
 	it := fetchMediaItem(itemID)
+	now := time.Now()
 	npMu.Lock()
-	npCache[itemID] = npItem{item: it, at: time.Now()}
+	if len(npCache) >= npMaxLen {
+		for k, v := range npCache {
+			if now.Sub(v.at) >= npTTL {
+				delete(npCache, k)
+			}
+		}
+		if len(npCache) >= npMaxLen {
+			clear(npCache)
+		}
+	}
+	npCache[itemID] = npItem{item: it, at: now}
 	npMu.Unlock()
 	return it
 }

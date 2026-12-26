@@ -206,23 +206,27 @@ pub fn ensure_loaded(ctx: &AppCtx) {
         .map(|ui| ui.get_home_hero_count() > 0 || ui.get_home_libraries().row_count() > 0)
         .unwrap_or(false);
     if already_loaded_for_server && has_ui_content {
+        super::set_active_route_kind("home");
         images::set_active_route("home");
-        // 若继续观看已超过 45 秒未更新，安排低优后台慢刷一次
+        // 将磁盘 metacache::get 读取与 JSON 解析挪到后台线程，避免 L1 驱逐时阻塞 UI 切页
         let resume_key = format!("{scope_id}|home:resume");
-        if let Some(hit) = metacache::get(&resume_key, HOME_RESUME_FRESH) {
-            if !hit.is_fresh {
-                let ctx_bg = ctx.clone();
-                let sess_bg = sess.clone();
-                let old_val = hit.value;
-                metacache::schedule_bg_refresh(resume_key.clone(), Duration::from_millis(350), move || {
+        let ctx_bg = ctx.clone();
+        let sess_bg = sess.clone();
+        std::thread::spawn(move || {
+            let hit = metacache::get(&resume_key, HOME_RESUME_FRESH);
+            let need_refresh = hit.as_ref().map(|h| !h.is_fresh).unwrap_or(false);
+            if need_refresh {
+                let old_val = hit.map(|h| h.value).unwrap_or(Value::Null);
+                let rk2 = resume_key.clone();
+                metacache::schedule_bg_refresh(resume_key, Duration::from_millis(350), move || {
                     let fresh = fetch_resume_combined(&ctx_bg, &sess_bg);
-                    metacache::put(&resume_key, fresh.clone());
+                    metacache::put(&rk2, fresh.clone());
                     if fresh != old_val {
                         render_resume_value(&ctx_bg, &sess_bg, &fresh);
                     }
                 });
             }
-        }
+        });
         return;
     }
     load(ctx);

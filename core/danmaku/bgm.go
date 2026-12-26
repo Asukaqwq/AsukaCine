@@ -50,6 +50,8 @@ func BgmSubjectID(s string) int64 {
 	return id
 }
 
+const bgmNamesMax = 512
+
 var (
 	bgmMu    sync.Mutex
 	bgmNames = map[int64][]string{}
@@ -72,22 +74,28 @@ func BgmTitles(ctx context.Context, id int64) []string {
 	}
 	bgmMu.Unlock()
 
-	names := fetchBgmTitles(ctx, id)
+	names, ok := fetchBgmTitles(ctx, id)
+	if !ok {
+		return nil
+	}
 	bgmMu.Lock()
+	if len(bgmNames) >= bgmNamesMax {
+		clear(bgmNames)
+	}
 	bgmNames[id] = names
 	bgmMu.Unlock()
 	return names
 }
 
-func fetchBgmTitles(ctx context.Context, id int64) []string {
+func fetchBgmTitles(ctx context.Context, id int64) ([]string, bool) {
 	u := fmt.Sprintf("%s/v0/subjects/%d", bgmAPIBase, id)
 	b, code, err := httpx.GetJSON(ctx, httpx.Client(), u, http.Header{})
 	if err != nil || code != 200 {
-		return nil
+		return nil, false
 	}
 	var j map[string]any
 	if json.Unmarshal(b, &j) != nil {
-		return nil
+		return nil, false
 	}
 	out := []string{}
 	for _, k := range []string{"name", "name_cn"} {
@@ -95,7 +103,7 @@ func fetchBgmTitles(ctx context.Context, id int64) []string {
 			out = append(out, strings.TrimSpace(s))
 		}
 	}
-	return out
+	return out, true
 }
 
 // withBgmTitles 把 bgmid 换来的名字并进匹配输入。

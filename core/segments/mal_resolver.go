@@ -36,6 +36,8 @@ type malMemEntry struct {
 	fetchedAt time.Time
 }
 
+const malCacheMax = 1024
+
 var (
 	malMu     sync.Mutex
 	malCache  = map[string]malMemEntry{}
@@ -140,6 +142,9 @@ func queryARM(ctx context.Context, kind, id string) ([]string, bool) {
 					}
 					if time.Since(info.ModTime()) < ttl {
 						malMu.Lock()
+						if len(malCache) >= malCacheMax {
+							clear(malCache)
+						}
 						malCache[cacheKey] = malMemEntry{ids: de.IDs, fetchedAt: info.ModTime()}
 						malMu.Unlock()
 						return de.IDs, true
@@ -193,6 +198,9 @@ func queryARM(ctx context.Context, kind, id string) ([]string, bool) {
 func saveMALCache(cacheKey, diskPath string, ids []string) {
 	now := time.Now()
 	malMu.Lock()
+	if len(malCache) >= malCacheMax {
+		clear(malCache)
+	}
 	malCache[cacheKey] = malMemEntry{ids: ids, fetchedAt: now}
 	malMu.Unlock()
 	if diskPath == "" {

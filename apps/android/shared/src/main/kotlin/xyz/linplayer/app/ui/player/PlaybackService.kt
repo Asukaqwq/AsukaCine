@@ -542,6 +542,7 @@ class PlaybackService : Service() {
         @Volatile private var lastExtTitle: String = ""
         @Volatile private var lastExtPaused: Boolean = false
         @Volatile private var lastExtDurMs: Long = -1L
+        @Volatile private var lastExtPosMs: Long = -1L
         @Volatile private var lastExtDispatchMs: Long = 0L
         @Volatile private var mpvTitleOverride: String = ""
         @Volatile private var pendingArtKey: String = ""
@@ -564,10 +565,12 @@ class PlaybackService : Service() {
         fun updateExternalState(title: String, paused: Boolean, posMs: Long, durationMs: Long = 0L) {
             val nowMs = SystemClock.elapsedRealtime()
             val changed = title != lastExtTitle || paused != lastExtPaused || durationMs != lastExtDurMs
+            if (paused && !changed && posMs == lastExtPosMs) return
             if (!changed && nowMs - lastExtDispatchMs < 1000L) return
             lastExtTitle = title
             lastExtPaused = paused
             lastExtDurMs = durationMs
+            lastExtPosMs = posMs
             lastExtDispatchMs = nowMs
             instance?.let { svc ->
                 svc.scope.launch { svc.updateSessionAndNoti(title, paused, posMs, durationMs) }
@@ -631,6 +634,7 @@ class PlaybackService : Service() {
             inBackground = false
             lastExtTitle = ""
             lastExtDurMs = -1L
+            lastExtPosMs = -1L
             lastExtDispatchMs = 0L
             mpvTitleOverride = ""
             pendingArtKey = ""

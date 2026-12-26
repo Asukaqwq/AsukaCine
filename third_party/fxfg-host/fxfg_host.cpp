@@ -59,6 +59,16 @@ struct ImportedAhb {
     uint32_t height = 0;
 };
 
+struct AhbCacheEntry {
+    uint64_t key = 0;
+    AHardwareBuffer *ahbRef = nullptr; // 仅 API < 31 无法取 getId 时持引用防地址复用
+    ImportedAhb imp{};
+    uint64_t lastUse = 0;
+};
+
+using AhbGetIdFn = int (*)(const AHardwareBuffer *, uint64_t *);
+constexpr size_t kAhbCacheMax = 8;
+
 struct FrameSlot {
     VkImage inputCopy = VK_NULL_HANDLE;
     VkDeviceMemory inputCopyMem = VK_NULL_HANDLE;
@@ -134,6 +144,10 @@ struct HostState {
     std::vector<VkSemaphore> renderSems;
     VkSemaphore acquireSem = VK_NULL_HANDLE;
     bool swapOutOfDate = false;
+    AhbGetIdFn pAhbGetId = nullptr;
+    bool ahbGetIdResolved = false;
+    std::vector<AhbCacheEntry> ahbCache;
+    uint64_t ahbCacheTick = 0;
 
     ANativeWindow *curWin = nullptr;
     uint32_t curW = 0, curH = 0;
@@ -198,6 +212,7 @@ struct HostState {
     std::condition_variable presentCv;
     std::deque<int> presentQueue;
     bool presentStop = false;
+    std::atomic<bool> surfaceDirty{false};
 
     void setDiag(const std::string &s) {
         std::lock_guard<std::mutex> lk(statMu);
@@ -360,6 +375,12 @@ void destroyVulkanObjects() {
             std::lock_guard<std::mutex> qlk(g.queueMu);
             vkDeviceWaitIdle(g.device);
         }
+        for (auto &e : g.ahbCache) {
+            if (e.imp.memory) vkFreeMemory(g.device, e.imp.memory, nullptr);
+            if (e.imp.image) vkDestroyImage(g.device, e.imp.image, nullptr);
+            if (e.ahbRef) AHardwareBuffer_release(e.ahbRef);
+        }
+        g.ahbCache.clear();
         for (auto &slot : g.slots) {
             for (uint32_t i = 0; i < kMaxOutputs; ++i) {
                 if (slot.outputs[i]) vkDestroyImage(g.device, slot.outputs[i], nullptr);
@@ -874,6 +895,79 @@ void destroyImported(ImportedAhb &imp) {
     imp = {};
 }
 
+uint64_t ahbCacheKey(AHardwareBuffer *ahb, bool &usedId) {
+    if (!g.ahbGetIdResolved) {
+        g.ahbGetIdResolved = true;
+        g.pAhbGetId = reinterpret_cast<AhbGetIdFn>(dlsym(RTLD_DEFAULT, "AHardwareBuffer_getId"));
+    }
+    if (g.pAhbGetId) {
+        uint64_t id = 0;
+        if (g.pAhbGetId(ahb, &id) == 0 && id != 0) {
+            usedId = true;
+            return id;
+        }
+    }
+    usedId = false;
+    return reinterpret_cast<uint64_t>(ahb);
+}
+
+// 复用 ImageReader 5 缓冲环的 Vulkan 外部内存导入结果，避免每帧重复 vkCreateImage/vkAllocateMemory/vkDestroyImage。
+bool acquireImportedAhb(AHardwareBuffer *ahb, ImportedAhb &out) {
+    out = {};
+    if (!ahb || !g.pGetAhbProps) return false;
+    AHardwareBuffer_Desc desc{};
+    AHardwareBuffer_describe(ahb, &desc);
+    bool usedId = false;
+    uint64_t key = ahbCacheKey(ahb, usedId);
+
+    for (auto &e : g.ahbCache) {
+        if (e.key == key && e.imp.width == desc.width && e.imp.height == desc.height) {
+            e.lastUse = ++g.ahbCacheTick;
+            out = e.imp;
+            g.lastAhbW = desc.width;
+            g.lastAhbH = desc.height;
+            return true;
+        }
+    }
+    // 淘汰前确保 hash 与 cmdA 均已空闲（调用方已等待 fenceA）
+    if (g.fenceHashInFlight && !waitFence(g.fenceHash, g.fenceHashInFlight)) {
+        return false;
+    }
+    // 同 key 但尺寸改变，先释放旧条目
+    for (auto it = g.ahbCache.begin(); it != g.ahbCache.end(); ) {
+        if (it->key == key) {
+            destroyImported(it->imp);
+            if (it->ahbRef) AHardwareBuffer_release(it->ahbRef);
+            it = g.ahbCache.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    ImportedAhb fresh;
+    if (!importAhb(ahb, fresh)) return false;
+
+    if (g.ahbCache.size() >= kAhbCacheMax) {
+        auto victim = std::min_element(g.ahbCache.begin(), g.ahbCache.end(),
+            [](const AhbCacheEntry &a, const AhbCacheEntry &b) { return a.lastUse < b.lastUse; });
+        if (victim != g.ahbCache.end()) {
+            destroyImported(victim->imp);
+            if (victim->ahbRef) AHardwareBuffer_release(victim->ahbRef);
+            g.ahbCache.erase(victim);
+        }
+    }
+    AhbCacheEntry entry{};
+    entry.key = key;
+    if (!usedId) {
+        AHardwareBuffer_acquire(ahb);
+        entry.ahbRef = ahb;
+    }
+    entry.imp = fresh;
+    entry.lastUse = ++g.ahbCacheTick;
+    g.ahbCache.push_back(entry);
+    out = fresh;
+    return true;
+}
+
 bool presentImage(VkImage src, bool srcIsOutput) {
     if (g.deviceLost.load()) return false;
     // 若上一帧 fenceB 尚未完成，绝不复位 cmdB / fenceB
@@ -987,7 +1081,7 @@ bool presentImage(VkImage src, bool srcIsOutput) {
     } else if (pr != VK_SUCCESS) {
         LOGW("vkQueuePresentKHR rc=%d", (int)pr);
     }
-    if (!waitFence(g.fenceB, g.fenceBInFlight)) return false;
+    // 入口处的 waitFence(g.fenceB) 已保证上一帧 cmdB 完成后才会复用，此处无需末尾同步等待 GPU
     if (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) {
         g.postedCount.fetch_add(1);
         return true;
@@ -1164,7 +1258,7 @@ void processFrame(Frame f) {
         return;
     }
     ImportedAhb imp;
-    if (!importAhb(f.ahb, imp)) {
+    if (!acquireImportedAhb(f.ahb, imp)) {
         releaseFrame(f);
         return;
     }
@@ -1179,7 +1273,6 @@ void processFrame(Frame f) {
                 g.haveSourceTs = true;
                 g.lastSourceTs = f.timestampNs;
             }
-            destroyImported(imp);
             releaseFrame(f);
             return;
         }
@@ -1187,7 +1280,6 @@ void processFrame(Frame f) {
 
     int slotIdx = acquireSlot();
     if (slotIdx < 0) {
-        destroyImported(imp);
         releaseFrame(f);
         return;
     }
@@ -1211,7 +1303,6 @@ void processFrame(Frame f) {
     slot.serial = 0;
 
     if (vkResetCommandBuffer(g.cmdA, 0) != VK_SUCCESS) {
-        destroyImported(imp);
         releaseSlot(slotIdx);
         releaseFrame(f);
         return;
@@ -1219,7 +1310,6 @@ void processFrame(Frame f) {
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (vkBeginCommandBuffer(g.cmdA, &bi) != VK_SUCCESS) {
-        destroyImported(imp);
         releaseSlot(slotIdx);
         releaseFrame(f);
         return;
@@ -1308,7 +1398,6 @@ void processFrame(Frame f) {
 
     if (vkEndCommandBuffer(g.cmdA) != VK_SUCCESS) {
         if (recorded) g.api.cancel(g.stream, 0);
-        destroyImported(imp);
         releaseSlot(slotIdx);
         releaseFrame(f);
         return;
@@ -1339,7 +1428,9 @@ void processFrame(Frame f) {
             submitted = false;
             validMask = 0;
         } else if (submitted) {
-            for (int tries = 0; tries < 200; ++tries) {
+            int backoffMs = 1;
+            int waitedMs = 0;
+            for (;;) {
                 int32_t rr = g.api.retire(g.stream, 0);
                 if (rr == FXRT_OK) {
                     retired = true;
@@ -1350,7 +1441,10 @@ void processFrame(Frame f) {
                     validMask = 0;
                     break;
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (waitedMs >= 200) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(backoffMs));
+                waitedMs += backoffMs;
+                if (backoffMs < 4) backoffMs *= 2;
             }
         }
     } else {
@@ -1369,7 +1463,6 @@ void processFrame(Frame f) {
             g.fusionMs = t.fusionMs;
         }
     }
-    destroyImported(imp);
     releaseFrame(f);
 
     int64_t intervalNs = 16'666'667LL;
@@ -1396,8 +1489,9 @@ void presenterLoop() {
         int idx = -1;
         {
             std::unique_lock<std::mutex> lk(g.presentMu);
-            g.presentCv.wait_for(lk, std::chrono::milliseconds(20), [&] {
-                return g.presentStop || !g.presentQueue.empty();
+            g.presentCv.wait(lk, [&] {
+                return g.presentStop || !g.presentQueue.empty() ||
+                       g.surfaceDirty.load(std::memory_order_acquire);
             });
             if (g.presentStop) break;
             if (!g.presentQueue.empty()) {
@@ -1405,6 +1499,7 @@ void presenterLoop() {
                 g.presentQueue.pop_front();
             }
         }
+        g.surfaceDirty.store(false, std::memory_order_release);
         if (idx < 0) {
             applyPendingSurfaceIfNeeded();
             continue;
@@ -1672,6 +1767,7 @@ Java_xyz_linplayer_app_ui_player_FxfgNativeHost_setOutputSurface(
     }
     if (win) ANativeWindow_release(win);
     if (notify) {
+        g.surfaceDirty.store(true, std::memory_order_release);
         g.cv.notify_all();
         g.presentCv.notify_all();
     }
