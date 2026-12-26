@@ -1,6 +1,6 @@
 [package]
 name = "linplayer-win"
-version = "2.2.3"
+version = "2.2.4"
 edition = "2024"
 license = "AGPL-3.0-only"
 
