@@ -1,7 +1,7 @@
 # AsukaMod_LinPlayer
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v2.3.0-2563EB?style=flat" alt="Version">
+  <img src="https://img.shields.io/badge/Version-v2.3.1-2563EB?style=flat" alt="Version">
   <img src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white" alt="Go">
   <img src="https://img.shields.io/badge/Rust-Slint-DEA584?logo=rust&logoColor=white" alt="Rust + Slint">
   <img src="https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin + Compose">
