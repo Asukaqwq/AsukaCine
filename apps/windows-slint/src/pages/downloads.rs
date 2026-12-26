@@ -362,7 +362,7 @@ pub fn refresh(ctx: &AppCtx) {
 
                 let badge_text = if total_count > 1 {
                     if completed_count == total_count {
-                        format!("✓ {total_count} 集")
+                        format!("已完成 {total_count} 集")
                     } else {
                         format!("{completed_count}/{total_count}")
                     }

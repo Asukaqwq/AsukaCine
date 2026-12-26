@@ -2972,6 +2972,7 @@ pub fn download_asr_engine(ctx: &AppCtx, mode: String) {
     let mode_label = match mode.as_str() {
         "cpu" => "CPU 引擎",
         "gpu" => "GPU 引擎",
+        "ffmpeg" => "FFmpeg",
         _ => "CPU + GPU 双引擎",
     };
     let start_msg = format!("正在准备下载 {}…", mode_label);

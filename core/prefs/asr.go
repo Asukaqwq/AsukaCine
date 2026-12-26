@@ -105,8 +105,8 @@ func registerASRCommands() {
 	bus.Register("prefs.downloadAsrEngine", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		mode, _ := a["mode"].(string)
 		mode = strings.ToLower(strings.TrimSpace(mode))
-		if mode != "cpu" && mode != "gpu" && mode != "both" {
-			return nil, bus.NewErr(bus.EInvalid, "mode 仅支持 cpu / gpu / both")
+		if mode != "cpu" && mode != "gpu" && mode != "both" && mode != "ffmpeg" {
+			return nil, bus.NewErr(bus.EInvalid, "mode 仅支持 cpu / gpu / both / ffmpeg")
 		}
 		if !asrDownloadMu.TryLock() {
 			return nil, bus.NewErr(bus.EInvalid, "已有 ASR 下载任务正在进行，请稍候")
@@ -114,7 +114,7 @@ func registerASRCommands() {
 		defer asrDownloadMu.Unlock()
 
 		var lastPct int64 = -1
-		err := transcribe.DownloadEngine(ctx, mode, func(stage string, done, total int64) {
+		emitProgress := func(stage string, done, total int64) {
 			var pct int64
 			if total > 0 {
 				pct = done * 100 / total
@@ -130,7 +130,15 @@ func registerASRCommands() {
 					"percent": pct,
 				}, "")
 			}
-		})
+		}
+		var err error
+		if mode == "ffmpeg" {
+			_, err = transcribe.DownloadFFmpeg(ctx, func(done, total int64) {
+				emitProgress("下载 FFmpeg", done, total)
+			})
+		} else {
+			err = transcribe.DownloadEngine(ctx, mode, emitProgress)
+		}
 		if err != nil {
 			return nil, bus.NewErr(bus.EUpstream, "%v", err)
 		}

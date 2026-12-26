@@ -2230,7 +2230,7 @@ export component SettingsPage inherits Rectangle {
                                                 font-weight: 600;
                                             }
                                             Text {
-                                                text: (root.asr-has-cuda ? "CUDA " : "") + (root.asr-has-vulkan ? "Vulkan " : "") + (root.asr-ffmpeg-ready ? "FFmpeg✓" : "缺FFmpeg");
+                                                text: (root.asr-has-cuda ? "CUDA " : "") + (root.asr-has-vulkan ? "Vulkan " : "") + (root.asr-ffmpeg-ready ? "FFmpeg 就绪" : "缺 FFmpeg");
                                                 color: Theme.text-muted;
                                                 font-size: 12px;
                                             }
@@ -2260,6 +2260,12 @@ export component SettingsPage inherits Rectangle {
                                                 primary: (!root.asr-cpu-ready || !root.asr-gpu-ready) && root.asr-recommended-mode == "both";
                                                 enabled: !root.asr-downloading && (root.asr-has-vulkan || root.asr-has-cuda);
                                                 clicked => { root.download-asr-engine("both"); }
+                                            }
+                                            SettingActionBtn {
+                                                label: root.asr-ffmpeg-ready ? "重下 FFmpeg" : "下载 FFmpeg";
+                                                primary: !root.asr-ffmpeg-ready;
+                                                enabled: !root.asr-downloading;
+                                                clicked => { root.download-asr-engine("ffmpeg"); }
                                             }
                                         }
                                         if root.asr-downloading || root.asr-download-status != "": VerticalLayout {

@@ -2507,7 +2507,7 @@ export component PlayerOverlayWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: 6px;
                                         Text {
-                                            text: root.skip-section-expanded ? "▾" : "▸";
+                                            text: root.skip-section-expanded ? "−" : "+";
                                             color: #C7C7CC;
                                             font-size: 12px;
                                             font-weight: 700;
@@ -2673,7 +2673,7 @@ export component PlayerOverlayWindow inherits Window {
                                 { k: "M / F", v: "静音 / 全屏切换" },
                                 { k: "P / N", v: "上一集 / 下一集" },
                                 { k: "Enter", v: "跳过当前片头 / 片尾" },
-                                { k: "[ / ] / Backspace", v: "倍速 ∓0.25x / 重置 1.0x" },
+                                { k: "[ / ] / Backspace", v: "倍速 -/+0.25x / 重置 1.0x" },
                                 { k: "S / D", v: "截图 / 弹幕开关" },
                                 { k: "Tab / I", v: "显示 / 隐藏视频实时统计" },
                                 { k: "E / V / L / A / C", v: "选集 / 版本 / 线路 / 音轨 / 字幕" },
