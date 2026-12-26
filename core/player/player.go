@@ -900,6 +900,7 @@ func playFile(path string) error {
 
 // Close 关停 mpv。必须排在 GLUninit 之后。
 func Close() {
+	cancelSleepTimer()
 	flushPendingVolume()
 	mpvPlaying.Store(false)
 	drainStop.Store(true)

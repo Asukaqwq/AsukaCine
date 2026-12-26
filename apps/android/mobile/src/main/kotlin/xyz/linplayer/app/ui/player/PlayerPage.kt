@@ -412,6 +412,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var skipRefreshTick by remember(route.itemId) { mutableStateOf(0) }
     var skippedIntro by remember(route.itemId) { mutableStateOf(false) }
     var skippedOutro by remember(route.itemId) { mutableStateOf(false) }
+    var sleepTimerMode by remember { mutableStateOf("off") }
+    var sleepEpStoppedId by remember { mutableStateOf<String?>(null) }
 
     fun switchToEpisode(ep: xyz.linplayer.app.data.Item, markCurrentWatched: Boolean = false, toastMsg: String? = null) {
         if (switchingEpisode || ep.id == activeItemId) return
@@ -787,6 +789,14 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     LaunchedEffect(engine) {
         if (exo != null) return@LaunchedEffect
         app.core.events.collect { ev ->
+            if (ev.name == "player.sleepTimer") {
+                val o = ev.data as? JsonObject ?: return@collect
+                val kind = o.str("event")
+                val mode = o.str("mode") ?: "off"
+                sleepTimerMode = if (kind == "triggered") "off" else mode
+                if (kind == "triggered") app.toast("睡眠定时已到，已自动暂停", ToastKind.Ok)
+                return@collect
+            }
             if (ev.name != "player.status") return@collect
             if (switchingEpisode) return@collect
             val o = ev.data as? JsonObject
@@ -799,14 +809,25 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             paused = o.bool("paused")
             buffering = o.bool("buffering")
             /* ☠ 判播完必须读 eof —— keep-open 下 END_FILE 永远不发。
-               ★ 播完一集优先无缝连播下一集；只有没有下一集（电影或季终）才退出返回详情页。 */
+               ★ 播完一集优先无缝连播下一集；只有没有下一集（电影或季终）或开启「播完本集睡眠定时」才停止连播。 */
             if (o.bool("eof")) {
+                if (sleepEpStoppedId == activeItemId) return@collect
                 if (everMoved) {
-                    val nxt = if (xyz.linplayer.app.data.UiPrefs.mobileAutoNext.value) latestNextEp else null
-                    if (nxt != null) {
-                        switchToEpisode(nxt, markCurrentWatched = true, toastMsg = "即将播放下一集 · S${nxt.seasonNo ?: 1}E${nxt.episodeNo ?: 1}")
+                    if (sleepTimerMode == "episode") {
+                        sleepEpStoppedId = activeItemId
+                        sleepTimerMode = "off"
+                        scope.launch {
+                            runCatching { app.call("player.setPause", args("paused" to true)) }
+                            runCatching { app.call("player.setSleepTimer", args("mode" to "off")) }
+                        }
+                        app.toast("睡眠定时：本集已播完，已停止连播", ToastKind.Ok)
                     } else {
-                        leave()
+                        val nxt = if (xyz.linplayer.app.data.UiPrefs.mobileAutoNext.value) latestNextEp else null
+                        if (nxt != null) {
+                            switchToEpisode(nxt, markCurrentWatched = true, toastMsg = "即将播放下一集 · S${nxt.seasonNo ?: 1}E${nxt.episodeNo ?: 1}")
+                        } else {
+                            leave()
+                        }
                     }
                 } else {
                     failReason = failureDiag(app)
@@ -1111,8 +1132,10 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                         skippedOutro = true
                         if (skipAuto) {
                             val nxt = nextEp
-                            if (nxt != null) {
+                            if (nxt != null && sleepTimerMode != "episode") {
                                 switchToEpisode(nxt, markCurrentWatched = true, toastMsg = "已跳过片尾 · 播放下一集")
+                            } else if (nxt != null) {
+                                app.toast("睡眠定时：将在本集播完后自动停止", ToastKind.Ok)
                             } else {
                                 val targetPos = outro.endInclusive.coerceAtMost((duration - 0.5).coerceAtLeast(0.0))
                                 doSeek(targetPos, exact = true)
@@ -1650,6 +1673,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 },
                 showStats = showStats,
                 onToggleStats = { showStats = !showStats },
+                sleepTimerMode = sleepTimerMode,
+                onSleepTimerMode = { m -> sleepTimerMode = m },
                 onInterpChanged = { interpChangeTick++ },
                 onFit = { f ->
                     videoFit = f

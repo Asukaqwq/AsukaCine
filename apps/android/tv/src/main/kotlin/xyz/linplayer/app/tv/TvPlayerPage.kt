@@ -369,6 +369,10 @@ fun TvPlayerPage(r: TvRoute.Player) {
                 }
                 return@collect
             }
+            if (ev.name == "player.sleepTimer") {
+                if (ev.data.obj().str("event") == "triggered") app.toast("睡眠定时已到，已自动暂停")
+                return@collect
+            }
             if (ev.name != "player.status") return@collect
             val o = ev.data.obj()
             val p = o.dbl("position") ?: 0.0
@@ -402,7 +406,7 @@ fun TvPlayerPage(r: TvRoute.Player) {
         }
     }
     // 黑幕兜底:4 秒且不在缓冲 → 撤;12 秒无条件撤(状态事件发不出来时 buffering 停在初值 true)
-    LaunchedEffect(target) { delay(4000); if (!ui.buffering) ui.everMoved = true }
+    LaunchedEffect(target) { tvSleepStoppedId = null; delay(4000); if (!ui.buffering) ui.everMoved = true }
     LaunchedEffect(target) { delay(12_000); ui.everMoved = true }
     LaunchedEffect(ui.osd, ui.buffering) {
         if (!ui.osd && !ui.buffering) return@LaunchedEffect
@@ -965,9 +969,22 @@ fun TvPlayerPage(r: TvRoute.Player) {
 }
 
 /** 播完(`eof` 且时间走过):有下一集就出下一集卡,没有就退回去并 Toast。 */
+private var tvSleepStoppedId: String? = null
+
 private fun onFinished(app: AppState, ui: PlayerUi, target: TvRoute.Player, scope: kotlinx.coroutines.CoroutineScope, leave: () -> Unit) {
-    if (ui.next(target.itemId) != null) { ui.osd = false; ui.nextCard = true }
-    else { app.toast("播放完毕"); leave() }
+    if (tvSleepStoppedId == target.itemId) return
+    scope.launch {
+        val sm = runCatching { app.call("player.setSleepTimer") }.getOrNull().obj()?.str("mode") ?: "off"
+        if (sm == "episode") {
+            tvSleepStoppedId = target.itemId
+            runCatching { app.call("player.setPause", args("paused" to true)) }
+            runCatching { app.call("player.setSleepTimer", args("mode" to "off")) }
+            app.toast("睡眠定时：本集已播完，已停止连播")
+            return@launch
+        }
+        if (ui.next(target.itemId) != null) { ui.osd = false; ui.nextCard = true }
+        else { app.toast("播放完毕"); leave() }
+    }
 }
 
 private fun skipNow(ui: PlayerUi, target: TvRoute.Player, seek: (Double) -> Unit) {

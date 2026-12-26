@@ -152,6 +152,8 @@
 | [x] | `player.seek` | `seek` | `pos: f64, exact?: bool` | `Result<(), String>` | ✅ |
 | [x] | `player.setAspectRatio` | `set_aspect_ratio` | `ratio: String` | `Result<(), String>` | ✅ |
 | [x] | `player.setAudioDelay` | `set_audio_delay` | `secs: f64` | `Result<(), String>` | ✅ |
+| [x] | `player.setAudioEffects` | **新增** | `loudness_norm: Option<bool>, voice_boost: Option<bool>` | `{ loudness_norm: bool, voice_boost: bool }` | — | <!-- 按片源热切的轻量音效开关（响度均衡 + 人声增强）；不传字段时仅读回当前状态 -->
+| [x] | `player.setSleepTimer` | **新增** | `mode: Option<String>` | `{ mode: String, remaining_secs: i64 }` | — | <!-- 睡眠定时（off/15/30/60/episode）；不传或空字符串时仅查询状态，分钟定时末 5 秒淡出音量并暂停后恢复 -->
 | [x] | `player.setHwdec` | `set_hwdec` | `mode: String` | `Result<(), String>` | ✅ |
 | [x] | `player.setMpvConf` | `set_mpv_conf` | `text: String` | `Result<MpvConf, String>` | ❌ |
 | [x] | `player.setMute` | `set_mute` | `mute: bool` | `Result<(), String>` | ✅ |

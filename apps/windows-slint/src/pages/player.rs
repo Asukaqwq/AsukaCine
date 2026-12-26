@@ -38,6 +38,8 @@ struct PlaybackClock {
     speed: f64,
     pre_boost_speed: Option<f64>,
     audio_delay: f64,
+    audio_loudness_norm: bool,
+    audio_voice_boost: bool,
     sub_delay: f64,
     updated_at: Instant,
     viewport_w: f64,
@@ -69,6 +71,8 @@ struct PlaybackClock {
     seek_hud_until: Option<Instant>,
     volume_osd_until: Option<Instant>,
     eof_handled: bool,
+    sleep_timer_mode: String,
+    sleep_timer_deadline: Option<Instant>,
 }
 
 #[derive(Clone, Default)]
@@ -542,6 +546,8 @@ impl PlayerController {
                 speed: 1.0,
                 pre_boost_speed: None,
                 audio_delay: 0.0,
+                audio_loudness_norm: false,
+                audio_voice_boost: false,
                 sub_delay: 0.0,
                 updated_at: Instant::now(),
                 viewport_w: 1280.0,
@@ -573,6 +579,8 @@ impl PlayerController {
                 seek_hud_until: None,
                 volume_osd_until: None,
                 eof_handled: false,
+                sleep_timer_mode: "off".into(),
+                sleep_timer_deadline: None,
             })),
             active_item: Arc::new(RwLock::new(ActivePlayItem::default())),
             last_tracks: Arc::new(RwLock::new(Vec::new())),
@@ -1224,6 +1232,151 @@ impl PlayerController {
                 let c = ctx.clone();
                 std::thread::spawn(move || {
                     let _ = c.core.player_set_audio_delay(json!({ "secs": next }));
+                });
+            });
+        }
+        {
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_toggle_audio_loudness_norm(move |enabled| {
+                let prev = {
+                    let mut ck = ctrl_c.clock.lock().unwrap();
+                    let p = ck.audio_loudness_norm;
+                    ck.audio_loudness_norm = enabled;
+                    p
+                };
+                if let Some(ov) = ctrl_c.overlay.upgrade() {
+                    ov.set_audio_loudness_norm(enabled);
+                }
+                let c = ctx.clone();
+                let ctrl_err = Arc::clone(&ctrl_c);
+                std::thread::spawn(move || {
+                    if let Err(e) = c
+                        .core
+                        .player_set_audio_effects(json!({ "loudness_norm": enabled }))
+                    {
+                        {
+                            let mut ck = ctrl_err.clock.lock().unwrap();
+                            ck.audio_loudness_norm = prev;
+                        }
+                        let ov_w = ctrl_err.overlay.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ov) = ov_w.upgrade() {
+                                ov.set_audio_loudness_norm(prev);
+                            }
+                        });
+                        c.toast(e.advice(), true);
+                    }
+                });
+            });
+        }
+        {
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_toggle_audio_voice_boost(move |enabled| {
+                let prev = {
+                    let mut ck = ctrl_c.clock.lock().unwrap();
+                    let p = ck.audio_voice_boost;
+                    ck.audio_voice_boost = enabled;
+                    p
+                };
+                if let Some(ov) = ctrl_c.overlay.upgrade() {
+                    ov.set_audio_voice_boost(enabled);
+                }
+                let c = ctx.clone();
+                let ctrl_err = Arc::clone(&ctrl_c);
+                std::thread::spawn(move || {
+                    if let Err(e) = c
+                        .core
+                        .player_set_audio_effects(json!({ "voice_boost": enabled }))
+                    {
+                        {
+                            let mut ck = ctrl_err.clock.lock().unwrap();
+                            ck.audio_voice_boost = prev;
+                        }
+                        let ov_w = ctrl_err.overlay.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ov) = ov_w.upgrade() {
+                                ov.set_audio_voice_boost(prev);
+                            }
+                        });
+                        c.toast(e.advice(), true);
+                    }
+                });
+            });
+        }
+        {
+            let ctx = ctx.clone();
+            let ctrl_c = Arc::clone(&ctrl);
+            overlay.on_set_sleep_timer(move |mode| {
+                let mode_s = mode.to_string();
+                let (prev_mode, prev_deadline) = {
+                    let mut ck = ctrl_c.clock.lock().unwrap();
+                    let p = (ck.sleep_timer_mode.clone(), ck.sleep_timer_deadline);
+                    ck.sleep_timer_mode = mode_s.clone();
+                    ck.sleep_timer_deadline = match mode_s.as_str() {
+                        "15" => Some(Instant::now() + Duration::from_secs(15 * 60)),
+                        "30" => Some(Instant::now() + Duration::from_secs(30 * 60)),
+                        "60" => Some(Instant::now() + Duration::from_secs(60 * 60)),
+                        _ => None,
+                    };
+                    p
+                };
+                if let Some(ov) = ctrl_c.overlay.upgrade() {
+                    let txt = match mode_s.as_str() {
+                        "15" => "15:00".to_string(),
+                        "30" => "30:00".to_string(),
+                        "60" => "60:00".to_string(),
+                        "episode" => "播完本集".to_string(),
+                        _ => "关".to_string(),
+                    };
+                    ov.set_sleep_timer_mode(mode_s.clone().into());
+                    ov.set_sleep_timer_text(txt.into());
+                }
+                let c = ctx.clone();
+                let ctrl_err = Arc::clone(&ctrl_c);
+                let req_mode = mode_s.clone();
+                std::thread::spawn(move || {
+                    match c.core.player_set_sleep_timer(json!({ "mode": req_mode })) {
+                        Ok(res) => {
+                            let rem = res
+                                .get("remaining_secs")
+                                .and_then(Value::as_i64)
+                                .unwrap_or(0);
+                            let mut ck = ctrl_err.clock.lock().unwrap();
+                            ck.sleep_timer_mode = req_mode.clone();
+                            ck.sleep_timer_deadline = if rem > 0 {
+                                Some(Instant::now() + Duration::from_secs(rem as u64))
+                            } else {
+                                None
+                            };
+                        }
+                        Err(e) => {
+                            let txt = match prev_mode.as_str() {
+                                "episode" => "播完本集".to_string(),
+                                "off" => "关".to_string(),
+                                _ => prev_deadline
+                                    .map(|dl| {
+                                        let s = dl.saturating_duration_since(Instant::now()).as_secs();
+                                        format!("{:02}:{:02}", s / 60, s % 60)
+                                    })
+                                    .unwrap_or_else(|| "关".to_string()),
+                            };
+                            {
+                                let mut ck = ctrl_err.clock.lock().unwrap();
+                                ck.sleep_timer_mode = prev_mode.clone();
+                                ck.sleep_timer_deadline = prev_deadline;
+                            }
+                            let ov_w = ctrl_err.overlay.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ov) = ov_w.upgrade() {
+                                    ov.set_sleep_timer_mode(prev_mode.into());
+                                    ov.set_sleep_timer_text(txt.into());
+                                }
+                            });
+                            c.toast(e.advice(), true);
+                        }
+                    }
                 });
             });
         }
@@ -2294,6 +2447,47 @@ impl PlayerController {
                     }
                     return;
                 }
+                if ev.name == "player.sleepTimer" {
+                    let kind = str_field(&ev.data, "event");
+                    let mode = str_field(&ev.data, "mode");
+                    let rem = ev
+                        .data
+                        .get("remaining_secs")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    let eff_mode = if kind == "triggered" {
+                        "off".to_string()
+                    } else {
+                        mode.clone()
+                    };
+                    let txt = if eff_mode == "episode" {
+                        "播完本集".to_string()
+                    } else if rem > 0 {
+                        format!("{:02}:{:02}", rem / 60, rem % 60)
+                    } else {
+                        "关".to_string()
+                    };
+                    {
+                        let mut ck = ctrl_c.clock.lock().unwrap();
+                        ck.sleep_timer_mode = eff_mode.clone();
+                        ck.sleep_timer_deadline = if rem > 0 && eff_mode != "off" && eff_mode != "episode" {
+                            Some(Instant::now() + Duration::from_secs(rem as u64))
+                        } else {
+                            None
+                        };
+                    }
+                    let ov_w = ctrl_c.overlay.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ov) = ov_w.upgrade() {
+                            ov.set_sleep_timer_mode(eff_mode.into());
+                            ov.set_sleep_timer_text(txt.into());
+                        }
+                    });
+                    if kind == "triggered" {
+                        ctx_sub.toast("睡眠定时已到，已自动暂停", false);
+                    }
+                    return;
+                }
                 if ev.name != "player.status" {
                     return;
                 }
@@ -2471,6 +2665,27 @@ impl PlayerController {
                             if dur_unlocked {
                                 ctrl_sync.sync_skip_ui_to_overlay(&ov);
                             }
+                            let (smode, stxt) = {
+                                let ck = ctrl_sync.clock.lock().unwrap();
+                                let txt = match ck.sleep_timer_mode.as_str() {
+                                    "episode" => "播完本集".to_string(),
+                                    "15" | "30" | "60" => ck
+                                        .sleep_timer_deadline
+                                        .map(|dl| {
+                                            let s = dl.saturating_duration_since(Instant::now()).as_secs();
+                                            format!("{:02}:{:02}", s / 60, s % 60)
+                                        })
+                                        .unwrap_or_else(|| "00:00".to_string()),
+                                    _ => "关".to_string(),
+                                };
+                                (ck.sleep_timer_mode.clone(), txt)
+                            };
+                            if ov.get_sleep_timer_mode().as_str() != smode {
+                                ov.set_sleep_timer_mode(smode.into());
+                            }
+                            if ov.get_sleep_timer_text().as_str() != stxt {
+                                ov.set_sleep_timer_text(stxt.into());
+                            }
                         }
                     });
                 }
@@ -2502,7 +2717,28 @@ impl PlayerController {
                                 })));
                             }
                         }
-                        if let Some(nid) = next_id {
+                        let stop_after_ep = {
+                            let mut ck = ctrl_eof.clock.lock().unwrap();
+                            if ck.sleep_timer_mode == "episode" {
+                                ck.sleep_timer_mode = "off".into();
+                                ck.sleep_timer_deadline = None;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if stop_after_ep {
+                            let _ = c_eof.core.player_set_pause(json!({ "paused": true }));
+                            let _ = c_eof.core.player_set_sleep_timer(json!({ "mode": "off" }));
+                            let ov_w = ctrl_eof.overlay.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ov) = ov_w.upgrade() {
+                                    ov.set_sleep_timer_mode("off".into());
+                                    ov.set_sleep_timer_text("关".into());
+                                }
+                            });
+                            c_eof.toast("睡眠定时：本集已播完，已停止连播", false);
+                        } else if let Some(nid) = next_id {
                             let c2 = c_eof.clone();
                             let ctrl2 = Arc::clone(&ctrl_eof);
                             let _ = slint::invoke_from_event_loop(move || {
@@ -3250,6 +3486,8 @@ impl PlayerController {
             ck.speed = init_speed;
             ck.pre_boost_speed = None;
             ck.audio_delay = 0.0;
+            ck.audio_loudness_norm = false;
+            ck.audio_voice_boost = false;
             ck.sub_delay = 0.0;
             ck.intro_range = None;
             ck.outro_range = None;
@@ -3327,6 +3565,8 @@ impl PlayerController {
             ov.set_boost_active(false);
             ov.set_speed(init_speed as f32);
             ov.set_audio_delay_text("+0.0s".into());
+            ov.set_audio_loudness_norm(false);
+            ov.set_audio_voice_boost(false);
             ov.set_sub_delay_text("+0.0s".into());
             ov.set_sub_scale(init_sub_scale);
             ov.set_sub_position(init_sub_pos);
@@ -3904,6 +4144,13 @@ impl PlayerController {
                 });
             }
             SkipAction::NextEpisodeOutro => {
+                if is_auto {
+                    let is_ep_sleep = self.clock.lock().unwrap().sleep_timer_mode == "episode";
+                    if is_ep_sleep {
+                        ctx.toast("睡眠定时：将在本集播完后自动停止", false);
+                        return;
+                    }
+                }
                 let (cur_id, next_id) = {
                     let act = self.active_item.read().unwrap();
                     let nid = act
@@ -6216,6 +6463,8 @@ mod tests {
             speed: 1.0,
             pre_boost_speed: None,
             audio_delay: 0.0,
+            audio_loudness_norm: false,
+            audio_voice_boost: false,
             sub_delay: 0.0,
             updated_at: t0,
             viewport_w: 1280.0,
@@ -6247,6 +6496,8 @@ mod tests {
             seek_hud_until: None,
             volume_osd_until: None,
             eof_handled: false,
+            sleep_timer_mode: "off".into(),
+            sleep_timer_deadline: None,
         };
         let idle = t0 + Duration::from_millis(CURSOR_AUTO_HIDE_MS + 10);
         let soon = t0 + Duration::from_millis(CURSOR_AUTO_HIDE_MS - 10);

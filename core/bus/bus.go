@@ -257,6 +257,8 @@ var fastCommands = map[string]bool{
 	"player.setVolume":             true,
 	"player.setSpeed":              true,
 	"player.seek":                  true,
+	"player.setAudioEffects":       true,
+	"player.setSleepTimer":         true,
 	"player.opts":                  true,
 	"player.setDisplayHz":          true,
 	"system.ping":                  true,

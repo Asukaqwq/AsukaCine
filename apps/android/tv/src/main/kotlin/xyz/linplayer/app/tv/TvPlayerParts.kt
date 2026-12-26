@@ -431,8 +431,18 @@ private fun BoxScope.TrackPanel(kind: String, app: AppState, scope: CoroutineSco
     val isSub = kind == "sub"
     var level by remember { mutableIntStateOf(0) }
     var delaySecs by remember { mutableStateOf<Double?>(null) }
+    var loudnessNorm by remember { mutableStateOf(false) }
+    var voiceBoost by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        if (exo == null) { refreshTracks(app, ui); delaySecs = mpvDouble(app, if (isSub) "sub-delay" else "audio-delay") ?: 0.0 }
+        if (exo == null) {
+            refreshTracks(app, ui)
+            delaySecs = mpvDouble(app, if (isSub) "sub-delay" else "audio-delay") ?: 0.0
+            if (!isSub) {
+                val fx = runCatching { app.call("player.setAudioEffects") }.getOrNull().obj()
+                loudnessNorm = fx?.bool("loudness_norm") == true
+                voiceBoost = fx?.bool("voice_boost") == true
+            }
+        }
         if (isSub && !SubStyle.loaded.value) SubStyle.load(app)
     }
     val t = tvType
@@ -507,6 +517,25 @@ private fun BoxScope.TrackPanel(kind: String, app: AppState, scope: CoroutineSco
                 val v = Math.round((dv + d * 0.1) * 10) / 10.0
                 delaySecs = v
                 scope.launch { runCatching { app.call(if (isSub) "player.setSubDelay" else "player.setAudioDelay", args("secs" to v)) } }
+            })
+        }
+        if (!isSub && exo == null) {
+            PanelGroup("音效")
+            PanelItem("响度均衡", switch = loudnessNorm, onClick = {
+                val next = !loudnessNorm
+                loudnessNorm = next
+                scope.launch {
+                    runCatching { app.call("player.setAudioEffects", args("loudness_norm" to next)) }
+                        .onFailure { loudnessNorm = !next; app.report(it) }
+                }
+            })
+            PanelItem("人声增强", switch = voiceBoost, onClick = {
+                val next = !voiceBoost
+                voiceBoost = next
+                scope.launch {
+                    runCatching { app.call("player.setAudioEffects", args("voice_boost" to next)) }
+                        .onFailure { voiceBoost = !next; app.report(it) }
+                }
             })
         }
     }
@@ -731,7 +760,12 @@ private fun BoxScope.MorePanel(
     // 带 › 的项把当前值写在右边:不写的话,得点进二级才知道现在是哪一档
     var shaderName by remember { mutableStateOf<String?>(null) }
     var lineName by remember { mutableStateOf<String?>(null) }
+    var sleepMode by remember { mutableStateOf("off") }
     LaunchedEffect(Unit) {
+        if (exo == null) launch {
+            val st = runCatching { app.call("player.setSleepTimer") }.getOrNull().obj()
+            sleepMode = st?.str("mode") ?: "off"
+        }
         launch {
             val p = runCatching { app.call("player.getPlaybackPrefs") }.getOrNull().obj()
             skipIntro = p?.boolOrNull("skip_intro"); skipOutro = p?.boolOrNull("skip_outro")
@@ -764,6 +798,19 @@ private fun BoxScope.MorePanel(
         "line" -> LinePanel(app, scope, overlay, ui, back = back) { ctl.switchTo(target.copy(resumeAt = ui.position, fromStart = false)) }
         "speed" -> SpeedPanel(overlay, ui, ctl, back = back)
         "chapter" -> ChapterPanel(overlay, ui, ctl, back = back)
+        "sleep" -> TvSidePanel("睡眠定时", { overlay.close() }, back = back) {
+            listOf("off" to "关", "15" to "15 分钟", "30" to "30 分钟", "60" to "60 分钟", "episode" to "播完本集").forEach { (id, label) ->
+                PanelItem(label, selected = sleepMode == id, focused = sleepMode == id, onClick = {
+                    val prev = sleepMode
+                    sleepMode = id
+                    scope.launch {
+                        runCatching { app.call("player.setSleepTimer", args("mode" to id)) }
+                            .onFailure { sleepMode = prev; app.report(it) }
+                    }
+                    overlay.close()
+                })
+            }
+        }
         "info" -> PlaybackInfo(app, overlay, back = back, engine, ui)
         else -> TvSidePanel("更多", { overlay.close() }) {
             PanelGroup("画面")
@@ -774,6 +821,9 @@ private fun BoxScope.MorePanel(
             if (!local) PanelItem("线路", value = lineName, chevron = true, onClick = { level = "line" })
             PanelGroup("播放")
             PanelItem("倍速", value = "${ui.speed}x", chevron = true, onClick = { level = "speed" })
+            if (exo == null) PanelItem("睡眠定时", value = when (sleepMode) {
+                "15" -> "15 分钟"; "30" -> "30 分钟"; "60" -> "60 分钟"; "episode" -> "播完本集"; else -> "关"
+            }, chevron = true, onClick = { level = "sleep" })
             if (ui.chapters.isNotEmpty()) PanelItem("章节", chevron = true, onClick = { level = "chapter" })
             skipIntro?.let { on ->
                 PanelItem("跳过片头", switch = on, onClick = {

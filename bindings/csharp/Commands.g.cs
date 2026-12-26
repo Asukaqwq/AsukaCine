@@ -123,6 +123,8 @@ public static class LinPlayerCommandNames
         "player.seek",
         "player.setAspectRatio",
         "player.setAudioDelay",
+        "player.setAudioEffects",
+        "player.setSleepTimer",
         "player.setHwdec",
         "player.setMpvConf",
         "player.setMute",
@@ -538,7 +540,7 @@ public static class LinPlayerCommandsExtensions
     public static Task<JsonElement> AccountUpdateAccount(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("account.updateAccount", args, ct);
 
-    // ---- 播放器 · player.* (62 条) ----
+    // ---- 播放器 · player.* (64 条) ----
     public static Task<JsonElement> PlayerAddSubtitle(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("player.addSubtitle", args, ct);
     public static Task<JsonElement> PlayerChapterInfo(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
@@ -575,6 +577,10 @@ public static class LinPlayerCommandsExtensions
         => c.CallAsync("player.setAspectRatio", args, ct);
     public static Task<JsonElement> PlayerSetAudioDelay(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("player.setAudioDelay", args, ct);
+    public static Task<JsonElement> PlayerSetAudioEffects(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("player.setAudioEffects", args, ct);
+    public static Task<JsonElement> PlayerSetSleepTimer(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
+        => c.CallAsync("player.setSleepTimer", args, ct);
     public static Task<JsonElement> PlayerSetHwdec(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)
         => c.CallAsync("player.setHwdec", args, ct);
     public static Task<JsonElement> PlayerSetMpvConf(this ILinPlayerCommands c, object? args = null, CancellationToken ct = default)

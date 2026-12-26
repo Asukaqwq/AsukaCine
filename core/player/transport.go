@@ -22,7 +22,46 @@ var (
 	volSaveTimer *time.Timer
 	volSaveVal   float64
 	volSaveDirty bool
+
+	audioFxMu         sync.Mutex
+	audioLoudnessNorm bool
+	audioVoiceBoost   bool
 )
+
+// audioFilterVoice 温和提亮对白频段并轻削浑浊低中频（5.1/7.1 与 2.0 均安全有效）。
+const audioFilterVoice = "@lpvoice:lavfi=[equalizer=f=300:t=q:w=1.0:g=-1.5,equalizer=f=2200:t=q:w=1.2:g=3.5]"
+
+// audioFilterLoudnorm 轻度动态响度均衡（峰值留余量防削波、限制最大增益避免抬高底噪）。
+const audioFilterLoudnorm = "@lpnorm:lavfi=[dynaudnorm=f=150:g=15:p=0.92:m=4.0:s=12.0]"
+
+// buildAudioFilter 按顺序拼接音效滤镜：人声增强在前、响度均衡在后（利用 p=0.92 限幅防削波）。
+func buildAudioFilter(loudnessNorm, voiceBoost bool) string {
+	var parts []string
+	if voiceBoost {
+		parts = append(parts, audioFilterVoice)
+	}
+	if loudnessNorm {
+		parts = append(parts, audioFilterLoudnorm)
+	}
+	return strings.Join(parts, ",")
+}
+
+func applyAudioEffects(loudnessNorm, voiceBoost bool) {
+	if voiceBoost {
+		setProp("audio-normalize-downmix", "yes")
+	} else {
+		setProp("audio-normalize-downmix", "no")
+	}
+	setProp("af", buildAudioFilter(loudnessNorm, voiceBoost))
+}
+
+func resetAudioEffects() {
+	audioFxMu.Lock()
+	audioLoudnessNorm = false
+	audioVoiceBoost = false
+	audioFxMu.Unlock()
+	applyAudioEffects(false, false)
+}
 
 func scheduleSaveVolume(v float64) {
 	volSaveMu.Lock()
@@ -96,6 +135,7 @@ func registerTransport() {
 	})
 
 	bus.Register("player.stopPlayback", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+		cancelSleepTimer()
 		pos, _ := a["pos"].(float64)
 		fastExit, _ := a["fast_exit"].(bool)
 		s, err := sessionFrom(a)
@@ -177,6 +217,7 @@ func registerTransport() {
 			// mpv 支持超过 100 的软增益,上限给 130;再高就是失真了
 			return nil, bus.NewErr(bus.EInvalid, "音量只支持 0~130")
 		}
+		noteSleepManualVolume(v)
 		setProp("volume", strconv.FormatFloat(v, 'f', -1, 64))
 		persist := true
 		if pv, has := a["persist"].(bool); has {
@@ -246,6 +287,25 @@ func registerTransport() {
 		setProp("audio-delay", strconv.FormatFloat(v, 'f', 3, 64))
 		return map[string]any{"secs": v}, nil
 	})
+	bus.Register("player.setAudioEffects", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+		audioFxMu.Lock()
+		changed := false
+		if v, ok := a["loudness_norm"].(bool); ok {
+			audioLoudnessNorm = v
+			changed = true
+		}
+		if v, ok := a["voice_boost"].(bool); ok {
+			audioVoiceBoost = v
+			changed = true
+		}
+		ln, vb := audioLoudnessNorm, audioVoiceBoost
+		audioFxMu.Unlock()
+		if changed {
+			applyAudioEffects(ln, vb)
+		}
+		return map[string]any{"loudness_norm": ln, "voice_boost": vb}, nil
+	})
+	registerSleepTimerCommands()
 
 	// setTrack 切轨。kind = "audio" | "sub" | "video"。
 	bus.Register("player.setTrack", func(ctx context.Context, seq int64, a map[string]any) (any, error) {

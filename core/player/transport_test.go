@@ -99,6 +99,50 @@ func TestApplyPlaybackDefaults(t *testing.T) {
 	applyPlaybackDefaults(p, true, true)
 }
 
+func TestBuildAudioFilterAndReset(t *testing.T) {
+	if got := buildAudioFilter(false, false); got != "" {
+		t.Fatalf("both off should be empty, got %q", got)
+	}
+	if got := buildAudioFilter(true, false); got != audioFilterLoudnorm {
+		t.Fatalf("loudnorm only mismatch: %q", got)
+	}
+	if got := buildAudioFilter(false, true); got != audioFilterVoice {
+		t.Fatalf("voice boost only mismatch: %q", got)
+	}
+	both := buildAudioFilter(true, true)
+	if both != audioFilterVoice+","+audioFilterLoudnorm {
+		t.Fatalf("voice boost must precede loudnorm for peak limiting, got %q", both)
+	}
+	resetAudioEffects()
+	if audioLoudnessNorm || audioVoiceBoost {
+		t.Fatalf("resetAudioEffects should clear both flags")
+	}
+}
+
+func TestSleepTimerModesAndCancel(t *testing.T) {
+	if !validSleepMode("off") || !validSleepMode("15") || !validSleepMode("30") || !validSleepMode("60") || !validSleepMode("episode") {
+		t.Fatalf("expected all standard sleep modes valid")
+	}
+	if validSleepMode("99") {
+		t.Fatalf("unexpected valid mode 99")
+	}
+	m, rem := setSleepTimerMode("15")
+	if m != "15" || rem <= 890 || rem > 900 {
+		t.Fatalf("expected ~900s for 15m mode, got mode=%q rem=%d", m, rem)
+	}
+	m, rem = setSleepTimerMode("episode")
+	if m != "episode" || rem != 0 {
+		t.Fatalf("expected episode mode with 0 rem, got mode=%q rem=%d", m, rem)
+	}
+	cancelSleepTimer()
+	sleepMu.Lock()
+	gotMode, gotRem := sleepSnapshotLocked(sleepDeadline)
+	sleepMu.Unlock()
+	if gotMode != "off" || gotRem != 0 {
+		t.Fatalf("expected off after cancel, got mode=%q rem=%d", gotMode, gotRem)
+	}
+}
+
 func TestEffectiveHwdec(t *testing.T) {
 	base := config.DefaultPrefs()
 	cases := []struct {

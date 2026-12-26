@@ -113,6 +113,8 @@ object LinPlayerCommandNames {
         "player.seek",
         "player.setAspectRatio",
         "player.setAudioDelay",
+        "player.setAudioEffects",
+        "player.setSleepTimer",
         "player.setHwdec",
         "player.setMpvConf",
         "player.setMute",
@@ -526,7 +528,7 @@ suspend fun LinPlayerCommands.accountTestConnection(args: Map<String, Any?>? = n
 suspend fun LinPlayerCommands.accountUpdateAccount(args: Map<String, Any?>? = null): JsonElement =
     call("account.updateAccount", args)
 
-// ---- 播放器 · player.* (62 条) ----
+// ---- 播放器 · player.* (64 条) ----
 suspend fun LinPlayerCommands.playerAddSubtitle(args: Map<String, Any?>? = null): JsonElement =
     call("player.addSubtitle", args)
 suspend fun LinPlayerCommands.playerChapterInfo(args: Map<String, Any?>? = null): JsonElement =
@@ -563,6 +565,10 @@ suspend fun LinPlayerCommands.playerSetAspectRatio(args: Map<String, Any?>? = nu
     call("player.setAspectRatio", args)
 suspend fun LinPlayerCommands.playerSetAudioDelay(args: Map<String, Any?>? = null): JsonElement =
     call("player.setAudioDelay", args)
+suspend fun LinPlayerCommands.playerSetAudioEffects(args: Map<String, Any?>? = null): JsonElement =
+    call("player.setAudioEffects", args)
+suspend fun LinPlayerCommands.playerSetSleepTimer(args: Map<String, Any?>? = null): JsonElement =
+    call("player.setSleepTimer", args)
 suspend fun LinPlayerCommands.playerSetHwdec(args: Map<String, Any?>? = null): JsonElement =
     call("player.setHwdec", args)
 suspend fun LinPlayerCommands.playerSetMpvConf(args: Map<String, Any?>? = null): JsonElement =

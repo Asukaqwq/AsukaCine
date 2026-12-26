@@ -99,6 +99,8 @@ fun PlayerPanel(
     onSkipChanged: () -> Unit = {},
     showStats: Boolean = false,
     onToggleStats: () -> Unit = {},
+    sleepTimerMode: String = "off",
+    onSleepTimerMode: (String) -> Unit = {},
     onInterpChanged: () -> Unit = {},
     onClose: () -> Unit,
 ) {
@@ -209,11 +211,13 @@ fun PlayerPanel(
                                     displayHz = displayHz,
                                     activeVersionId = activeVersionId,
                                     showStats = showStats,
+                                    sleepTimerMode = sleepTimerMode,
                                     pluginPanels = pluginPanels,
                                     onFit = onFit,
                                     onPickVersion = onPickVersion,
                                     onSkipChanged = onSkipChanged,
                                     onToggleStats = onToggleStats,
+                                    onSleepTimerMode = onSleepTimerMode,
                                     onInterpChanged = onInterpChanged,
                                     onOpenPlugin = { pKind -> onOpen(pKind) },
                                 )
@@ -248,11 +252,13 @@ private fun VideoTabContent(
     displayHz: Float,
     activeVersionId: String?,
     showStats: Boolean,
+    sleepTimerMode: String,
     pluginPanels: List<xyz.linplayer.app.ui.plugin.PlayerSurfaceInfo>,
     onFit: (VideoFit) -> Unit,
     onPickVersion: (String) -> Unit,
     onSkipChanged: () -> Unit,
     onToggleStats: () -> Unit,
+    onSleepTimerMode: (String) -> Unit,
     onInterpChanged: () -> Unit,
     onOpenPlugin: (String) -> Unit,
 ) {
@@ -443,9 +449,72 @@ private fun VideoTabContent(
 
         item("div3") { DrawerLine() }
 
-        // 5) 视频实时统计开关
+        // 5) 视频实时统计开关 + 睡眠定时（末 5 秒淡出音量）
         item("stats") {
             VidHubSwitchRow("视频实时统计", showStats) { onToggleStats() }
+        }
+        item("sleep_timer") {
+            if (exo == null) {
+                var remSecs by remember { mutableStateOf(0L) }
+                LaunchedEffect(sleepTimerMode) {
+                    val r = runCatching { app.call("player.setSleepTimer") }.getOrNull().obj()
+                    val m = r?.str("mode") ?: "off"
+                    if (m != sleepTimerMode) onSleepTimerMode(m)
+                    remSecs = r?.dbl("remaining_secs")?.toLong() ?: 0L
+                    while (m in setOf("15", "30", "60") && remSecs > 0L) {
+                        kotlinx.coroutines.delay(1000L)
+                        remSecs = (remSecs - 1L).coerceAtLeast(0L)
+                    }
+                }
+                val label = when {
+                    sleepTimerMode == "episode" -> "播完本集"
+                    sleepTimerMode in setOf("15", "30", "60") && remSecs > 0L ->
+                        "%02d:%02d".format(remSecs / 60L, remSecs % 60L)
+                    sleepTimerMode in setOf("15", "30", "60") -> "${sleepTimerMode} 分钟"
+                    else -> "关"
+                }
+                val opts = listOf("off" to "关", "15" to "15m", "30" to "30m", "60" to "60m", "episode" to "本集完")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("睡眠定时（末 5 秒淡出）", color = Color.White.copy(alpha = 0.88f), fontSize = 13.5.sp)
+                        Text(label, color = if (sleepTimerMode != "off") VidHubGreen else Color.White.copy(alpha = 0.56f), fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        opts.forEach { (id, text) ->
+                            val selected = sleepTimerMode == id
+                            Box(
+                                Modifier.weight(1f)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) Color.White else Color.White.copy(alpha = 0.12f))
+                                    .pressable(onClick = {
+                                        val prev = sleepTimerMode
+                                        onSleepTimerMode(id)
+                                        scope.launch {
+                                            runCatching { app.call("player.setSleepTimer", args("mode" to id)) }
+                                                .onSuccess { res ->
+                                                    val r = res.obj()
+                                                    remSecs = r?.dbl("remaining_secs")?.toLong() ?: 0L
+                                                }
+                                                .onFailure { onSleepTimerMode(prev); app.report(it) }
+                                        }
+                                    }),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text,
+                                    color = if (selected) Color(0xFF0A0C12) else Color.White.copy(alpha = 0.9f),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text("睡眠定时仅 mpv 内核支持", color = Color.White.copy(alpha = 0.52f), fontSize = 12.sp)
+            }
         }
 
         // 6) 版本切换（多版本时显示，兼容 ExoPlayer 与 mpv 并保留当前进度）
@@ -676,6 +745,8 @@ private fun AudioTabContent(
     var options by remember(itemId) { mutableStateOf<List<Triple<String, String?, String>>>(emptyList()) }
     var current by remember(itemId) { mutableStateOf<String?>(null) }
     var loading by remember(itemId) { mutableStateOf(true) }
+    var loudnessNorm by remember(itemId) { mutableStateOf(false) }
+    var voiceBoost by remember(itemId) { mutableStateOf(false) }
 
     LaunchedEffect(itemId, exo) {
         loading = true
@@ -683,6 +754,9 @@ private fun AudioTabContent(
             options = exoTracks(exo, "audio")
             current = exoCurrent(exo, "audio")
         } else {
+            val fx = runCatching { app.call("player.setAudioEffects") }.getOrNull().obj()
+            loudnessNorm = fx?.bool("loudness_norm") == true
+            voiceBoost = fx?.bool("voice_boost") == true
             val t = runCatching { app.call("player.tracks") }.getOrNull()
             options = t.arr().mapNotNull {
                 val o = it.obj() ?: return@mapNotNull null
@@ -699,16 +773,50 @@ private fun AudioTabContent(
         loading = false
     }
 
-    when {
-        loading -> Dim3("正在加载音轨…")
-        options.isEmpty() -> Dim3("当前视频没有可切换的音轨")
-        else -> LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            items(options, key = { it.first }) { (id, badge, label) ->
-                DrawerOptionRow(label = label, badge = badge, selected = id == current) {
-                    current = id
-                    scope.launch {
-                        if (exo != null) runCatching { exoPick(exo, "audio", id) }.onFailure { app.report(it) }
-                        else runCatching { app.call("player.setTrack", args("kind" to "audio", "id" to id)) }.onFailure { app.report(it) }
+    Column(Modifier.fillMaxSize()) {
+        if (exo == null) {
+            VidHubSwitchRow("响度均衡（防炸耳）", loudnessNorm) { next ->
+                val prev = loudnessNorm
+                loudnessNorm = next
+                scope.launch {
+                    runCatching { app.call("player.setAudioEffects", args("loudness_norm" to next)) }
+                        .onFailure { loudnessNorm = prev; app.report(it) }
+                }
+            }
+            VidHubSwitchRow("人声增强（对白提亮）", voiceBoost) { next ->
+                val prev = voiceBoost
+                voiceBoost = next
+                scope.launch {
+                    runCatching { app.call("player.setAudioEffects", args("voice_boost" to next)) }
+                        .onFailure { voiceBoost = prev; app.report(it) }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            DrawerLine()
+            Spacer(Modifier.height(8.dp))
+        } else {
+            Text(
+                "响度均衡与人声增强仅 mpv 内核支持",
+                color = Color.White.copy(alpha = 0.55f),
+                fontSize = 12.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            DrawerLine()
+            Spacer(Modifier.height(8.dp))
+        }
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            when {
+                loading -> Dim3("正在加载音轨…")
+                options.isEmpty() -> Dim3("当前视频没有可切换的音轨")
+                else -> LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(options, key = { it.first }) { (id, badge, label) ->
+                        DrawerOptionRow(label = label, badge = badge, selected = id == current) {
+                            current = id
+                            scope.launch {
+                                if (exo != null) runCatching { exoPick(exo, "audio", id) }.onFailure { app.report(it) }
+                                else runCatching { app.call("player.setTrack", args("kind" to "audio", "id" to id)) }.onFailure { app.report(it) }
+                            }
+                        }
                     }
                 }
             }

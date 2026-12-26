@@ -93,6 +93,8 @@ pub const ALL_COMMANDS: &[&str] = &[
     "player.seek",
     "player.setAspectRatio",
     "player.setAudioDelay",
+    "player.setAudioEffects",
+    "player.setSleepTimer",
     "player.setHwdec",
     "player.setMpvConf",
     "player.setMute",
@@ -581,7 +583,7 @@ pub trait LinPlayerCommands {
         self.call("account.updateAccount", args)
     }
 
-    // ---- 播放器 · player.* (62 条) ----
+    // ---- 播放器 · player.* (64 条) ----
     fn player_add_subtitle(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("player.addSubtitle", args)
     }
@@ -635,6 +637,12 @@ pub trait LinPlayerCommands {
     }
     fn player_set_audio_delay(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("player.setAudioDelay", args)
+    }
+    fn player_set_audio_effects(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("player.setAudioEffects", args)
+    }
+    fn player_set_sleep_timer(&self, args: Value) -> Result<Value, Self::Error> {
+        self.call("player.setSleepTimer", args)
     }
     fn player_set_hwdec(&self, args: Value) -> Result<Value, Self::Error> {
         self.call("player.setHwdec", args)
