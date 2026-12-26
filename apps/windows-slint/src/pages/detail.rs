@@ -706,7 +706,13 @@ fn open_internal(
     ctx.detail_ep_page_idx
         .store(0, std::sync::atomic::Ordering::SeqCst);
     let detail_gen = images::begin_scope(Scope::Detail);
-    ctx.navigate("detail");
+    if preserve_scroll {
+        ctx.navigate("detail");
+    } else if !from_route.is_empty() {
+        ctx.navigate_push("detail");
+    } else {
+        ctx.navigate_pop("detail");
+    }
 
     // 取消上一次详情预热
     {

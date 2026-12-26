@@ -48,23 +48,99 @@ component WinControlBtn inherits Rectangle {
     in property <bool> is-close: false;
     callback clicked();
 
-    width: 34px;
-    height: 30px;
+    width: 42px;
+    height: 32px;
     border-radius: Theme.radius-xs;
     background: ta.pressed
-        ? (root.is-close ? #D70015 : Theme.surface-hover)
-        : (ta.has-hover ? (root.is-close ? #FF453A : Theme.surface-pill-h) : transparent);
+        ? (root.is-close ? #C42B1C : Theme.surface-hover)
+        : (ta.has-hover ? (root.is-close ? #E81123 : Theme.surface-pill-h) : transparent);
     animate background { duration: 110ms; }
 
     Image {
         source: root.icon;
         width: 12px;
         height: 12px;
-        x: 11px;
-        y: 9px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
         colorize: ta.has-hover && root.is-close
             ? #FFFFFF
             : (ta.has-hover ? Theme.text : Theme.text-secondary);
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Hills / Win11 Fluent NavigationView 侧边导航项（左侧 3px 强调色圆角指示条 + 柔和圆角选中底）
+component SidebarNavItem inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> active: false;
+    in property <bool> collapsed: false;
+    in property <bool> badge-dot: false;
+    in property <bool> compact: false;
+    callback clicked();
+
+    height: root.compact ? 32px : 38px;
+    border-radius: Theme.radius-sm;
+    background: root.active
+        ? Theme.accent-soft
+        : (ta.has-hover ? Theme.surface-pill : transparent);
+    animate background { duration: 110ms; }
+
+    if root.active && !root.collapsed: Rectangle {
+        x: 3px;
+        y: root.compact ? 8px : 11px;
+        width: 3px;
+        height: parent.height - (root.compact ? 16px : 22px);
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+
+    if root.collapsed: Image {
+        source: root.icon;
+        width: 16px;
+        height: 16px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        colorize: root.active ? Theme.accent : (ta.has-hover ? Theme.text : Theme.text-secondary);
+    }
+
+    if !root.collapsed: HorizontalLayout {
+        padding-left: root.compact ? 22px : 13px;
+        padding-right: 10px;
+        spacing: 11px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: root.compact ? 13px : 16px;
+                height: root.compact ? 13px : 16px;
+                colorize: root.active ? Theme.accent : (ta.has-hover ? Theme.text : Theme.text-secondary);
+            }
+        }
+        Text {
+            text: root.label;
+            color: root.active ? Theme.text : (ta.has-hover ? Theme.text : Theme.text-secondary);
+            font-size: root.compact ? 12px : 13px;
+            font-weight: root.active ? 600 : 400;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+    }
+
+    if root.badge-dot: Rectangle {
+        x: root.collapsed ? parent.width - 14px : parent.width - 16px;
+        y: 8px;
+        width: 7px;
+        height: 7px;
+        border-radius: 3.5px;
+        background: Theme.danger;
     }
 
     ta := TouchArea {
@@ -81,14 +157,28 @@ export component MainWindow inherits Window {
     min-width: 1024px;
     min-height: 640px;
     no-frame: true;
-    background: Theme.bg;
+    background: (Theme.mica-active && Theme.is-hills) ? transparent : Theme.bg;
     default-font-family: "Microsoft YaHei UI";
 
     // ── 窗口、主题、路由与全局浮层状态 ─────────────────────────────
     in-out property <string> current-route: "home";
     in-out property <float> page-opacity: 1.0;
+    in-out property <bool> nav-anim-flip: false;
+    in-out property <int> nav-anim-dir: 0; // 1 = 推入打开, -1 = 返回弹出, 0 = 同级切页
+    private property <float> nav-raw: root.nav-anim-flip ? 1.0 : 0.0;
+    animate nav-raw { duration: 240ms; easing: linear; }
+    private property <float> nav-p: root.nav-anim-flip ? root.nav-raw : (1.0 - root.nav-raw);
+    private property <float> nav-inv: 1.0 - root.nav-p;
+    private property <float> nav-ease: 1.0 - root.nav-inv * root.nav-inv * root.nav-inv * root.nav-inv;
+    private property <bool> nav-animating: !root.playing-active && root.nav-p < 0.999;
+    private property <length> page-shift-x: !root.nav-animating ? 0px
+        : (root.nav-anim-dir == 1 ? (1.0 - root.nav-ease) * 34px
+        : (root.nav-anim-dir == -1 ? -(1.0 - root.nav-ease) * 28px : 0px));
+    private property <length> page-shift-y: (!root.nav-animating || root.nav-anim-dir != 0) ? 0px
+        : (1.0 - root.nav-ease) * 14px;
+    private property <float> page-fade: root.nav-animating ? (0.14 + 0.86 * root.nav-ease) : 1.0;
     in-out property <bool> dark-theme: true;
-    in-out property <string> theme-preset: "dark";
+    in-out property <string> theme-preset: "hills-dark";
     in-out property <bool> is-maximized: false;
     in-out property <bool> has-server: false;
     in-out property <bool> is-uhd-server: false;
@@ -97,6 +187,11 @@ export component MainWindow inherits Window {
     in-out property <bool> playing-active: false;
     in-out property <bool> update-available-badge: false;
     private property <bool> server-menu-open: false;
+    in-out property <bool> sidebar-collapsed: false;
+    // 设置页自动切为极窄图标轨（参考图清爽三栏：56px 图标轨 | 232px 设置导航 | 宽敞内容区）
+    private property <bool> eff-collapsed: root.sidebar-collapsed || root.current-route == "settings";
+    private property <length> sidebar-w: root.playing-active ? 0px : (root.eff-collapsed ? 56px : 208px);
+    animate sidebar-w { duration: 200ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
     // 全局右键菜单 / Ctrl+K 搜索浮层 / Shift+? 快捷键一览 / ; 按键提示
     in-out property <bool> ctx-menu-open: false;
@@ -123,7 +218,9 @@ export component MainWindow inherits Window {
     in-out property <int> home-hero-count: 0;
     in-out property <int> home-hero-index: 0;
     in-out property <color> home-hero-tone: #161C28;
-    in-out property <color> home-hero-tone-light: #ECF0F8;
+    in-out property <color> home-hero-tone-mid: #121620;
+    in-out property <color> home-hero-tone-light: #E8EEF7;
+    in-out property <color> home-hero-tone-light-mid: #EFF2F7;
     in-out property <[ExternalRatingData]> home-hero-ratings;
     in-out property <[MediaItemData]> home-resume;
     in-out property <[LibraryViewData]> home-libraries;
@@ -479,6 +576,7 @@ export component MainWindow inherits Window {
     callback window-close();
     callback set-dark-theme(bool);
     callback set-theme-preset(string);
+    callback set-sidebar-collapsed(bool);
     callback global-shortcut(string);
     callback dispatch-key(string, bool, bool, bool, bool) -> bool;
     callback open-context-menu(string, string, string, float, float, bool);
@@ -823,11 +921,25 @@ export component MainWindow inherits Window {
             reject
         }
 
-        // ── 主内容容器（移除全窗 opacity saveLayer 离屏合成，切换路由 0 离屏开销秒切） ────
+        // ── 主内容容器（贴靠可折叠左侧边栏，Hills 模式下采用 Win11 NavigationView 微微圆角内嵌画布） ────
         Rectangle {
-            width: 100%;
-            height: 100%;
-            background: Theme.bg;
+            x: root.sidebar-w;
+            y: root.playing-active ? 0px : (Theme.is-hills ? Theme.topbar-h : 0px);
+            width: max(0px, parent.width - root.sidebar-w);
+            height: max(0px, parent.height - self.y);
+            border-top-left-radius: (Theme.is-hills && !root.playing-active && !root.is-maximized && root.current-route != "settings") ? 10px : 0px;
+            clip: !root.playing-active;
+            background: Theme.canvas-bg;
+            border-width: 0px;
+
+            // 页面切换过渡舞台（打开右滑推入 / 返回左滑退回 / 同级轻浮淡入，静止态 opacity=1.0 零 FBO 开销）
+            Rectangle {
+                x: root.page-shift-x;
+                y: root.page-shift-y;
+                width: 100%;
+                height: 100%;
+                opacity: root.page-fade;
+                background: transparent;
 
             // 首页常驻挂载（visible 控制显隐），切去其他页面再回到首页 0ms 秒显，保留 GPU 纹理与滚动位置，绝不重复加载
             HomePage {
@@ -847,7 +959,9 @@ export component MainWindow inherits Window {
                 hero-count: root.home-hero-count;
                 hero-index: root.home-hero-index;
                 hero-tone: root.home-hero-tone;
+                hero-tone-mid: root.home-hero-tone-mid;
                 hero-tone-light: root.home-hero-tone-light;
+                hero-tone-light-mid: root.home-hero-tone-light-mid;
                 hero-ratings: root.home-hero-ratings;
                 resume-items: root.home-resume;
                 libraries: root.home-libraries;
@@ -1530,23 +1644,161 @@ export component MainWindow inherits Window {
                 copy-diagnostics => { root.copy-diagnostics(); }
                 refresh-diagnostics => { root.refresh-diagnostics(); }
             }
+            }
         }
 
-        // ── 顶部窗口栏（统一实体底色 + 底部发丝线） ──
+        // ── 左侧可折叠导航边栏（Hills / Win11 NavigationView 风格） ──
         if !root.playing-active: Rectangle {
             x: 0;
             y: 0;
-            width: root.width;
-            height: Theme.topbar-h;
-            background: Theme.bg;
+            width: root.sidebar-w;
+            height: parent.height;
+            background: Theme.sidebar-bg;
+            clip: true;
 
+            if !Theme.is-hills: Rectangle {
+                x: parent.width - 1px;
+                y: 0;
+                width: 1px;
+                height: parent.height;
+                background: Theme.border-subtle;
+            }
+
+            // 顶区：应用 Logo + 名称（支持拖动窗口）
             Rectangle {
                 x: 0;
-                y: parent.height - 1px;
+                y: 0;
                 width: parent.width;
-                height: 1px;
-                background: Theme.border;
+                height: Theme.topbar-h;
+                background: transparent;
+
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                            root.server-menu-open = false;
+                            root.window-drag();
+                        }
+                    }
+                }
+
+                if root.eff-collapsed: Image {
+                    source: @image-url("../assets/logo.png");
+                    width: 22px;
+                    height: 22px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+
+                if !root.eff-collapsed: HorizontalLayout {
+                    x: 16px;
+                    y: 0;
+                    height: parent.height;
+                    spacing: 9px;
+                    alignment: start;
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: @image-url("../assets/logo.png");
+                            width: 20px;
+                            height: 20px;
+                        }
+                    }
+                    Text {
+                        text: "LinPlayer";
+                        color: Theme.text;
+                        font-size: 14px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
             }
+
+            // 主导航滚动区
+            Flickable {
+                x: 0;
+                y: Theme.topbar-h + 6px;
+                width: parent.width;
+                height: max(0px, parent.height - Theme.topbar-h - 104px);
+                content-height: nav-list.preferred-height;
+
+                nav-list := VerticalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 3px;
+
+                    SidebarNavItem { label: "首页"; icon: @image-url("icons/home.svg"); active: root.current-route == "home"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("home"); } }
+                    SidebarNavItem { label: "媒体库"; icon: @image-url("icons/library.svg"); active: root.current-route == "library" && root.library-active-view == ""; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("library"); } }
+                    if !root.eff-collapsed && root.library-visible-views.length > 0: VerticalLayout {
+                        spacing: 2px;
+                        for lv[idx] in root.library-visible-views: VerticalLayout {
+                            if idx < 6: SidebarNavItem {
+                                label: lv.name;
+                                icon: @image-url("icons/folder.svg");
+                                compact: true;
+                                active: root.current-route == "library" && root.library-active-view == lv.id;
+                                collapsed: false;
+                                clicked => { root.server-menu-open = false; root.open-library-from-home(lv.id); }
+                            }
+                        }
+                    }
+                    Rectangle { height: 6px; background: transparent; }
+                    SidebarNavItem { label: "探索"; icon: @image-url("icons/fire.svg"); active: root.current-route == "discover"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("discover"); } }
+                    SidebarNavItem { label: "收藏"; icon: @image-url("icons/heart.svg"); active: root.current-route == "favorites"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("favorites"); } }
+                    SidebarNavItem { label: "日历"; icon: @image-url("icons/list.svg"); active: root.current-route == "calendar"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("calendar"); } }
+                    SidebarNavItem { label: "聚合"; icon: @image-url("icons/layers.svg"); active: root.current-route == "aggregate"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("aggregate"); } }
+                    SidebarNavItem { label: "下载"; icon: @image-url("icons/download.svg"); active: root.current-route == "downloads"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("downloads"); } }
+                    if root.is-uhd-server: SidebarNavItem { label: "UHD"; icon: @image-url("icons/sparkles.svg"); active: root.current-route == "uhd"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("uhd"); } }
+                }
+            }
+
+            // 底区：设置 + 展开/收起按钮（参考图左下角清爽双图标）
+            Rectangle {
+                x: 8px;
+                y: parent.height - 92px;
+                width: max(0px, parent.width - 16px);
+                height: 1px;
+                background: Theme.border-subtle;
+            }
+
+            VerticalLayout {
+                x: 8px;
+                y: parent.height - 84px;
+                width: max(0px, parent.width - 16px);
+                spacing: 4px;
+
+                SidebarNavItem {
+                    label: "设置";
+                    icon: @image-url("icons/settings.svg");
+                    active: root.current-route == "settings";
+                    collapsed: root.eff-collapsed;
+                    badge-dot: root.update-available-badge;
+                    clicked => { root.server-menu-open = false; root.navigate("settings"); }
+                }
+
+                SidebarNavItem {
+                    label: "收起导航";
+                    icon: root.eff-collapsed ? @image-url("icons/chevron-right.svg") : @image-url("icons/chevron-left.svg");
+                    active: false;
+                    collapsed: root.eff-collapsed;
+                    clicked => {
+                        if root.current-route != "settings" {
+                            root.sidebar-collapsed = !root.sidebar-collapsed;
+                            root.set-sidebar-collapsed(root.sidebar-collapsed);
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── 顶部 Win11 标题栏（带半透明云母暗幕保证高可读，右上角集成服务器快切） ──
+        if !root.playing-active: Rectangle {
+            x: root.sidebar-w;
+            y: 0;
+            width: max(0px, root.width - root.sidebar-w);
+            height: Theme.topbar-h;
+            background: Theme.titlebar-bg;
 
             TouchArea {
                 width: 100%;
@@ -1559,252 +1811,156 @@ export component MainWindow inherits Window {
                 }
             }
 
-            HorizontalLayout {
-                x: 20px;
+            // 左区：详情页返回按钮 / 页面标题（统一轻描边磨砂样式）
+            top-left-bar := HorizontalLayout {
+                x: 16px;
                 y: 0;
                 width: self.preferred-width;
                 height: parent.height;
-                spacing: 10px;
+                spacing: 8px;
                 alignment: start;
-
-                // 非详情页展示应用图标与名称；详情页直接将统一矩形圆角返回键放在此位置
-                if root.current-route != "detail": Rectangle {
-                    width: self.preferred-width;
-                    height: 36px;
-                    y: 11px;
-                    background: transparent;
-                    HorizontalLayout {
-                        spacing: 9px;
-                        alignment: start;
-                        VerticalLayout {
-                            alignment: center;
-                            Image {
-                                source: @image-url("../assets/logo.png");
-                                width: 22px;
-                                height: 22px;
-                            }
-                        }
-                        Text {
-                            text: "LinPlayer";
-                            color: Theme.text;
-                            font-size: 15.5px;
-                            font-weight: 800;
-                            vertical-alignment: center;
-                        }
-                    }
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.server-menu-open = false; root.navigate("home"); }
-                    }
-                }
 
                 if root.current-route == "detail": VerticalLayout {
                     alignment: center;
                     Rectangle {
-                        height: 34px;
+                        height: 30px;
                         width: top-back-row.preferred-width;
-                        border-radius: 8px;
-                        background: top-back-ta.pressed
-                            ? Theme.surface-hover
-                            : (top-back-ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill);
-                        border-width: 1px;
-                        border-color: top-back-ta.has-hover ? Theme.border-strong : Theme.border;
-                        animate background { duration: Theme.dur-fast; }
-                        animate border-color { duration: Theme.dur-fast; }
-
+                        border-radius: 15px;
+                        background: top-back-ta.pressed ? Theme.surface-hover : (top-back-ta.has-hover ? Theme.surface-pill-h : transparent);
+                        border-width: 0px;
+                        animate background { duration: 110ms; }
                         top-back-row := HorizontalLayout {
-                            padding-left: 11px;
-                            padding-right: 13px;
+                            padding-left: 8px;
+                            padding-right: 11px;
                             spacing: 6px;
                             alignment: center;
-                            VerticalLayout {
-                                alignment: center;
-                                Image {
-                                    source: @image-url("icons/back.svg");
-                                    width: 14px;
-                                    height: 14px;
-                                    colorize: Theme.text;
-                                }
-                            }
-                            Text {
-                                text: "返回";
-                                color: Theme.text;
-                                font-size: 13px;
+                            VerticalLayout { alignment: center; Image { source: @image-url("icons/back.svg"); width: 13px; height: 13px; colorize: top-back-ta.has-hover ? Theme.text : Theme.text-secondary; } }
+                            Text { text: "返回"; color: top-back-ta.has-hover ? Theme.text : Theme.text-secondary; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+                        }
+                        top-back-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.server-menu-open = false; root.detail-back(); }
+                        }
+                    }
+                }
+
+                if root.current-route != "detail": Text {
+                    text: root.current-route == "home" ? "首页"
+                        : root.current-route == "library" ? (root.library-active-name != "" ? root.library-active-name : "媒体库")
+                        : root.current-route == "discover" ? "探索"
+                        : root.current-route == "favorites" ? "收藏"
+                        : root.current-route == "calendar" ? "日历"
+                        : root.current-route == "aggregate" ? "聚合"
+                        : root.current-route == "downloads" ? "下载"
+                        : root.current-route == "servers" ? "服务器"
+                        : root.current-route == "plugins" ? "插件"
+                        : root.current-route == "search" ? "搜索"
+                        : root.current-route == "uhd" ? "UHD"
+                        : root.current-route == "settings" ? "设置"
+                        : "";
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+
+            // 中区：按整窗几何真居中（宽窗严格对齐窗口正中，窄窗自动避让左右区绝不重叠）
+            top-search := Rectangle {
+                width: clamp(200px, root.width * 0.24, 340px);
+                height: 30px;
+                x: clamp(
+                    (root.width - self.width) / 2 - root.sidebar-w,
+                    top-left-bar.preferred-width + 28px,
+                    max(top-left-bar.preferred-width + 28px, parent.width - top-right-bar.preferred-width - 24px - self.width)
+                );
+                y: (parent.height - self.height) / 2;
+                border-radius: 15px;
+                background: ts-ta.has-hover ? Theme.surface-hover : Theme.surface-pill;
+                border-width: 0px;
+                animate background { duration: 110ms; }
+
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 7px;
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            alignment: center;
+                            Image { source: @image-url("icons/search.svg"); width: 13px; height: 13px; colorize: Theme.text-secondary; }
+                        }
+                        Text {
+                            text: "搜索影片、剧集或演员...";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 20px;
+                            width: kbd-t.preferred-width + 10px;
+                            border-radius: 4px;
+                            background: Theme.surface-pill;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            kbd-t := Text {
+                                text: "Ctrl+K";
+                                color: Theme.text-muted;
+                                font-size: 10px;
                                 font-weight: 600;
+                                horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
                         }
-
-                        top-back-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.server-menu-open = false;
-                                root.detail-back();
-                            }
-                        }
                     }
+                }
+
+                ts-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.server-menu-open = false; root.quick-search-open = true; }
                 }
             }
 
-            // 中区: 7 项独立顶级导航坞（首页/媒体库/探索/收藏/日历/聚合/下载）
-            // 带显性滑动高光胶囊 + 底部滑动光条，切页数据加载延后 90ms 避免动画卡顿
-            nav-dock := Rectangle {
-                property <int> nav-idx:
-                    root.current-route == "home" ? 0 :
-                    root.current-route == "library" ? 1 :
-                    root.current-route == "discover" ? 2 :
-                    root.current-route == "favorites" ? 3 :
-                    root.current-route == "calendar" ? 4 :
-                    root.current-route == "aggregate" ? 5 :
-                    root.current-route == "downloads" ? 6 :
-                    (root.is-uhd-server && root.current-route == "uhd") ? 7 : -1;
-                property <length> tab-w: 58px;
-
-                x: max(136px, min((parent.width - self.width) / 2, parent.width - top-right-bar.width - 28px - self.width));
-                y: 9px;
-                height: 40px;
-                width: 8px + (root.is-uhd-server ? 8 : 7) * self.tab-w;
-                border-radius: Theme.radius-pill;
-                background: Theme.surface-card;
-                border-width: 1px;
-                border-color: Theme.border;
-                drop-shadow-blur: 10px;
-                drop-shadow-color: Theme.shadow-card;
-
-                // 主滑动高亮胶囊（去掉移动中每帧重算的 drop-shadow-blur，保持 320ms 丝滑过渡）
-                Rectangle {
-                    x: 4px + max(0, nav-dock.nav-idx) * nav-dock.tab-w;
-                    y: 4px;
-                    width: nav-dock.tab-w;
-                    height: 32px;
-                    border-radius: Theme.radius-pill;
-                    background: Theme.primary-bg;
-                    opacity: nav-dock.nav-idx >= 0 ? 1.0 : 0.0;
-                    animate x { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-                    animate opacity { duration: 180ms; }
-                }
-
-                for item[idx] in [
-                    { label: "首页", route: "home" },
-                    { label: "媒体库", route: "library" },
-                    { label: "探索", route: "discover" },
-                    { label: "收藏", route: "favorites" },
-                    { label: "日历", route: "calendar" },
-                    { label: "聚合", route: "aggregate" },
-                    { label: "下载", route: "downloads" },
-                ]: Rectangle {
-                    x: 4px + idx * nav-dock.tab-w;
-                    y: 4px;
-                    width: nav-dock.tab-w;
-                    height: 32px;
-                    border-radius: Theme.radius-pill;
-                    background: idx != nav-dock.nav-idx && nav-ta.has-hover ? Theme.surface-pill-h : transparent;
-                    animate background { duration: Theme.dur-fast; }
-
-                    Text {
-                        text: item.label;
-                        color: idx == nav-dock.nav-idx ? Theme.primary-text : (nav-ta.has-hover ? Theme.text : Theme.text-secondary);
-                        font-size: 13px;
-                        font-weight: idx == nav-dock.nav-idx ? 700 : 500;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        width: 100%;
-                        height: 100%;
-                        animate color { duration: 220ms; }
-                    }
-
-                    nav-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.server-menu-open = false;
-                            root.navigate(item.route);
-                        }
-                    }
-                }
-
-                if root.is-uhd-server: Rectangle {
-                    x: 4px + 7 * nav-dock.tab-w;
-                    y: 4px;
-                    width: nav-dock.tab-w;
-                    height: 32px;
-                    border-radius: Theme.radius-pill;
-                    background: 7 != nav-dock.nav-idx && uhd-nav-ta.has-hover ? Theme.surface-pill-h : transparent;
-                    animate background { duration: Theme.dur-fast; }
-
-                    Text {
-                        text: "UHD";
-                        color: 7 == nav-dock.nav-idx ? Theme.primary-text : (uhd-nav-ta.has-hover ? Theme.text : Theme.text-secondary);
-                        font-size: 13px;
-                        font-weight: 7 == nav-dock.nav-idx ? 700 : 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        width: 100%;
-                        height: 100%;
-                        animate color { duration: 220ms; }
-                    }
-
-                    uhd-nav-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.server-menu-open = false;
-                            root.navigate("uhd");
-                        }
-                    }
-                }
-            }
-
-            // 右区: 搜索(Ctrl+K) + 刷新 + 服务器快切 + 深浅主题 + 设置(带更新圆点) + 窗口控制
+            // 右区：服务器快切胶囊 + 刷新 + 明暗主题 + Win11 窗口控制按钮
             top-right-bar := HorizontalLayout {
-                x: parent.width - self.width - 14px;
+                x: parent.width - self.preferred-width - 10px;
                 y: 0;
                 width: self.preferred-width;
                 height: parent.height;
-                spacing: 7px;
+                spacing: 6px;
                 alignment: end;
 
                 VerticalLayout {
                     alignment: center;
-                    CircleIconButton {
-                        icon: @image-url("icons/search.svg");
-                        size: 33px;
-                        icon-size: 14px;
-                        clicked => { root.server-menu-open = false; root.navigate("search"); }
-                    }
-                }
-
-                VerticalLayout {
-                    alignment: center;
-                    CircleIconButton {
-                        icon: @image-url("icons/refresh.svg");
-                        size: 33px;
-                        icon-size: 14px;
-                        clicked => { root.server-menu-open = false; root.refresh-current-page(); }
-                    }
-                }
-
-                VerticalLayout {
-                    alignment: center;
                     srv-chip := Rectangle {
-                        height: 33px;
-                        width: self.preferred-width;
-                        border-radius: Theme.radius-pill;
-                        background: srv-ta.has-hover || root.server-menu-open ? Theme.surface-pill-h : Theme.surface-card;
-                        border-width: 1px;
-                        border-color: root.server-menu-open ? Theme.border-strong : Theme.border;
-                        animate background { duration: Theme.dur-fast; }
+                        height: 30px;
+                        width: srv-chip-row.preferred-width;
+                        border-radius: 15px;
+                        background: srv-ta.pressed ? Theme.surface-hover : (srv-ta.has-hover || root.server-menu-open ? Theme.surface-pill-h : transparent);
+                        border-width: 0px;
+                        animate background { duration: 110ms; }
 
-                        HorizontalLayout {
-                            padding-left: 11px;
+                        srv-chip-row := HorizontalLayout {
+                            padding-left: 10px;
                             padding-right: 9px;
                             spacing: 7px;
                             alignment: center;
 
-                            Rectangle {
-                                width: 7px;
-                                height: 7px;
-                                y: 13px;
-                                border-radius: 3.5px;
-                                background: root.has-server ? Theme.success : Theme.gold;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 7px;
+                                    height: 7px;
+                                    border-radius: 3.5px;
+                                    background: root.has-server ? Theme.success : Theme.gold;
+                                }
                             }
                             Text {
                                 text: root.has-server ? root.server-name : "添加服务器";
@@ -1812,7 +1968,7 @@ export component MainWindow inherits Window {
                                 font-size: 12px;
                                 font-weight: 600;
                                 vertical-alignment: center;
-                                max-width: 116px;
+                                max-width: 124px;
                                 overflow: elide;
                             }
                             VerticalLayout {
@@ -1821,7 +1977,7 @@ export component MainWindow inherits Window {
                                     source: @image-url("icons/chevron-down.svg");
                                     width: 12px;
                                     height: 12px;
-                                    colorize: Theme.text-muted;
+                                    colorize: Theme.text-secondary;
                                 }
                             }
                         }
@@ -1841,33 +1997,22 @@ export component MainWindow inherits Window {
 
                 VerticalLayout {
                     alignment: center;
-                    CircleIconButton {
-                        icon: root.dark-theme ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
-                        size: 33px;
-                        icon-size: 15px;
-                        clicked => { root.set-dark-theme(!root.dark-theme); }
-                    }
-                }
-
-                VerticalLayout {
-                    alignment: center;
                     Rectangle {
-                        width: 33px;
-                        height: 33px;
-                        background: transparent;
-                        CircleIconButton {
-                            icon: @image-url("icons/settings.svg");
-                            size: 33px;
-                            icon-size: 15px;
-                            clicked => { root.server-menu-open = false; root.navigate("settings"); }
+                        width: 30px;
+                        height: 30px;
+                        border-radius: Theme.radius-sm;
+                        background: rf-ta.has-hover ? Theme.surface-pill-h : transparent;
+                        Image {
+                            source: @image-url("icons/refresh.svg");
+                            width: 13px;
+                            height: 13px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            colorize: rf-ta.has-hover ? Theme.text : Theme.text-secondary;
                         }
-                        if root.update-available-badge: Rectangle {
-                            x: 24px;
-                            y: 3px;
-                            width: 7px;
-                            height: 7px;
-                            border-radius: 4px;
-                            background: Theme.danger;
+                        rf-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.server-menu-open = false; root.refresh-current-page(); }
                         }
                     }
                 }
@@ -1875,14 +2020,32 @@ export component MainWindow inherits Window {
                 VerticalLayout {
                     alignment: center;
                     Rectangle {
-                        width: 1px;
-                        height: 16px;
-                        background: Theme.border-strong;
+                        width: 30px;
+                        height: 30px;
+                        border-radius: Theme.radius-sm;
+                        background: th-ta.has-hover ? Theme.surface-pill-h : transparent;
+                        Image {
+                            source: root.dark-theme ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
+                            width: 14px;
+                            height: 14px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            colorize: th-ta.has-hover ? Theme.text : Theme.text-secondary;
+                        }
+                        th-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.set-dark-theme(!root.dark-theme); }
+                        }
                     }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle { width: 1px; height: 16px; background: Theme.border; }
                 }
 
                 HorizontalLayout {
-                    spacing: 2px;
+                    spacing: 0px;
                     VerticalLayout { alignment: center; WinControlBtn { icon: @image-url("icons/win-min.svg"); clicked => { root.window-minimize(); } } }
                     VerticalLayout {
                         alignment: center;
@@ -1896,7 +2059,7 @@ export component MainWindow inherits Window {
             }
         }
 
-        // 服务器快切下拉菜单（动态右对齐服务器胶囊按钮，完全不透明防透字）
+        // 服务器快切下拉菜单（贴右上角服务器胶囊正下方右对齐，100% 不透明绝不透字）
         if root.server-menu-open: TouchArea {
             width: 100%;
             height: 100%;
@@ -1904,29 +2067,31 @@ export component MainWindow inherits Window {
         }
 
         Rectangle {
-            // 服务器胶囊右缘距窗口右边界固定为 215px（14 边距 + 106 窗控 + 1 分割线 + 2×33 图标 + 4×7 间距）
-            x: clamp(parent.width - 215px - self.width, 12px, max(12px, parent.width - self.width - 12px));
-            y: root.server-menu-open ? Theme.topbar-h + 4px : Theme.topbar-h - 4px;
-            width: 252px;
+            // 右缘距窗口右边界固定 221px（10 边距 + 126 窗控 + 6 + 1 分割线 + 6 + 30 主题 + 6 + 30 刷新 + 6）
+            x: clamp(parent.width - 221px - self.width, 12px, max(12px, parent.width - self.width - 12px));
+            y: root.server-menu-open ? Theme.topbar-h + 6px : Theme.topbar-h - 4px;
+            width: 256px;
             height: pop-col.preferred-height;
             border-radius: Theme.radius-md;
-            background: Theme.surface-glass;
+            background: Theme.menu-bg;
             border-width: 1px;
-            border-color: Theme.border-strong;
+            border-color: Theme.border;
             drop-shadow-blur: 24px;
             drop-shadow-offset-y: 8px;
-            drop-shadow-color: Theme.shadow-modal;
+            drop-shadow-color: Theme.shadow-card;
             opacity: root.server-menu-open ? 1.0 : 0.0;
             visible: self.opacity > 0.01;
             animate opacity { duration: Theme.dur-med; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
             animate y { duration: Theme.dur-med; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
 
             pop-col := VerticalLayout {
-                padding: 8px;
-                spacing: 4px;
+                padding: 6px;
+                spacing: 3px;
 
                 HorizontalLayout {
-                    padding-left: 8px;
+                    padding-left: 10px;
+                    padding-top: 2px;
+                    padding-bottom: 2px;
                     Text { text: "切换服务器"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
                 }
 
@@ -1934,14 +2099,21 @@ export component MainWindow inherits Window {
                     height: 44px;
                     border-radius: Theme.radius-sm;
                     background: s.active ? Theme.accent-soft : (sp-ta.has-hover ? Theme.surface-pill : transparent);
-                    border-width: s.active ? 1px : 0px;
-                    border-color: Theme.border-strong;
                     animate background { duration: Theme.dur-fast; }
 
+                    if s.active: Rectangle {
+                        x: 3px;
+                        y: 11px;
+                        width: 3px;
+                        height: parent.height - 22px;
+                        border-radius: 1.5px;
+                        background: Theme.accent;
+                    }
+
                     HorizontalLayout {
-                        padding-left: 10px;
+                        padding-left: 12px;
                         padding-right: 10px;
-                        spacing: 8px;
+                        spacing: 9px;
                         Rectangle {
                             width: 7px;
                             height: 7px;
@@ -1955,6 +2127,10 @@ export component MainWindow inherits Window {
                             Text { text: s.name; color: Theme.text; font-size: 13px; font-weight: s.active ? 700 : 500; overflow: elide; }
                             Text { text: s.remark != "" ? s.remark : s.username; color: Theme.text-muted; font-size: 10px; overflow: elide; }
                         }
+                        if s.active: VerticalLayout {
+                            alignment: center;
+                            Image { source: @image-url("icons/check.svg"); width: 13px; height: 13px; colorize: Theme.accent; }
+                        }
                     }
 
                     sp-ta := TouchArea {
@@ -1963,7 +2139,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                Rectangle { height: 1px; background: Theme.border; }
+                Rectangle { height: 1px; background: Theme.border-subtle; }
 
                 Rectangle {
                     height: 36px;

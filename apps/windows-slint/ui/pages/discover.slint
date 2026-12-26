@@ -14,7 +14,7 @@ export component DiscoverPage inherits Rectangle {
     callback refresh();
     callback open-item(string);
 
-    background: Theme.bg;
+    background: transparent;
 
     disc-scroll := SmoothScroll {
         width: 100%;
@@ -25,7 +25,7 @@ export component DiscoverPage inherits Rectangle {
 
         body := VerticalLayout {
             width: root.width;
-            padding-top: Theme.topbar-h + 20px;
+            padding-top: Theme.page-top-pad + 20px;
             padding-left: 24px;
             padding-right: 24px;
             padding-bottom: 52px;

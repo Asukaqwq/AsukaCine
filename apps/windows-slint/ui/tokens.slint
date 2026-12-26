@@ -3,45 +3,55 @@
 // 克制、去装饰渐变、去 AI 霓虹蓝 —— 深色为纯黑炭灰、浅色为纯白宣纸,让影片海报与画面成为绝对主角。
 
 export global Theme {
-    // 实时主题开关：dark 控制明暗基底，preset 支持纯黑影院 / 纯白画廊 / VidHub 深蓝 / VidHub 浅灰
+    // 实时主题开关：dark 控制明暗基底，preset 支持 Hills 云母深/浅（默认） / 纯黑 / 纯白 / VidHub 深蓝 / VidHub 浅灰
     in-out property <bool> dark: true;
-    in-out property <string> preset: "dark";
+    in-out property <string> preset: "hills-dark";
+    in-out property <bool> mica-active: false;
+    out property <bool> is-hills: preset == "hills-dark" || preset == "hills-light";
 
-    // ── 画布与层级表面 ───────────────────────────────────────────────
-    out property <color> bg:             preset == "vidhub-dark" ? #0B0C0E : preset == "vidhub-light" ? #F2F2F7 : dark ? #000000   : #FFFFFF;
-    out property <color> bg-elevated:    preset == "vidhub-dark" ? #121419 : preset == "vidhub-light" ? #EBEBF0 : dark ? #0A0A0A   : #F5F5F7;
-    out property <color> surface:        preset == "vidhub-dark" ? #17191E : preset == "vidhub-light" ? #FFFFFF : dark ? #141414   : #F5F5F7;
-    out property <color> surface-card:   preset == "vidhub-dark" ? #17191E : preset == "vidhub-light" ? #FFFFFF : dark ? #141414   : #FFFFFF;
-    out property <color> surface-hover:  preset == "vidhub-dark" ? #22262F : preset == "vidhub-light" ? #E8E8ED : dark ? #1F1F22   : #EBEBF0;
-    out property <color> surface-glass:  preset == "vidhub-dark" ? #191C24 : preset == "vidhub-light" ? #FFFFFF : dark ? #161619 : #FFFFFF;
-    out property <color> surface-pill:   preset == "vidhub-dark" ? #FFFFFF14 : preset == "vidhub-light" ? #0000000A : dark ? #FFFFFF12 : #0000000A;
-    out property <color> surface-pill-h: preset == "vidhub-dark" ? #FFFFFF22 : preset == "vidhub-light" ? #00000014 : dark ? #FFFFFF20 : #00000014;
-    out property <color> chip-bg:        preset == "vidhub-dark" ? #17191ED8 : preset == "vidhub-light" ? #FFFFFFE6 : dark ? #141414CC : #FFFFFFD8;
-    out property <color> input-bg:       preset == "vidhub-dark" ? #151820 : preset == "vidhub-light" ? #FFFFFF : dark ? #121214   : #F2F2F5;
-    out property <color> placeholder-bg: preset == "vidhub-dark" ? #1C2029 : preset == "vidhub-light" ? #E5E5EA : dark ? #1A1A1D   : #E8E8ED;
+    // ── 画布与层级表面（对齐参考图：外轨与顶栏完全同色无色差接缝，内容区通透云灰/雾灰，浅色卡片纯白浮层自然融入） ──
+    out property <color> bg:             preset == "hills-dark" ? #11141A : preset == "hills-light" ? #F2F4F8 : preset == "vidhub-dark" ? #0B0C0E : preset == "vidhub-light" ? #F2F2F7 : dark ? #000000   : #FFFFFF;
+    out property <color> canvas-bg:      (preset == "hills-dark" && mica-active) ? #161A22F0
+                                       : (preset == "hills-light" && mica-active) ? #F2F4F8F0
+                                       : (preset == "hills-dark" ? #161A22 : preset == "hills-light" ? #F2F4F8 : bg);
+    out property <color> sidebar-bg:     preset == "hills-dark" ? (mica-active ? #11151CD8 : #11151C)
+                                       : preset == "hills-light" ? (mica-active ? #E9EDF3D8 : #E9EDF3)
+                                       : bg-elevated;
+    out property <color> titlebar-bg:    sidebar-bg;
+    out property <color> menu-bg:        preset == "hills-dark" ? #1C212C : preset == "hills-light" ? #FFFFFF : preset == "vidhub-dark" ? #191C24 : preset == "vidhub-light" ? #FFFFFF : dark ? #161619 : #FFFFFF;
+    out property <color> bg-elevated:    preset == "hills-dark" ? #13171F : preset == "hills-light" ? #E9EDF3 : preset == "vidhub-dark" ? #121419 : preset == "vidhub-light" ? #EBEBF0 : dark ? #0A0A0A   : #F5F5F7;
+    out property <color> surface:        preset == "hills-dark" ? #1C222D : preset == "hills-light" ? #FFFFFF : preset == "vidhub-dark" ? #17191E : preset == "vidhub-light" ? #FFFFFF : dark ? #141414   : #F5F5F7;
+    out property <color> surface-card:   preset == "hills-dark" ? #1E242FF2 : preset == "hills-light" ? #FFFFFF : preset == "vidhub-dark" ? #17191E : preset == "vidhub-light" ? #FFFFFF : dark ? #141414   : #FFFFFF;
+    out property <color> surface-hover:  preset == "hills-dark" ? #272E3C : preset == "hills-light" ? #E4EAF3 : preset == "vidhub-dark" ? #22262F : preset == "vidhub-light" ? #E8E8ED : dark ? #1F1F22   : #EBEBF0;
+    out property <color> surface-glass:  preset == "hills-dark" ? #1B202BF8 : preset == "hills-light" ? #FFFFFFFA : preset == "vidhub-dark" ? #191C24 : preset == "vidhub-light" ? #FFFFFF : dark ? #161619 : #FFFFFF;
+    out property <color> surface-pill:   preset == "hills-dark" ? #FFFFFF0F : preset == "hills-light" ? #0F172A08 : preset == "vidhub-dark" ? #FFFFFF14 : preset == "vidhub-light" ? #0000000A : dark ? #FFFFFF12 : #0000000A;
+    out property <color> surface-pill-h: preset == "hills-dark" ? #FFFFFF19 : preset == "hills-light" ? #0F172A11 : preset == "vidhub-dark" ? #FFFFFF22 : preset == "vidhub-light" ? #00000014 : dark ? #FFFFFF20 : #00000014;
+    out property <color> chip-bg:        preset == "hills-dark" ? #1E242FE0 : preset == "hills-light" ? #FFFFFFF2 : preset == "vidhub-dark" ? #17191ED8 : preset == "vidhub-light" ? #FFFFFFE6 : dark ? #141414CC : #FFFFFFD8;
+    out property <color> input-bg:       preset == "hills-dark" ? #181D26 : preset == "hills-light" ? #E7EBF2 : preset == "vidhub-dark" ? #151820 : preset == "vidhub-light" ? #FFFFFF : dark ? #121214   : #F2F2F5;
+    out property <color> placeholder-bg: preset == "hills-dark" ? #202633 : preset == "hills-light" ? #E2E7F0 : preset == "vidhub-dark" ? #1C2029 : preset == "vidhub-light" ? #E5E5EA : dark ? #1A1A1D   : #E8E8ED;
 
     // ── 边框与发丝线 ─────────────────────────────────────────────────
-    out property <color> border:         preset == "vidhub-dark" ? #FFFFFF18 : preset == "vidhub-light" ? #00000014 : dark ? #FFFFFF14 : #00000014;
-    out property <color> border-strong:  preset == "vidhub-dark" ? #FFFFFF30 : preset == "vidhub-light" ? #00000024 : dark ? #FFFFFF2B : #00000026;
-    out property <color> border-subtle:  preset == "vidhub-dark" ? #FFFFFF0E : preset == "vidhub-light" ? #0000000C : dark ? #FFFFFF0C : #0000000B;
+    out property <color> border:         preset == "hills-dark" ? #FFFFFF10 : preset == "hills-light" ? #0F172A10 : preset == "vidhub-dark" ? #FFFFFF18 : preset == "vidhub-light" ? #00000014 : dark ? #FFFFFF14 : #00000014;
+    out property <color> border-strong:  preset == "hills-dark" ? #FFFFFF24 : preset == "hills-light" ? #0F172A20 : preset == "vidhub-dark" ? #FFFFFF30 : preset == "vidhub-light" ? #00000024 : dark ? #FFFFFF2B : #00000026;
+    out property <color> border-subtle:  preset == "hills-dark" ? #FFFFFF08 : preset == "hills-light" ? #0F172A0A : preset == "vidhub-dark" ? #FFFFFF0E : preset == "vidhub-light" ? #0000000C : dark ? #FFFFFF0C : #0000000B;
 
-    // ── 三级墨阶 ─────────────────────────────────────────────────────
-    out property <color> text:           preset == "vidhub-dark" ? #F5F6FA : preset == "vidhub-light" ? #1C1C1E : dark ? #F5F5F7   : #1D1D1F;
-    out property <color> text-secondary: preset == "vidhub-dark" ? #A0A5B1 : preset == "vidhub-light" ? #5C5C60 : dark ? #A1A1A6   : #515154;
-    out property <color> text-muted:     preset == "vidhub-dark" ? #6E7485 : preset == "vidhub-light" ? #8E8E93 : dark ? #6E6E73   : #86868B;
+    // ── 三级墨阶（Hills 模式次级文字使用半透明中性墨色，自动随动态取色与 Mica 背景自然融色） ──
+    out property <color> text:           preset == "hills-dark" ? #F2F5FA : preset == "hills-light" ? #1A1E24 : preset == "vidhub-dark" ? #F5F6FA : preset == "vidhub-light" ? #1C1C1E : dark ? #F5F5F7   : #1D1D1F;
+    out property <color> text-secondary: preset == "hills-dark" ? #FFFFFFB3 : preset == "hills-light" ? #0F172AA8 : preset == "vidhub-dark" ? #A0A5B1 : preset == "vidhub-light" ? #5C5C60 : dark ? #A1A1A6   : #515154;
+    out property <color> text-muted:     preset == "hills-dark" ? #FFFFFF7A : preset == "hills-light" ? #0F172A75 : preset == "vidhub-dark" ? #6E7485 : preset == "vidhub-light" ? #8E8E93 : dark ? #6E6E73   : #86868B;
 
-    // ── 主操作 ───────────────────────────────────────────────────────
-    out property <color> primary-bg:     preset == "vidhub-dark" ? #0A84FF : preset == "vidhub-light" ? #007AFF : dark ? #FFFFFF   : #1D1D1F;
-    out property <color> primary-hover:  preset == "vidhub-dark" ? #2B95FF : preset == "vidhub-light" ? #0066D6 : dark ? #E5E5EA   : #323236;
-    out property <color> primary-text:   preset == "vidhub-dark" ? #FFFFFF : preset == "vidhub-light" ? #FFFFFF : dark ? #000000   : #FFFFFF;
+    // ── 主操作（对齐参考图克制柔晴空蓝，拒绝刺眼荧光高亮） ───────────
+    out property <color> primary-bg:     preset == "hills-dark" ? #3B82F6 : preset == "hills-light" ? #1A66E5 : preset == "vidhub-dark" ? #0A84FF : preset == "vidhub-light" ? #007AFF : dark ? #FFFFFF   : #1D1D1F;
+    out property <color> primary-hover:  preset == "hills-dark" ? #5094FF : preset == "hills-light" ? #2874F0 : preset == "vidhub-dark" ? #2B95FF : preset == "vidhub-light" ? #0066D6 : dark ? #E5E5EA   : #323236;
+    out property <color> primary-text:   preset == "hills-dark" ? #FFFFFF : preset == "hills-light" ? #FFFFFF : preset == "vidhub-dark" ? #FFFFFF : preset == "vidhub-light" ? #FFFFFF : dark ? #000000   : #FFFFFF;
 
-    // ── 选中高亮与进度条 ─────────────────────────────────────────────
-    out property <color> accent:         preset == "vidhub-dark" ? #0A84FF : preset == "vidhub-light" ? #007AFF : dark ? #FFFFFF   : #1D1D1F;
-    out property <color> accent-soft:    preset == "vidhub-dark" ? #0A84FF24 : preset == "vidhub-light" ? #007AFF18 : dark ? #FFFFFF16 : #0000000D;
-    out property <color> accent-border:  preset == "vidhub-dark" ? #0A84FF66 : preset == "vidhub-light" ? #007AFF44 : dark ? #FFFFFF44 : #00000033;
-    out property <color> progress-track: preset == "vidhub-dark" ? #FFFFFF26 : preset == "vidhub-light" ? #00000018 : dark ? #FFFFFF26 : #00000018;
-    out property <color> progress-fill:  preset == "vidhub-dark" ? #0A84FF : preset == "vidhub-light" ? #007AFF : dark ? #FFFFFF   : #1D1D1F;
-    out property <color> media-progress: preset == "vidhub-dark" ? #0A84FF : preset == "vidhub-light" ? #007AFF : #FFFFFF;
+    // ── 选中高亮与进度条（柔蓝选中底） ──────────────────────────────
+    out property <color> accent:         preset == "hills-dark" ? #5BA0FF : preset == "hills-light" ? #1A66E5 : preset == "vidhub-dark" ? #0A84FF : preset == "vidhub-light" ? #007AFF : dark ? #FFFFFF   : #1D1D1F;
+    out property <color> accent-soft:    preset == "hills-dark" ? #1E3250 : preset == "hills-light" ? #DCE8FA : preset == "vidhub-dark" ? #0A84FF24 : preset == "vidhub-light" ? #007AFF18 : dark ? #FFFFFF16 : #0000000D;
+    out property <color> accent-border:  preset == "hills-dark" ? #5BA0FF55 : preset == "hills-light" ? #1A66E544 : preset == "vidhub-dark" ? #0A84FF66 : preset == "vidhub-light" ? #007AFF44 : dark ? #FFFFFF44 : #00000033;
+    out property <color> progress-track: preset == "hills-dark" ? #FFFFFF20 : preset == "hills-light" ? #00000014 : preset == "vidhub-dark" ? #FFFFFF26 : preset == "vidhub-light" ? #00000018 : dark ? #FFFFFF26 : #00000018;
+    out property <color> progress-fill:  preset == "hills-dark" ? #5BA0FF : preset == "hills-light" ? #1A66E5 : preset == "vidhub-dark" ? #0A84FF : preset == "vidhub-light" ? #007AFF : dark ? #FFFFFF   : #1D1D1F;
+    out property <color> media-progress: preset == "hills-dark" ? #5BA0FF : preset == "hills-light" ? #1A66E5 : preset == "vidhub-dark" ? #0A84FF : preset == "vidhub-light" ? #007AFF : #FFFFFF;
 
     // ── 语义色(香槟金评分/4K · 翡翠绿已看/在线 · 绯红收藏/删除) ──────
     out property <color> gold:           dark ? #D9AE5F   : #A67312;
@@ -53,23 +63,25 @@ export global Theme {
     out property <color> danger-soft:    dark ? #FF453A22 : #D7001518;
 
     // ── 影院头图遮罩底色(与 bg 一致无缝融底) ─────────────────────────
-    out property <color> scrim-edge:     preset == "vidhub-dark" ? #0B0C0E   : preset == "vidhub-light" ? #F2F2F7   : dark ? #000000   : #FFFFFF;
-    out property <color> scrim-mid:      preset == "vidhub-dark" ? #0B0C0E99 : preset == "vidhub-light" ? #F2F2F799 : dark ? #00000099 : #FFFFFF99;
-    out property <color> scrim-clear:    preset == "vidhub-dark" ? #0B0C0E00 : preset == "vidhub-light" ? #F2F2F700 : dark ? #00000000 : #FFFFFF00;
-    out property <color> scrim-modal:    dark ? #00000090 : #00000046;
-    out property <color> shadow-card:    dark ? #000000B0 : #00000024;
-    out property <color> shadow-modal:   dark ? #000000B8 : #00000032;
+    out property <color> scrim-edge:     preset == "hills-dark" ? #111419   : preset == "hills-light" ? #F2F4F8   : preset == "vidhub-dark" ? #0B0C0E   : preset == "vidhub-light" ? #F2F2F7   : dark ? #000000   : #FFFFFF;
+    out property <color> scrim-mid:      preset == "hills-dark" ? #11141999 : preset == "hills-light" ? #F2F4F899 : preset == "vidhub-dark" ? #0B0C0E99 : preset == "vidhub-light" ? #F2F2F799 : dark ? #00000099 : #FFFFFF99;
+    out property <color> scrim-clear:    preset == "hills-dark" ? #11141900 : preset == "hills-light" ? #F2F4F800 : preset == "vidhub-dark" ? #0B0C0E00 : preset == "vidhub-light" ? #F2F2F700 : dark ? #00000000 : #FFFFFF00;
+    out property <color> scrim-modal:    dark ? #00000090 : #0F172A3C;
+    out property <color> shadow-card:    dark ? #000000B0 : #16223818;
+    out property <color> shadow-modal:   dark ? #000000B8 : #16223828;
 
-    // ── 动效时长与尺寸刻度(对齐 UI_PC.md §2.1) ───────────────────────
+    // ── 动效时长与尺寸刻度 ───────────────────────────────────────────
     out property <duration> dur-fast:    140ms;
-    out property <duration> dur-med:     240ms;
-    out property <duration> dur-slow:    380ms;
+    out property <duration> dur-med:     220ms;
+    out property <duration> dur-slow:    360ms;
 
-    out property <length> topbar-h:      58px;
+    out property <length> topbar-h:      46px;
+    // Hills 模式下主内容容器已从顶栏底部(y=topbar-h)起铺，页内只需 0px 额外避让
+    out property <length> page-top-pad:  is-hills ? 0px : topbar-h;
     out property <length> radius-xs:     6px;
-    out property <length> radius-sm:     10px;
-    out property <length> radius-md:     14px;
-    out property <length> radius-lg:     18px;
+    out property <length> radius-sm:     8px;
+    out property <length> radius-md:     12px;
+    out property <length> radius-lg:     16px;
     out property <length> radius-pill:   999px;
 }
 

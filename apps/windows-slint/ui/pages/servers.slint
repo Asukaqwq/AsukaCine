@@ -82,7 +82,7 @@ export component ServersPage inherits Rectangle {
 
     callback open-local-folder();
 
-    background: Theme.bg;
+    background: transparent;
 
     SmoothScroll {
         width: 100%;
@@ -95,7 +95,7 @@ export component ServersPage inherits Rectangle {
             width: min(root.width - 48px, 680px);
             height: self.preferred-height;
             alignment: start;
-            padding-top: Theme.topbar-h + 28px;
+            padding-top: Theme.page-top-pad + 28px;
             padding-bottom: 56px;
             spacing: 24px;
 

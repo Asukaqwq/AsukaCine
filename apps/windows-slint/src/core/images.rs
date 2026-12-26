@@ -247,28 +247,28 @@ impl DecodedImage {
         let lerp_u8 = |base: f64, tone: f64, t: f64| -> u8 {
             ((base + (tone - base) * t) * 255.0).round().clamp(0.0, 255.0) as u8
         };
-        let (br, bg, bb) = (13.0 / 255.0, 15.0 / 255.0, 20.0 / 255.0);
-        let (lr, lg, lb) = (246.0 / 255.0, 247.0 / 255.0, 250.0 / 255.0);
+        let (br, bg, bb) = (14.0 / 255.0, 17.0 / 255.0, 23.0 / 255.0);
+        let (lr, lg, lb) = (242.0 / 255.0, 244.0 / 255.0, 248.0 / 255.0);
         CoverToneColors {
             dark_top: slint::Color::from_rgb_u8(
-                lerp_u8(br, rf, 0.54),
-                lerp_u8(bg, gf, 0.54),
-                lerp_u8(bb, bf, 0.54),
+                lerp_u8(br, rf, 0.42),
+                lerp_u8(bg, gf, 0.42),
+                lerp_u8(bb, bf, 0.42),
             ),
             dark_mid: slint::Color::from_rgb_u8(
-                lerp_u8(br, rf, 0.28),
-                lerp_u8(bg, gf, 0.28),
-                lerp_u8(bb, bf, 0.28),
+                lerp_u8(br, rf, 0.20),
+                lerp_u8(bg, gf, 0.20),
+                lerp_u8(bb, bf, 0.20),
             ),
             light_top: slint::Color::from_rgb_u8(
-                lerp_u8(lr, rf, 0.16),
-                lerp_u8(lg, gf, 0.16),
-                lerp_u8(lb, bf, 0.16),
+                lerp_u8(lr, rf, 0.18),
+                lerp_u8(lg, gf, 0.18),
+                lerp_u8(lb, bf, 0.18),
             ),
             light_mid: slint::Color::from_rgb_u8(
-                lerp_u8(lr, rf, 0.07),
-                lerp_u8(lg, gf, 0.07),
-                lerp_u8(lb, bf, 0.07),
+                lerp_u8(lr, rf, 0.08),
+                lerp_u8(lg, gf, 0.08),
+                lerp_u8(lb, bf, 0.08),
             ),
         }
     }

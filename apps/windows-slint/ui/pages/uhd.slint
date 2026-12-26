@@ -777,7 +777,7 @@ export component UhdPage inherits Rectangle {
     callback wp-transfer-host(string);
     callback wp-refresh();
 
-    background: Theme.bg;
+    background: transparent;
 
     SmoothScroll {
         width: 100%;
@@ -790,7 +790,7 @@ export component UhdPage inherits Rectangle {
             width: min(root.width - 56px, 1280px);
             height: self.preferred-height;
             alignment: start;
-            padding-top: Theme.topbar-h + 20px;
+            padding-top: Theme.page-top-pad + 20px;
             padding-bottom: 36px;
             spacing: 16px;
 

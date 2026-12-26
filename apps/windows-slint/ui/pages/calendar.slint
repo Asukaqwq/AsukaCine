@@ -13,7 +13,7 @@ component TimelineShowCard inherits Rectangle {
     border-width: 1px;
     border-color: root.entry.in-library
         ? (ta.has-hover ? Theme.success : Theme.gold-border)
-        : (ta.has-hover ? Theme.border-strong : Theme.border);
+        : (ta.has-hover ? (Theme.is-hills ? Theme.accent-border : Theme.border-strong) : Theme.border-subtle);
     animate background { duration: Theme.dur-fast; }
     animate border-color { duration: Theme.dur-fast; }
 
@@ -27,9 +27,7 @@ component TimelineShowCard inherits Rectangle {
             height: 92px;
             border-radius: 8px;
             clip: true;
-            background: Theme.placeholder-bg;
-            border-width: 1px;
-            border-color: Theme.border-subtle;
+            background: root.entry.has-poster ? transparent : Theme.placeholder-bg;
 
             if root.entry.has-poster: Image {
                 source: root.entry.poster;
@@ -204,7 +202,7 @@ export component CalendarPage inherits Rectangle {
     callback open-calendar-item(string, string);
     callback refresh();
 
-    background: Theme.bg;
+    background: transparent;
 
     SmoothScroll {
         width: 100%;
@@ -215,7 +213,7 @@ export component CalendarPage inherits Rectangle {
 
         body := VerticalLayout {
             width: root.width;
-            padding-top: Theme.topbar-h + 20px;
+            padding-top: Theme.page-top-pad + 20px;
             padding-left: 24px;
             padding-right: 24px;
             padding-bottom: 56px;

@@ -64,7 +64,7 @@ export component LibraryPage inherits Rectangle {
     callback search-in-library(string, string);
     callback context-requested(string, string, string, length, length, bool);
 
-    background: Theme.bg;
+    background: transparent;
 
     // ═══════════════════════════════════════════════════════════════
     // 视图 A: 本地文件夹浏览(UI_PC.md §7.7)
@@ -78,7 +78,7 @@ export component LibraryPage inherits Rectangle {
         local-wrap := VerticalLayout {
             x: 0px;
             width: root.width;
-            padding-top: Theme.topbar-h + 20px;
+            padding-top: Theme.page-top-pad + 20px;
             padding-left: 24px;
             padding-right: 24px;
             padding-bottom: 48px;
@@ -246,7 +246,7 @@ export component LibraryPage inherits Rectangle {
             overview-wrap := VerticalLayout {
                 x: 0px;
                 width: root.width;
-                padding-top: Theme.topbar-h + 20px;
+                padding-top: Theme.page-top-pad + 20px;
                 padding-left: 24px;
                 padding-right: 24px;
                 padding-bottom: 48px;
@@ -411,17 +411,14 @@ export component LibraryPage inherits Rectangle {
         }
 
         if root.manage-panel-open: Rectangle {
-            x: max(24px, root.width - 364px);
-            y: Theme.topbar-h + 70px;
-            width: 340px;
-            height: min(root.height - Theme.topbar-h - 100px, mng-pop.preferred-height + 28px);
-            border-radius: Theme.radius-md;
+            x: max(0px, root.width - self.width);
+            y: Theme.page-top-pad;
+            width: min(352px, max(280px, root.width * 0.34));
+            height: max(0px, root.height - Theme.page-top-pad);
+            border-radius: 0px;
             background: Theme.surface-glass;
             border-width: 1px;
-            border-color: Theme.border-strong;
-            drop-shadow-blur: 32px;
-            drop-shadow-offset-y: 12px;
-            drop-shadow-color: Theme.shadow-modal;
+            border-color: Theme.border;
 
             Flickable {
                 x: 16px;
@@ -443,11 +440,23 @@ export component LibraryPage inherits Rectangle {
                             font-weight: 700;
                             vertical-alignment: center;
                         }
-                        Text {
-                            text: "关闭后移入已隐藏";
-                            color: Theme.text-muted;
-                            font-size: 11.5px;
-                            vertical-alignment: center;
+                        Rectangle {
+                            width: 26px;
+                            height: 26px;
+                            border-radius: Theme.radius-xs;
+                            background: mng-x.has-hover ? Theme.surface-pill-h : transparent;
+                            Image {
+                                source: @image-url("../icons/close.svg");
+                                width: 13px;
+                                height: 13px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                colorize: Theme.text-secondary;
+                            }
+                            mng-x := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.manage-panel-open = false; }
+                            }
                         }
                     }
 
@@ -502,7 +511,7 @@ export component LibraryPage inherits Rectangle {
             browse-wrap := VerticalLayout {
                 x: 0px;
                 width: root.width;
-                padding-top: Theme.topbar-h + 20px;
+                padding-top: Theme.page-top-pad + 20px;
                 padding-left: 24px;
                 padding-right: 24px;
                 padding-bottom: 56px;
@@ -883,25 +892,25 @@ export component LibraryPage inherits Rectangle {
             }
         }
 
-        // 排序下拉浮层(7 档服务端排序)
+        // 排序下拉浮层(7 档服务端排序 · 对齐统一 Hills 浮层子菜单规范)
         if root.sort-menu-open: Rectangle {
             x: max(24px, root.width - 318px);
-            y: Theme.topbar-h + 74px;
-            width: 186px;
-            height: sort-pop.preferred-height + 14px;
+            y: Theme.page-top-pad + 74px;
+            width: 192px;
+            height: sort-pop.preferred-height + 12px;
             border-radius: Theme.radius-md;
-            background: Theme.surface-glass;
+            background: Theme.menu-bg;
             border-width: 1px;
-            border-color: Theme.border-strong;
-            drop-shadow-blur: 28px;
-            drop-shadow-offset-y: 10px;
-            drop-shadow-color: Theme.shadow-modal;
+            border-color: Theme.border;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.shadow-card;
 
             sort-pop := VerticalLayout {
-                x: 7px;
-                y: 7px;
-                width: parent.width - 14px;
-                height: parent.height - 14px;
+                x: 6px;
+                y: 6px;
+                width: parent.width - 12px;
+                height: parent.height - 12px;
                 spacing: 2px;
                 for opt in [
                     { id: "DateCreated", label: "最新加入" },
@@ -913,11 +922,19 @@ export component LibraryPage inherits Rectangle {
                     { id: "SortNameDesc", label: "名称 Z → A" },
                 ]: Rectangle {
                     height: 34px;
-                    border-radius: Theme.radius-xs;
+                    border-radius: Theme.radius-sm;
                     background: root.sort-by == opt.id
                         ? Theme.accent-soft
-                        : (sm-ta.has-hover ? Theme.surface-pill-h : transparent);
+                        : (sm-ta.has-hover ? Theme.surface-pill : transparent);
                     animate background { duration: 110ms; }
+                    if root.sort-by == opt.id: Rectangle {
+                        x: 3px;
+                        y: 9px;
+                        width: 3px;
+                        height: parent.height - 18px;
+                        border-radius: 1.5px;
+                        background: Theme.accent;
+                    }
                     HorizontalLayout {
                         padding-left: 12px;
                         padding-right: 10px;
@@ -935,7 +952,7 @@ export component LibraryPage inherits Rectangle {
                                 source: @image-url("../icons/check.svg");
                                 width: 13px;
                                 height: 13px;
-                                colorize: Theme.text;
+                                colorize: Theme.accent;
                             }
                         }
                     }
@@ -952,17 +969,14 @@ export component LibraryPage inherits Rectangle {
 
         // Emby 风格筛选浮层面板(观看状态 + 评分下限 + 类型/年代/标签分面 + 错误明示)
         if root.filter-panel-open: Rectangle {
-            x: max(24px, root.width - 422px);
-            y: Theme.topbar-h + 74px;
-            width: 398px;
-            height: min(root.height - Theme.topbar-h - 104px, flt-pop.preferred-height + 28px);
-            border-radius: Theme.radius-md;
+            x: max(0px, root.width - self.width);
+            y: Theme.page-top-pad;
+            width: min(352px, max(280px, root.width * 0.34));
+            height: max(0px, root.height - Theme.page-top-pad);
+            border-radius: 0px;
             background: Theme.surface-glass;
             border-width: 1px;
-            border-color: Theme.border-strong;
-            drop-shadow-blur: 32px;
-            drop-shadow-offset-y: 12px;
-            drop-shadow-color: Theme.shadow-modal;
+            border-color: Theme.border;
 
             Flickable {
                 x: 16px;
@@ -984,24 +998,45 @@ export component LibraryPage inherits Rectangle {
                             font-weight: 700;
                             vertical-alignment: center;
                         }
-                        Rectangle {
-                            height: 24px;
-                            width: rst-r.preferred-width;
-                            border-radius: Theme.radius-xs;
-                            background: rst-ta.has-hover ? Theme.surface-pill-h : transparent;
-                            rst-r := HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 8px;
-                                Text {
-                                    text: "全部重置";
-                                    color: Theme.text-muted;
-                                    font-size: 11.5px;
-                                    vertical-alignment: center;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Rectangle {
+                                height: 26px;
+                                width: rst-r.preferred-width;
+                                border-radius: Theme.radius-xs;
+                                background: rst-ta.has-hover ? Theme.surface-pill-h : transparent;
+                                rst-r := HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    Text {
+                                        text: "全部重置";
+                                        color: Theme.text-muted;
+                                        font-size: 11.5px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                rst-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.reset-filters(); }
                                 }
                             }
-                            rst-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.reset-filters(); }
+                            Rectangle {
+                                width: 26px;
+                                height: 26px;
+                                border-radius: Theme.radius-xs;
+                                background: flt-x.has-hover ? Theme.surface-pill-h : transparent;
+                                Image {
+                                    source: @image-url("../icons/close.svg");
+                                    width: 13px;
+                                    height: 13px;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    colorize: Theme.text-secondary;
+                                }
+                                flt-x := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.filter-panel-open = false; }
+                                }
                             }
                         }
                     }

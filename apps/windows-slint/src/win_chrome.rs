@@ -10,8 +10,59 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{BOOL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWINDOWATTRIBUTE,
+    DwmSetWindowAttribute,
 };
+
+#[repr(C)]
+struct DwmMargins {
+    cx_left_width: i32,
+    cx_right_width: i32,
+    cy_top_height: i32,
+    cy_bottom_height: i32,
+}
+
+#[repr(C)]
+struct OsVersionInfoW {
+    dw_os_version_info_size: u32,
+    dw_major_version: u32,
+    dw_minor_version: u32,
+    dw_build_number: u32,
+    dw_platform_id: u32,
+    sz_csd_version: [u16; 128],
+}
+
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmExtendFrameIntoClientArea(hwnd: HWND, p_mar_inset: *const DwmMargins) -> i32;
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn RtlGetVersion(lp_version_information: *mut OsVersionInfoW) -> i32;
+}
+
+const DWMWA_SYSTEMBACKDROP_TYPE_ATTR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
+const DWMSBT_NONE_VAL: u32 = 1;
+const DWMSBT_MAINWINDOW_VAL: u32 = 2;
+
+static LAST_MICA_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// 探测系统是否支持 Windows 11 22H2+ 原生 Mica（Build >= 22621）。
+pub fn supports_win11_mica() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| unsafe {
+        let mut info = OsVersionInfoW {
+            dw_os_version_info_size: std::mem::size_of::<OsVersionInfoW>() as u32,
+            dw_major_version: 0,
+            dw_minor_version: 0,
+            dw_build_number: 0,
+            dw_platform_id: 0,
+            sz_csd_version: [0; 128],
+        };
+        RtlGetVersion(&mut info) == 0 && info.dw_build_number >= 22621
+    })
+}
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW,
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromWindow, ScreenToClient,
@@ -40,19 +91,20 @@ use windows::Win32::UI::Shell::{
     IFileOpenDialog, IFileSaveDialog, SIGDN_FILESYSPATH, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, GWLP_HWNDPARENT, GWLP_WNDPROC, GetClientRect, GetCursorPos,
-    GetForegroundWindow, GetSystemMetrics, GetWindowRect, HCURSOR, HTBOTTOM, HTBOTTOMLEFT,
-    HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-    HWND_NOTOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IMAGE_ICON, IsIconic, IsWindowVisible,
-    IsZoomed, LR_DEFAULTCOLOR, LR_SHARED, LoadCursorW, LoadImageW, MINMAXINFO, PostMessageW,
-    SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXDOUBLECLK, SM_CXICON, SM_CXSMICON, SM_CYDOUBLECLK,
-    SM_CYICON, SM_CYSMICON, SPI_GETWHEELSCROLLLINES, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetCursor,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    WA_INACTIVE, WM_ACTIVATE, WM_DROPFILES, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE,
-    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETICON, WM_SIZE,
-    WM_SYSCOMMAND, WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN, WNDPROC,
+    CallWindowProcW, GWLP_HWNDPARENT, GWLP_WNDPROC, GWL_STYLE, GetClientRect, GetCursorPos,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect, HCURSOR, HTBOTTOM,
+    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
+    HTTOPRIGHT, HWND_NOTOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IMAGE_ICON, IsIconic,
+    IsWindowVisible, IsZoomed, LR_DEFAULTCOLOR, LR_SHARED, LoadCursorW, LoadImageW, MINMAXINFO,
+    NCCALCSIZE_PARAMS, PostMessageW, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXDOUBLECLK, SM_CXICON, SM_CXSMICON,
+    SM_CYDOUBLECLK, SM_CYICON, SM_CYSMICON, SPI_GETWHEELSCROLLLINES, SW_HIDE, SW_SHOWNOACTIVATE,
+    SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SendMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
+    ShowWindow, SystemParametersInfoW, WA_INACTIVE, WM_ACTIVATE, WM_DROPFILES, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+    WM_NCPAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETICON, WM_SIZE, WM_SYSCOMMAND,
+    WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN, WNDPROC, WS_SYSMENU,
 };
 use windows::core::{PCWSTR, w};
 
@@ -898,6 +950,14 @@ where
             .unwrap()
             .insert(key, Arc::new(on_drop_file));
 
+        // 移除 WS_SYSMENU，彻底杜绝 Win11 DWM Mica 在无边框窗右上角绘制原生幽灵 — □ × 按钮
+        // 同时保留 WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX 维持原生圆角与动画。
+        let cur_style = GetWindowLongW(hwnd, GWL_STYLE);
+        let new_style = cur_style & !(WS_SYSMENU.0 as i32);
+        if new_style != cur_style {
+            SetWindowLongW(hwnd, GWL_STYLE, new_style);
+        }
+
         let map = ORIG_WNDPROCS.get_or_init(|| Mutex::new(HashMap::new()));
         if let Ok(mut guard) = map.lock() {
             if !guard.contains_key(&key) {
@@ -911,6 +971,15 @@ where
                 }
             }
         }
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
     }
     true
 }
@@ -990,6 +1059,43 @@ unsafe extern "system" fn frameless_wndproc(
                 return LRESULT(HTBOTTOM as isize);
             }
         }
+    } else if msg == WM_NCCALCSIZE && wparam.0 != 0 {
+        // 吞掉非客户区尺寸计算，确保 DWM 不会在顶部留出隐藏标题栏或系统按钮热区；
+        // 最大化（且非真全屏）时将客户区严格钳制到显示器工作区 rcWork，
+        // 彻底消除 WS_THICKFRAME 最大化时四周外扩 8~14px 裁切侧边栏与顶栏的问题。
+        unsafe {
+            let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+            if IsZoomed(hwnd).as_bool() {
+                let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                    let r = params.rgrc[0];
+                    let m = mi.rcMonitor;
+                    let is_true_fs = r.left == m.left
+                        && r.top == m.top
+                        && r.right == m.right
+                        && r.bottom == m.bottom;
+                    if !is_true_fs {
+                        let w = mi.rcWork;
+                        params.rgrc[0] = w;
+                        if w.left <= m.left
+                            && w.top <= m.top
+                            && w.right >= m.right
+                            && w.bottom >= m.bottom
+                            && params.rgrc[0].bottom > params.rgrc[0].top + 1
+                        {
+                            params.rgrc[0].bottom -= 1;
+                        }
+                    }
+                }
+            }
+        }
+        return LRESULT(0);
+    } else if msg == WM_NCPAINT {
+        return LRESULT(0);
     } else if msg == WM_NCACTIVATE {
         // #48: 无边框/全屏窗口失去焦点时，DefWindowProcW 绘制默认非客户区框架会在顶部产生白边/强调色条。
         // 拦截 WM_NCACTIVATE 直接返回 TRUE(1) 仅抑制系统画旧标题栏框，不影响 WM_ACTIVATE/焦点事件。
@@ -1699,11 +1805,13 @@ pub fn restore_window_pos(window: &slint::Window, x: i32, y: i32) {
     }
 }
 
-/// 切换深色(纯黑)与浅色(纯白)时同步刷新 Win11 DWM 沉浸模式与窗口发丝边框。
-pub fn set_window_theme(window: &slint::Window, dark: bool) {
+/// 同步 Win11 沉浸暗色模式、边框及 Mica 系统背景材质（返回实际是否成功启用 Mica）。
+pub fn set_window_mica(window: &slint::Window, want_mica: bool, dark: bool) -> bool {
     LAST_DARK_THEME.store(dark, Ordering::Relaxed);
+    let enable = want_mica && supports_win11_mica();
+    LAST_MICA_ACTIVE.store(enable, Ordering::Relaxed);
     let Some(hwnd) = hwnd_of(window) else {
-        return;
+        return false;
     };
     unsafe {
         let val = BOOL(if dark { 1 } else { 0 });
@@ -1721,7 +1829,47 @@ pub fn set_window_theme(window: &slint::Window, dark: bool) {
             (&border as *const u32).cast(),
             std::mem::size_of::<u32>() as u32,
         );
+        if supports_win11_mica() {
+            let margins = if enable {
+                DwmMargins {
+                    cx_left_width: -1,
+                    cx_right_width: -1,
+                    cy_top_height: -1,
+                    cy_bottom_height: -1,
+                }
+            } else {
+                DwmMargins {
+                    cx_left_width: 0,
+                    cx_right_width: 0,
+                    cy_top_height: 0,
+                    cy_bottom_height: 0,
+                }
+            };
+            let hr_ext = DwmExtendFrameIntoClientArea(hwnd, &margins);
+            let backdrop: u32 = if enable {
+                DWMSBT_MAINWINDOW_VAL
+            } else {
+                DWMSBT_NONE_VAL
+            };
+            let res_attr = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE_ATTR,
+                (&backdrop as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            return enable && hr_ext == 0 && res_attr.is_ok();
+        }
     }
+    false
 }
 
 fn to_wide_null(s: &str) -> Vec<u16> {

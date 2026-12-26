@@ -558,7 +558,7 @@ component MultilineCodeBox inherits Rectangle {
     }
 }
 
-// ── 左侧导航单行(放大至 14px，干净无多余元素) ──────────────────────────────────
+// ── 左侧导航单行（对齐参考图：柔蓝圆角选中底 + 强调蓝图标 + 清晰文字） ──────────
 component NavItem inherits Rectangle {
     in property <string> label;
     in property <image> icon;
@@ -566,16 +566,16 @@ component NavItem inherits Rectangle {
     in property <bool> badge-dot: false;
     callback clicked();
 
-    height: 40px;
-    border-radius: 9px;
+    height: 36px;
+    border-radius: Theme.radius-sm;
     background: root.active
-        ? Theme.primary-bg
-        : (ta.has-hover ? Theme.surface-pill-h : transparent);
+        ? Theme.accent-soft
+        : (ta.has-hover ? Theme.surface-pill : transparent);
     animate background { duration: Theme.dur-fast; }
 
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+        padding-left: 11px;
+        padding-right: 11px;
         spacing: 10px;
 
         VerticalLayout {
@@ -584,16 +584,16 @@ component NavItem inherits Rectangle {
                 source: root.icon;
                 width: 16px;
                 height: 16px;
-                colorize: root.active ? Theme.primary-text : (ta.has-hover ? Theme.text : Theme.text-secondary);
+                colorize: root.active ? Theme.accent : (ta.has-hover ? Theme.text : Theme.text-secondary);
             }
         }
 
         Text {
             horizontal-stretch: 1;
             text: root.label;
-            color: root.active ? Theme.primary-text : (ta.has-hover ? Theme.text : Theme.text-secondary);
-            font-size: 14px;
-            font-weight: root.active ? 700 : 500;
+            color: root.active ? Theme.text : (ta.has-hover ? Theme.text : Theme.text-secondary);
+            font-size: 13.5px;
+            font-weight: root.active ? 600 : 400;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -678,7 +678,7 @@ export component SettingsPage inherits Rectangle {
 
     // 0: 外观与首页
     in property <bool> dark-theme: true;
-    in property <string> theme-preset: "dark";
+    in property <string> theme-preset: "hills-dark";
     in property <int> detail-blur: 40;
     in property <bool> calendar-notify: true;
 
@@ -936,43 +936,51 @@ export component SettingsPage inherits Rectangle {
     callback copy-diagnostics();
     callback refresh-diagnostics();
 
-    background: Theme.bg;
+    background: transparent;
+    // 注意：当 Hills 开启 Win11 Mica 时主内容区由外层 app.slint 绘制 Theme.canvas-bg，这里保持透明
 
     HorizontalLayout {
         x: 0;
-        y: Theme.topbar-h;
+        y: Theme.page-top-pad;
         width: root.width;
-        height: root.height - Theme.topbar-h;
+        height: root.height - Theme.page-top-pad;
         spacing: 0px;
 
         // ── 左栏：干净的 PC 桌面设置侧边栏（已移除左下角无用状态框） ────────────
         Rectangle {
-            width: 248px;
+            width: 232px;
             height: 100%;
-            background: Theme.bg-elevated;
+            background: transparent;
 
             Rectangle {
                 x: parent.width - 1px;
                 y: 0;
                 width: 1px;
                 height: parent.height;
-                background: Theme.border;
+                background: Theme.border-subtle;
             }
 
             VerticalLayout {
-                padding-left: 14px;
+                padding-left: 16px;
                 padding-right: 14px;
-                padding-top: 16px;
+                padding-top: 20px;
                 padding-bottom: 16px;
                 spacing: 12px;
 
+                Text {
+                    text: "设置";
+                    color: Theme.text;
+                    font-size: 22px;
+                    font-weight: 700;
+                }
+
                 CinemaInput {
                     text <=> root.nav-search;
-                    placeholder: "搜索设置项...";
+                    placeholder: "搜索设置";
                     has-icon: true;
                     icon: @image-url("../icons/search.svg");
                     clearable: true;
-                    input-height: 36px;
+                    input-height: 34px;
                 }
 
                 Flickable {
@@ -1062,7 +1070,7 @@ export component SettingsPage inherits Rectangle {
 
             Rectangle {
                 height: 68px;
-                background: Theme.bg;
+                background: transparent;
 
                 HorizontalLayout {
                     padding-left: 24px;
@@ -1159,13 +1167,48 @@ export component SettingsPage inherits Rectangle {
 
                             SettingsPanel {
                                 title: "界面主题";
-                                description: "经典纯黑/纯白与 VidHub 蓝灰配色即时无闪烁切换";
-                                badge: root.theme-preset == "vidhub-dark" ? "VidHub 深蓝"
+                                description: "Hills 云母（Win11 原生 Mica，Win10 自动回落拟云母实色）/ 纯黑 / 纯白 / VidHub 即时切换";
+                                badge: root.theme-preset == "hills-dark" ? "Hills 深色"
+                                     : root.theme-preset == "hills-light" ? "Hills 浅色"
+                                     : root.theme-preset == "vidhub-dark" ? "VidHub 深蓝"
                                      : root.theme-preset == "vidhub-light" ? "VidHub 浅灰"
                                      : root.theme-preset == "light" ? "纯白画廊" : "纯黑影院";
 
                                 VerticalLayout {
                                     spacing: 12px;
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        ThemePreviewCard {
+                                            horizontal-stretch: 1;
+                                            title: "Hills 深色（默认）";
+                                            subtitle: "柔和雾灰 · 晴空柔蓝";
+                                            dark-sample: true;
+                                            sample-bg: #11141A;
+                                            sample-border: #28303E;
+                                            sample-bar: #11151C;
+                                            sample-card: #1E242F;
+                                            sample-sub1: #272E3C;
+                                            sample-sub2: #1E3250;
+                                            sample-accent: #3B82F6;
+                                            active: root.theme-preset == "hills-dark";
+                                            clicked => { root.set-theme-preset("hills-dark"); }
+                                        }
+                                        ThemePreviewCard {
+                                            horizontal-stretch: 1;
+                                            title: "Hills 浅色";
+                                            subtitle: "通透云灰白 · 柔晴蓝";
+                                            dark-sample: false;
+                                            sample-bg: #F6F7FA;
+                                            sample-border: #DDE2EA;
+                                            sample-bar: #EEF1F5;
+                                            sample-card: #FFFFFF;
+                                            sample-sub1: #DCE8FA;
+                                            sample-sub2: #ECEFF4;
+                                            sample-accent: #1A66E5;
+                                            active: root.theme-preset == "hills-light";
+                                            clicked => { root.set-theme-preset("hills-light"); }
+                                        }
+                                    }
                                     HorizontalLayout {
                                         spacing: 12px;
                                         ThemePreviewCard {

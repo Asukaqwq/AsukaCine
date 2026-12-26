@@ -1018,14 +1018,18 @@ pub fn step_hero(ctx: &AppCtx, delta: isize) {
     show_hero_with_slot(ctx, next, from_slot, dir, true);
 }
 
-pub fn select_side_hero(ctx: &AppCtx, side_slot: usize) {
+pub fn select_hero(ctx: &AppCtx, index: usize) {
     let count = ctx.hero_slides.read().map(|g| g.len()).unwrap_or(0);
     if count <= 1 {
         return;
     }
     let cur = *ctx.hero_index.read().unwrap();
-    let target = (cur + 1 + side_slot) % count;
-    show_hero_with_slot(ctx, target, side_slot.min(2) as i32, 1, true);
+    let target = index % count;
+    if target == cur {
+        return;
+    }
+    let dir = if target > cur { 1 } else { -1 };
+    show_hero_with_slot(ctx, target, 0, dir, true);
 }
 
 pub fn show_hero_with_slot(
@@ -1035,20 +1039,19 @@ pub fn show_hero_with_slot(
     dir: i32,
     animate: bool,
 ) {
-    let (slide, side_slides, count, idx_usize) = {
+    let (slide, all_slides, next_slide, count, idx_usize) = {
         let g = ctx.hero_slides.read().unwrap();
         if g.is_empty() {
             return;
         }
         let n = g.len();
         let idx = index % n;
-        // 右侧展示接下来 3 张待轮换卡片（不含当前主图，形成「左 1 主 + 右 3 待轮换」黄金结构）
-        let side_cnt = (n.saturating_sub(1)).min(3);
-        let mut sides = Vec::with_capacity(side_cnt);
-        for offset in 1..=side_cnt {
-            sides.push(g[(idx + offset) % n].clone());
-        }
-        (g[idx].clone(), sides, n, idx)
+        let next = if n > 1 {
+            Some(g[(idx + 1) % n].clone())
+        } else {
+            None
+        };
+        (g[idx].clone(), g.clone(), next, n, idx)
     };
     if let Ok(mut ix) = ctx.hero_index.write() {
         *ix = idx_usize;
@@ -1067,47 +1070,19 @@ pub fn show_hero_with_slot(
     let main_logo_exact = pre_main_logo.as_ref().is_some_and(CachedMatch::is_exact);
     let pre_main_logo_img = pre_main_logo.map(CachedMatch::into_image);
 
-    let pre_sides: Vec<(HeroSlideDto, Option<images::DecodedImage>, bool)> = side_slides
-        .iter()
-        .map(|s| {
-            let m = images::try_cached_best(&s.backdrop_url, 640)
-                .or_else(|| images::try_cached_best(&s.fallback_url, 420));
-            let exact = m.as_ref().is_some_and(CachedMatch::is_exact);
-            (s.clone(), m.map(CachedMatch::into_image), exact)
-        })
-        .collect();
-
     let slint_slide = slide.clone();
-    let side_for_ui: Vec<(HeroSlideDto, Option<images::DecodedImage>)> = pre_sides
-        .iter()
-        .map(|(s, img, _)| (s.clone(), img.clone()))
-        .collect();
     let ui_weak = ctx.ui.clone();
     let idx_i32 = idx_usize as i32;
     let cnt_i32 = count as i32;
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
-            // 收集旧 Hero 和旧右侧已解码好的图片，切换时立即复用零黑闪
-            let mut cached_imgs: HashMap<String, Image> = HashMap::new();
             let old_hero = ui.get_home_hero();
-            if old_hero.has_backdrop && !old_hero.id.is_empty() {
-                cached_imgs.insert(old_hero.id.to_string(), old_hero.backdrop.clone());
-            }
-            let old_sides = ui.get_home_hero_slides();
-            for i in 0..old_sides.row_count() {
-                if let Some(r) = old_sides.row_data(i) {
-                    if r.has_backdrop && !r.id.is_empty() {
-                        cached_imgs.entry(r.id.to_string()).or_insert(r.backdrop);
-                    }
-                }
-            }
-
             let mut next_hero = slint_slide.into_slint();
             if let Some(dec) = pre_main_bg_img {
                 next_hero.backdrop = dec.to_slint();
                 next_hero.has_backdrop = true;
-            } else if let Some(img) = cached_imgs.get(next_hero.id.as_str()) {
-                next_hero.backdrop = img.clone();
+            } else if old_hero.has_backdrop && old_hero.id.as_str() == next_hero.id.as_str() {
+                next_hero.backdrop = old_hero.backdrop.clone();
                 next_hero.has_backdrop = true;
             }
             if let Some(dec) = pre_main_logo_img {
@@ -1115,24 +1090,14 @@ pub fn show_hero_with_slot(
                 next_hero.has_logo = true;
             }
 
-            let side_rows: Vec<HeroSlideData> = side_for_ui
-                .into_iter()
-                .map(|(s, pre)| {
-                    let mut row = s.into_slint();
-                    if let Some(dec) = pre {
-                        row.backdrop = dec.to_slint();
-                        row.has_backdrop = true;
-                    } else if let Some(img) = cached_imgs.get(row.id.as_str()) {
-                        row.backdrop = img.clone();
-                        row.has_backdrop = true;
-                    }
-                    row
-                })
-                .collect();
+            let dot_rows: Vec<HeroSlideData> =
+                all_slides.into_iter().map(|s| s.into_slint()).collect();
 
             if let Some(tone) = pre_main_tone {
                 ui.set_home_hero_tone(tone.dark_top);
+                ui.set_home_hero_tone_mid(tone.dark_mid);
                 ui.set_home_hero_tone_light(tone.light_top);
+                ui.set_home_hero_tone_light_mid(tone.light_mid);
             }
             if let Some(ref rs) = pre_main_ratings {
                 ui.set_home_hero_ratings(to_slint_ratings(rs));
@@ -1150,15 +1115,14 @@ pub fn show_hero_with_slot(
                 ui.set_home_hero_from_slot(from_slot.clamp(0, 2));
                 ui.set_home_hero_dir(if dir < 0 { -1 } else { 1 });
                 ui.set_home_hero(next_hero);
-                ui.set_home_hero_slides(ModelRc::from(Rc::new(VecModel::from(side_rows))));
+                ui.set_home_hero_slides(ModelRc::from(Rc::new(VecModel::from(dot_rows))));
                 ui.set_home_hero_index(idx_i32);
                 ui.set_home_hero_count(cnt_i32);
-                // 翻转状态位驱动 Slint 原生 920ms 右→中→满幅平滑过渡 + 右侧卡片顺滑上移补位
                 ui.set_home_hero_flip(!ui.get_home_hero_flip());
             } else {
                 ui.set_home_prev_hero(next_hero.clone());
                 ui.set_home_hero(next_hero);
-                ui.set_home_hero_slides(ModelRc::from(Rc::new(VecModel::from(side_rows))));
+                ui.set_home_hero_slides(ModelRc::from(Rc::new(VecModel::from(dot_rows))));
                 ui.set_home_hero_index(idx_i32);
                 ui.set_home_hero_count(cnt_i32);
             }
@@ -1185,7 +1149,7 @@ pub fn show_hero_with_slot(
         });
     }
 
-    // 最高优拉取主图高清 Backdrop (1280px)
+    // 最高优拉取主图高清 Backdrop (1280px) 并提取动态主题主色
     if !main_bg_exact {
         let want_id = slide.id.clone();
         let ui_weak = ctx.ui.clone();
@@ -1207,7 +1171,9 @@ pub fn show_hero_with_slot(
                             cur.has_backdrop = true;
                             ui.set_home_hero(cur);
                             ui.set_home_hero_tone(tone.dark_top);
+                            ui.set_home_hero_tone_mid(tone.dark_mid);
                             ui.set_home_hero_tone_light(tone.light_top);
+                            ui.set_home_hero_tone_light_mid(tone.light_mid);
                         }
                     }
                 });
@@ -1215,42 +1181,34 @@ pub fn show_hero_with_slot(
         );
     }
 
-    // 最高优按顺序加载右侧 3 张 16:9 轮换大卡高清剧照 (640px)
-    for (slot_idx, (s, _, exact)) in pre_sides.into_iter().enumerate() {
-        if exact {
-            continue;
+    // 后台温和预热下一张轮播的高清 Backdrop 与 Logo，确保 8s 自动轮播丝滑零黑闪
+    if let Some(next) = next_slide {
+        let next_cached = images::try_cached_best(&next.backdrop_url, 1280)
+            .is_some_and(|m| m.is_exact());
+        if !next_cached {
+            images::load_with_fallback(
+                &ctx.core,
+                Scope::Home,
+                Priority::Normal,
+                next.backdrop_url,
+                1280,
+                next.fallback_url,
+                800,
+                |_| {},
+            );
         }
-        let ui_w_thumb = ctx.ui.clone();
-        let slide_id = s.id.clone();
-        images::load_with_fallback(
-            &ctx.core,
-            Scope::Home,
-            Priority::Hero,
-            s.backdrop_url,
-            640,
-            s.fallback_url,
-            420,
-            move |decoded| {
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(ui) = ui_w_thumb.upgrade() else {
-                        return;
-                    };
-                    if let Some(vm) = ui
-                        .get_home_hero_slides()
-                        .as_any()
-                        .downcast_ref::<VecModel<HeroSlideData>>()
-                    {
-                        if let Some(mut row) = vm.row_data(slot_idx) {
-                            if row.id.as_str() == slide_id {
-                                row.backdrop = decoded.to_slint();
-                                row.has_backdrop = true;
-                                vm.set_row_data(slot_idx, row);
-                            }
-                        }
-                    }
-                });
-            },
-        );
+        if !next.logo_url.is_empty()
+            && images::try_cached_best(&next.logo_url, 240).is_none()
+        {
+            images::load_with_priority(
+                &ctx.core,
+                Scope::Home,
+                Priority::Normal,
+                next.logo_url,
+                240,
+                |_| {},
+            );
+        }
     }
 
     if !slide.logo_url.is_empty() && !main_logo_exact {

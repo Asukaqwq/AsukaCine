@@ -65,38 +65,30 @@ export component HomePage inherits Rectangle {
     in property <int> hero-count: 0;
     in property <int> hero-index: 0;
     in property <color> hero-tone: #161C28;
-    in property <color> hero-tone-light: #ECF0F8;
+    in property <color> hero-tone-mid: #121620;
+    in property <color> hero-tone-light: #E8EEF7;
+    in property <color> hero-tone-light-mid: #EFF2F7;
     in property <[ExternalRatingData]> hero-ratings;
 
+    // 随当前推荐影片主色平滑过渡（深色：深邃影院主色；浅色：轻盈氛围粉彩色）
     private property <color> anim-hero-tone: Theme.dark ? root.hero-tone : root.hero-tone-light;
-    animate anim-hero-tone { duration: 480ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    private property <color> anim-hero-tone-mid: Theme.dark ? root.hero-tone-mid : root.hero-tone-light-mid;
+    private property <color> anim-hero-dark: root.hero-tone;
+    animate anim-hero-tone { duration: 520ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    animate anim-hero-tone-mid { duration: 520ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    animate anim-hero-dark { duration: 520ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
-    // ── Hero 双阶段影院动效引擎（920ms，清晰可见「右侧起飞 → 移至左侧中央 → 满幅展开」+ 右侧卡片顺滑上移补位）──
+    // ── 满幅轮播 Hero 丝滑淡入切换动效（520ms） ─────────────────────────
     private property <float> hero-raw: root.hero-flip ? 1.0 : 0.0;
-    animate hero-raw { duration: 920ms; easing: linear; }
+    animate hero-raw { duration: 520ms; easing: linear; }
     private property <float> hero-p: root.hero-flip ? root.hero-raw : (1.0 - root.hero-raw);
-    private property <bool> hero-animating: root.hero-p < 0.999 && root.hero.has-backdrop && root.hero-slides.length > 0;
-
-    // 阶段 1 (0%→48%，约 440ms)：右侧原槽位平滑启程，带轻微抛物线弧度飞向左侧主舞台正中央，同时微微浮大
-    private property <float> hero-u: clamp(root.hero-p / 0.48, 0.0, 1.0);
-    private property <float> hero-iu: 1.0 - root.hero-u;
-    private property <float> hero-e-move: root.hero-u < 0.5
-        ? 4.0 * root.hero-u * root.hero-u * root.hero-u
-        : 1.0 - 4.0 * root.hero-iu * root.hero-iu * root.hero-iu;
-
-    // 阶段 2 (44%→100%，约 515ms)：停稳在左侧中心后，丝滑四次方缓出展开铺满整个 16:9 主 Hero 舞台
-    private property <float> hero-v: clamp((root.hero-p - 0.44) / 0.56, 0.0, 1.0);
-    private property <float> hero-iv: 1.0 - root.hero-v;
-    private property <float> hero-e-scale: 1.0 - root.hero-iv * root.hero-iv * root.hero-iv * root.hero-iv;
-
-    // 阶段 3 (64%→100%，约 330ms)：新片标题/Logo/操作按钮自下而上轻盈淡入
-    private property <float> hero-text-t: clamp((root.hero-p - 0.64) / 0.36, 0.0, 1.0);
+    private property <bool> hero-animating: root.hero-p < 0.999 && root.hero.has-backdrop;
+    private property <float> hero-inv: 1.0 - root.hero-p;
+    private property <float> hero-fade: 1.0 - root.hero-inv * root.hero-inv * root.hero-inv;
+    private property <float> hero-text-t: clamp((root.hero-p - 0.18) / 0.82, 0.0, 1.0);
     private property <float> hero-text-ease: 1.0 - (1.0 - root.hero-text-t) * (1.0 - root.hero-text-t);
-
-    // 右侧轮换轨道顺滑上移/下移补位曲线 (0%→68%，约 625ms，三次方缓出)
-    private property <float> rail-t: clamp(root.hero-p / 0.68, 0.0, 1.0);
-    private property <float> rail-it: 1.0 - root.rail-t;
-    private property <float> rail-ease: 1.0 - root.rail-it * root.rail-it * root.rail-it;
+    private property <length> hero-h: round(clamp(root.height * 0.56, 440px, 530px) / 1px) * 1px + Theme.page-top-pad;
+    private property <color> stage-solid: root.anim-hero-tone.with-alpha(1.0);
     in property <[MediaItemData]> resume-items;
     in property <[LibraryViewData]> libraries;
     in property <[HomeShelfData]> library-shelves;
@@ -114,7 +106,7 @@ export component HomePage inherits Rectangle {
     callback open-local-folder();
     callback context-requested(string, string, string, length, length, bool);
 
-    background: @linear-gradient(180deg, root.anim-hero-tone 0%, Theme.bg 42%, Theme.bg 100%);
+    background: transparent;
 
     // ── 未连接服务器时的极简画廊欢迎态 ─────────────────────────────────────
     if !root.has-server: VerticalLayout {
@@ -122,7 +114,7 @@ export component HomePage inherits Rectangle {
         height: 100%;
         alignment: center;
         spacing: 22px;
-        padding-top: Theme.topbar-h;
+        padding-top: Theme.page-top-pad + 16px;
 
         HorizontalLayout {
             alignment: center;
@@ -179,503 +171,295 @@ export component HomePage inherits Rectangle {
         }
     }
 
-    // ── 主影院内容流(有界左主右轮换 Hero + 满宽紧凑边缘内容流) ──────────────
+    // ── 主影院内容流(顶部满幅动态取色轮播 Hero + 无缝融底内容流) ──────────────
     if root.has-server: home-scroll := SmoothScroll {
         width: 100%;
         height: 100%;
         content-y <=> root.scroll-y;
         content-width: root.width;
-        content-height: body.preferred-height;
+        content-height: max(self.height, body.preferred-height);
+
+        // 随滚动无缝衔接的推荐影片氛围画布（100% 不透明同色衔接零断层，向下 240px 柔和回归画布底色）
+        Rectangle {
+            x: 0;
+            y: root.hero-h - 2px;
+            width: root.width;
+            height: max(0px, max(parent.height, body.preferred-height) - root.hero-h + 2px);
+            background: @linear-gradient(
+                180deg,
+                root.stage-solid 0%,
+                root.anim-hero-tone-mid.with-alpha(0.75) 14%,
+                (Theme.is-hills ? root.anim-hero-tone-mid.with-alpha(0.0) : Theme.bg) 38%,
+                (Theme.is-hills ? root.anim-hero-tone-mid.with-alpha(0.0) : Theme.bg) 100%
+            );
+        }
 
         body := VerticalLayout {
             width: root.width;
-            padding-top: Theme.topbar-h + 16px;
-            padding-left: 24px;
-            padding-right: 24px;
-            padding-bottom: 52px;
-            spacing: 28px;
+            spacing: 0px;
 
-            // ── 有界双 16:9 Hero 舞台：左侧大 16:9 主卡 + 右侧 3 张 16:9 待轮换卡 + 跨区滑入放大过渡层 ──
+            // ── Infuse 风格固定比例满幅焦点舞台（严格 56% 视口高 · 零断层融底 · 左文右画） ──
             hero-stage := Rectangle {
-                property <length> stage-w: max(820px, root.width - 48px);
-                property <length> col-gap: 14px;
-                property <length> row-gap: 10px;
-                // 几何恒等式：左侧主图与右侧 3 张轮换卡双双严格满足 16:9 黄金比例
-                property <length> side-w: root.hero-slides.length > 0
-                    ? clamp((stage-w - col-gap - 36px) / 4, 244px, 368px)
-                    : 0px;
-                property <length> side-card-h: root.hero-slides.length > 0
-                    ? (side-w * 9 / 16)
-                    : 156px;
-                property <length> stage-h: root.hero-slides.length > 0
-                    ? (side-card-h * 3 + row-gap * 2)
-                    : clamp(stage-w * 9 / 16, 380px, 540px);
-                property <length> main-w: root.hero-slides.length > 0
-                    ? max(420px, self.width - side-w - col-gap)
-                    : self.width;
-                property <int> clamped-slot: clamp(root.hero-from-slot, 0, max(0, root.hero-slides.length - 1));
-                property <length> start-cx: main-w + col-gap + side-w / 2;
-                property <length> start-cy: clamped-slot * (side-card-h + row-gap) + side-card-h / 2;
-                property <length> end-cx: main-w / 2;
-                property <length> end-cy: stage-h / 2;
-                property <length> mid-w: min(main-w * 0.66, side-w * 1.24);
-                property <length> mid-h: mid-w * 9 / 16;
-                property <length> fly-cx: start-cx + (end-cx - start-cx) * root.hero-e-move;
-                property <length> fly-cy: start-cy + (end-cy - start-cy) * root.hero-e-move - 18px * (4.0 * root.hero-u * (1.0 - root.hero-u));
-                property <length> fly-w: side-w + (mid-w - side-w) * root.hero-e-move + (main-w - mid-w) * root.hero-e-scale;
-                property <length> fly-h: side-card-h + (mid-h - side-card-h) * root.hero-e-move + (stage-h - mid-h) * root.hero-e-scale;
-                property <length> slot-step: side-card-h + row-gap;
-
-                height: stage-h;
-                background: transparent;
-                // 滚过 Hero 后纯矩形零 FBO 直接裁剪跳过整块舞台
+                width: 100%;
+                height: root.hero-h;
                 clip: true;
+                background: root.stage-solid;
 
-                // 左侧 16:9 主推荐卡
+                // 底层保留旧轮播剧照用于丝滑交叉淡入（底部预留 4px 彻底杜绝 1px 透图断层）
+                if root.hero-animating && root.prev-hero.has-backdrop: Image {
+                    source: root.prev-hero.backdrop;
+                    x: 0;
+                    y: 0;
+                    width: 100%;
+                    height: max(0px, parent.height - 4px);
+                    image-fit: cover;
+                    horizontal-alignment: right;
+                    vertical-alignment: top;
+                }
+
+                // 当前推荐剧照（底部预留 4px 绝不透底边）
+                if root.hero.has-backdrop: Image {
+                    source: root.hero.backdrop;
+                    x: 0;
+                    y: 0;
+                    width: 100%;
+                    height: max(0px, parent.height - 4px);
+                    image-fit: cover;
+                    horizontal-alignment: right;
+                    vertical-alignment: top;
+                    opacity: root.hero-animating ? root.hero-fade : 1.0;
+                }
+
+                // 左侧干净护读暗角（右半边 55%+ 原画完全通透无遮挡）
                 Rectangle {
                     x: 0;
                     y: 0;
-                    width: hero-stage.main-w;
-                    height: 100%;
-                    border-radius: Theme.radius-lg;
-                    clip: true;
-                    background: #111113;
-                    border-width: 1px;
-                    border-color: Theme.border-strong;
-
-                    // 过渡期间底层保留旧主图，用纯色遮罩替代图片 opacity（零 Skia saveLayer 离屏 FBO）
-                    if root.hero-animating && root.prev-hero.has-backdrop: Image {
-                        source: root.prev-hero.backdrop;
-                        width: 100%;
-                        height: 100%;
-                        image-fit: cover;
-                    }
-                    if root.hero-animating && root.prev-hero.has-backdrop: Rectangle {
-                        width: 100%;
-                        height: 100%;
-                        background: #000000.with-alpha(root.hero-e-scale * 0.58);
-                    }
-
-                    if !root.hero-animating && root.hero.has-backdrop: Image {
-                        source: root.hero.backdrop;
-                        width: 100%;
-                        height: 100%;
-                        image-fit: cover;
-                    }
-
-                    // 左下定向暗幕：保证文字高可读，底部柔和衔接封面主色，右上方原画通透呈现
-                    Rectangle {
-                        x: 0;
-                        y: 0;
-                        width: parent.width * 0.62;
-                        height: parent.height;
-                        background: @linear-gradient(90deg, #000000B0 0%, #00000050 56%, #00000000 100%);
-                    }
-
-                    Rectangle {
-                        x: 0;
-                        y: parent.height * 0.34;
-                        width: parent.width;
-                        height: parent.height * 0.66;
-                        background: @linear-gradient(
-                            180deg,
-                            #00000000 0%,
-                            (Theme.dark ? root.anim-hero-tone.with-alpha(0.62) : #0000006B) 54%,
-                            (Theme.dark ? root.anim-hero-tone.with-alpha(0.95) : #000000E4) 100%
-                        );
-                    }
-
-                    // 右上角轻量切页控制组（刷新已常驻全局顶栏）
-                    if root.hero-count > 1: HorizontalLayout {
-                        x: parent.width - self.width - 16px;
-                        y: 16px;
-                        width: self.preferred-width;
-                        height: 32px;
-                        spacing: 6px;
-                        alignment: end;
-
-                        CircleIconButton {
-                            size: 32px;
-                            icon-size: 14px;
-                            on-dark-media: true;
-                            icon: @image-url("../icons/chevron-left.svg");
-                            clicked => { root.hero-prev(); }
-                        }
-
-                        CircleIconButton {
-                            size: 32px;
-                            icon-size: 14px;
-                            on-dark-media: true;
-                            icon: @image-url("../icons/chevron-right.svg");
-                            clicked => { root.hero-next(); }
-                        }
-                    }
-
-                    // 左下主视觉信息块（VidHub 风格：大艺术字 Logo + 干净元信息行 + 简介 + 精致多源评分 + 播放胶囊）
-                    if !root.hero-animating: VerticalLayout {
-                        x: 30px;
-                        y: parent.height - self.preferred-height - 26px;
-                        width: min(640px, parent.width - 60px);
-                        height: self.preferred-height;
-                        spacing: 10px;
-
-                        if root.hero.has-logo: Rectangle {
-                            width: min(400px, parent.width);
-                            height: 88px;
-                            background: transparent;
-                            Image {
-                                source: root.hero.logo;
-                                width: 100%;
-                                height: 100%;
-                                image-fit: contain;
-                                horizontal-alignment: left;
-                            }
-                        }
-
-                        if !root.hero.has-logo: Text {
-                            text: root.hero.title != "" ? root.hero.title : (root.loading ? "正在加载精选影片..." : root.server-name);
-                            color: #FFFFFF;
-                            font-size: 36px;
-                            font-weight: 800;
-                            overflow: elide;
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            if root.hero.rating != "": Text {
-                                text: "★ " + root.hero.rating;
-                                color: #F5C518;
-                                font-size: 13.5px;
-                                font-weight: 700;
-                                vertical-alignment: center;
-                            }
-                            if root.hero.rating != "" && (root.hero.year != "" || root.hero.genres != "" || root.hero.runtime != ""): Text {
-                                text: "|";
-                                color: #FFFFFF55;
-                                font-size: 12px;
-                                vertical-alignment: center;
-                            }
-                            if root.hero.year != "": Text {
-                                text: root.hero.year;
-                                color: #F2F2F7EB;
-                                font-size: 13px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
-                            if root.hero.year != "" && (root.hero.genres != "" || root.hero.runtime != ""): Text {
-                                text: "|";
-                                color: #FFFFFF55;
-                                font-size: 12px;
-                                vertical-alignment: center;
-                            }
-                            if root.hero.genres != "": Text {
-                                text: root.hero.genres;
-                                color: #F2F2F7EB;
-                                font-size: 13px;
-                                font-weight: 500;
-                                vertical-alignment: center;
-                            }
-                            if root.hero.genres != "" && root.hero.runtime != "": Text {
-                                text: "|";
-                                color: #FFFFFF55;
-                                font-size: 12px;
-                                vertical-alignment: center;
-                            }
-                            if root.hero.runtime != "": Text {
-                                text: root.hero.runtime;
-                                color: #D1D1D6;
-                                font-size: 12.5px;
-                                font-weight: 500;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        if root.hero.overview != "": Text {
-                            text: root.hero.overview;
-                            color: #E5E5EAE6;
-                            font-size: 13.5px;
-                            wrap: word-wrap;
-                            max-height: 58px;
-                            overflow: elide;
-                        }
-
-                        if root.hero-ratings.length > 0: RatingBadgesRow {
-                            ratings: root.hero-ratings;
-                            on-dark: true;
-                        }
-
-                        if root.hero.id != "": HorizontalLayout {
-                            padding-top: 4px;
-                            spacing: 10px;
-                            alignment: start;
-
-                            CinemaPlayButton {
-                                label: "立即播放";
-                                force-dark-hero: true;
-                                clicked => { root.play-item(root.hero.id); }
-                            }
-
-                            GlassButton {
-                                label: "查看详情";
-                                icon: @image-url("../icons/info.svg");
-                                has-icon: true;
-                                pill: true;
-                                on-dark-media: true;
-                                btn-height: 42px;
-                                clicked => { root.open-item(root.hero.id); }
-                            }
-                        }
-                    }
+                    width: parent.width * 0.60;
+                    height: parent.height;
+                    background: Theme.dark
+                        ? @linear-gradient(90deg, root.stage-solid 0%, root.stage-solid.with-alpha(0.84) 36%, root.stage-solid.with-alpha(0.32) 70%, root.stage-solid.with-alpha(0.0) 100%)
+                        : @linear-gradient(90deg, #14171EE0 0%, #14171EB8 34%, #14171E44 68%, #14171E00 100%);
                 }
 
-                // 右侧 3 张严格 16:9 轮换海报卡（带同步上移/下移补位与底部新卡渐入过渡，消除生硬跳变）
-                if root.hero-slides.length > 0: Rectangle {
-                    x: hero-stage.main-w + hero-stage.col-gap;
+                // 纵向底部融底（90% 起 100% 到达完全不透明 stage-solid，与下方画布像素零色差）
+                Rectangle {
+                    x: 0;
                     y: 0;
-                    width: hero-stage.side-w;
-                    height: 100%;
-                    clip: true;
-                    background: transparent;
+                    width: parent.width;
+                    height: parent.height;
+                    background: @linear-gradient(
+                        180deg,
+                        #00000010 0%,
+                        #00000000 42%,
+                        root.stage-solid.with-alpha(0.42) 68%,
+                        root.stage-solid.with-alpha(0.92) 84%,
+                        root.stage-solid 91%,
+                        root.stage-solid 100%
+                    );
+                }
 
-                    for slide[idx] in root.hero-slides: Rectangle {
-                        property <bool> shift-up: root.hero-animating && root.hero-dir >= 0 && idx >= hero-stage.clamped-slot;
-                        property <bool> shift-down: root.hero-animating && root.hero-dir < 0;
-                        property <bool> entering-new: root.hero-animating && (
-                            (root.hero-dir >= 0 && idx == root.hero-slides.length - 1)
-                            || (root.hero-dir < 0 && idx == 0)
-                        );
-                        x: 0;
-                        y: idx * hero-stage.slot-step
-                            + (self.shift-up ? (1.0 - root.rail-ease) * hero-stage.slot-step : 0px)
-                            - (self.shift-down ? (1.0 - root.rail-ease) * hero-stage.slot-step : 0px);
+                // 左下 Infuse 极简信息块（48px 严格对齐下方书架，层次宽松不拥挤）
+                VerticalLayout {
+                    x: 48px;
+                    y: parent.height - self.preferred-height - 44px + (root.hero-animating ? (1.0 - root.hero-text-ease) * 14px : 0px);
+                    width: min(500px, max(280px, parent.width - 260px));
+                    height: self.preferred-height;
+                    spacing: 11px;
+                    opacity: root.hero-animating ? root.hero-text-ease : 1.0;
+
+                    if root.hero.has-logo: Rectangle {
+                        width: min(350px, parent.width);
+                        height: 76px;
+                        background: transparent;
+                        Image {
+                            source: root.hero.logo;
+                            width: 100%;
+                            height: 100%;
+                            image-fit: contain;
+                            horizontal-alignment: left;
+                        }
+                    }
+
+                    if !root.hero.has-logo: Text {
+                        text: root.hero.title != "" ? root.hero.title : (root.loading ? "正在加载精选影片..." : root.server-name);
+                        color: #FFFFFF;
+                        font-size: 36px;
+                        font-weight: 800;
+                        overflow: elide;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 9px;
+                        alignment: start;
+                        if root.hero.rating != "": Text {
+                            text: "★ " + root.hero.rating;
+                            color: #F5C518;
+                            font-size: 13px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        if root.hero.year != "": Text {
+                            text: root.hero.year;
+                            color: #FFFFFFEE;
+                            font-size: 13px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        if root.hero.genres != "": Text {
+                            text: root.hero.genres;
+                            color: #FFFFFFDC;
+                            font-size: 13px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+                        if root.hero.runtime != "": Text {
+                            text: root.hero.runtime;
+                            color: #FFFFFFCC;
+                            font-size: 12.5px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // 严格硬裁剪 2 行导语（外包固定高 clip 容器，绝不溢出撑爆布局）
+                    if root.hero.overview != "": Rectangle {
                         width: 100%;
-                        height: hero-stage.side-card-h;
-                        opacity: self.entering-new ? (0.12 + 0.88 * root.rail-ease) : 1.0;
-                        border-radius: Theme.radius-md;
+                        height: 38px;
                         clip: true;
-                        background: #141416;
-                        border-width: qta.has-hover ? 1.5px : 1px;
-                        border-color: qta.has-hover ? #FFFFFF99 : Theme.border-strong;
-                        animate border-color { duration: Theme.dur-fast; }
-
-                        if slide.has-backdrop: Image {
-                            source: slide.backdrop;
-                            width: 100%;
-                            height: 100%;
-                            image-fit: cover;
-                        }
-
-                        // 底部暗幕：凸显左下角片名、年份、标签与评分
-                        Rectangle {
-                            x: 0;
-                            y: parent.height * 0.28;
+                        background: transparent;
+                        Text {
                             width: parent.width;
-                            height: parent.height * 0.72;
-                            background: @linear-gradient(180deg, #00000000 0%, #00000072 52%, #000000E6 100%);
+                            height: parent.height;
+                            text: root.hero.overview;
+                            color: #F2F4F8E6;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                            overflow: elide;
+                        }
+                    }
+
+                    if root.hero-ratings.length > 0: RatingBadgesRow {
+                        ratings: root.hero-ratings;
+                        on-dark: true;
+                    }
+
+                    if root.hero.id != "": HorizontalLayout {
+                        padding-top: 8px;
+                        spacing: 12px;
+                        alignment: start;
+
+                        CinemaPlayButton {
+                            label: "立即播放";
+                            force-dark-hero: true;
+                            clicked => { root.play-item(root.hero.id); }
                         }
 
-                        // 悬停柔光层
-                        Rectangle {
-                            width: 100%;
-                            height: 100%;
-                            background: qta.has-hover ? #FFFFFF10 : transparent;
-                            animate background { duration: Theme.dur-fast; }
-                        }
-
-                        // 右上角轻量序号微标
-                        Rectangle {
-                            x: parent.width - 36px;
-                            y: 9px;
-                            width: 26px;
-                            height: 18px;
-                            border-radius: 5px;
-                            background: #00000088;
-                            border-width: 1px;
-                            border-color: #FFFFFF22;
-                            Text {
-                                text: "0" + (idx + 1);
-                                color: #E5E5EA;
-                                font-size: 10px;
-                                font-weight: 700;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        // 左下角叠加信息：片名 + 年份 / 标签 / 评分
-                        VerticalLayout {
-                            x: 12px;
-                            y: parent.height - self.preferred-height - 10px;
-                            width: parent.width - 24px;
-                            height: self.preferred-height;
-                            spacing: 4px;
-
-                            Text {
-                                text: slide.title;
-                                color: #FFFFFF;
-                                font-size: 14px;
-                                font-weight: 700;
-                                overflow: elide;
-                            }
-
-                            HorizontalLayout {
-                                spacing: 7px;
-                                alignment: start;
-                                if slide.year != "": Text {
-                                    text: slide.year;
-                                    color: #D1D1D6;
-                                    font-size: 11.5px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                }
-                                if slide.rating != "": Text {
-                                    text: "★ " + slide.rating;
-                                    color: #F0C66E;
-                                    font-size: 11.5px;
-                                    font-weight: 700;
-                                    vertical-alignment: center;
-                                }
-                                if slide.genres != "": Text {
-                                    text: slide.genres;
-                                    color: #C7C7CC;
-                                    font-size: 11px;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-
-                        qta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.hero-select(idx); }
+                        GlassButton {
+                            label: "查看详情";
+                            icon: @image-url("../icons/info.svg");
+                            has-icon: true;
+                            pill: true;
+                            on-dark-media: true;
+                            btn-height: 40px;
+                            clicked => { root.open-item(root.hero.id); }
                         }
                     }
                 }
 
-                // ── 切卡飞行过渡层：固定圆角 + 渐变色直乘 alpha（消除并发 saveLayer 离屏合成与逐帧裁切重算）──
-                if root.hero-animating: Rectangle {
-                    x: hero-stage.fly-cx - hero-stage.fly-w / 2;
-                    y: hero-stage.fly-cy - hero-stage.fly-h / 2;
-                    width: hero-stage.fly-w;
-                    height: hero-stage.fly-h;
-                    border-radius: Theme.radius-lg;
-                    clip: true;
-                    background: #111113;
-                    border-width: 1px;
-                    border-color: #FFFFFF44;
+                // 右下角 Infuse 风格极简哑光轮播胶囊（48px 右边距严丝合缝对齐）
+                if root.hero-count > 1: Rectangle {
+                    x: parent.width - self.width - 48px;
+                    y: parent.height - 52px;
+                    width: carousel-ctrl.preferred-width;
+                    height: 32px;
+                    border-radius: Theme.radius-pill;
+                    background: Theme.dark ? #262A32E6 : #E6EAF2F0;
+                    border-width: 0px;
 
-                    Image {
-                        source: root.hero.backdrop;
-                        width: 100%;
-                        height: 100%;
-                        image-fit: cover;
-                    }
+                    carousel-ctrl := HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        spacing: 6px;
+                        alignment: center;
 
-                    Rectangle {
-                        x: 0;
-                        y: 0;
-                        width: parent.width * 0.58;
-                        height: parent.height;
-                        background: @linear-gradient(90deg, #000000.with-alpha(0.65 * root.hero-e-scale) 0%, #000000.with-alpha(0.26 * root.hero-e-scale) 56%, #00000000 100%);
-                    }
-
-                    Rectangle {
-                        x: 0;
-                        y: parent.height * 0.36;
-                        width: parent.width;
-                        height: parent.height * 0.64;
-                        background: @linear-gradient(180deg, #00000000 0%, #000000.with-alpha(0.17 + 0.25 * root.hero-e-scale) 52%, #000000.with-alpha(0.35 + 0.53 * root.hero-e-scale) 100%);
-                    }
-
-                    // 卡片展开后半段平滑上浮淡入新片信息（与静止态 VidHub 视觉完全一致）
-                    if root.hero-text-t > 0.01: VerticalLayout {
-                        x: 30px;
-                        y: parent.height - self.preferred-height - 26px + (1.0 - root.hero-text-ease) * 16px;
-                        width: min(640px, max(160px, parent.width - 60px));
-                        height: self.preferred-height;
-                        spacing: 10px;
-                        opacity: root.hero-text-ease;
-
-                        if root.hero.has-logo: Rectangle {
-                            width: min(400px, parent.width);
-                            height: 88px;
-                            background: transparent;
+                        // 上一张
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            y: 4px;
+                            border-radius: 12px;
+                            background: prev-ta.has-hover ? (Theme.dark ? #FFFFFF22 : #0F172A12) : transparent;
                             Image {
-                                source: root.hero.logo;
-                                width: 100%;
-                                height: 100%;
-                                image-fit: contain;
-                                horizontal-alignment: left;
+                                source: @image-url("../icons/chevron-left.svg");
+                                width: 12px;
+                                height: 12px;
+                                x: 6px;
+                                y: 6px;
+                                colorize: Theme.dark ? #FFFFFFDD : Theme.text;
+                            }
+                            prev-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.hero-prev(); }
                             }
                         }
 
-                        if !root.hero.has-logo: Text {
-                            text: root.hero.title;
-                            color: #FFFFFF;
-                            font-size: 36px;
-                            font-weight: 800;
-                            overflow: elide;
-                        }
-
+                        // 轮播指示点（点击直达任意推荐影片）
                         HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            if root.hero.rating != "": Text {
-                                text: "★ " + root.hero.rating;
-                                color: #F5C518;
-                                font-size: 13.5px;
-                                font-weight: 700;
-                                vertical-alignment: center;
-                            }
-                            if root.hero.year != "": Text {
-                                text: root.hero.year;
-                                color: #F2F2F7EB;
-                                font-size: 13px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
-                            if root.hero.genres != "": Text {
-                                text: root.hero.genres;
-                                color: #F2F2F7EB;
-                                font-size: 13px;
-                                font-weight: 500;
-                                vertical-alignment: center;
+                            spacing: 6px;
+                            alignment: center;
+                            for slide[idx] in root.hero-slides: VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: idx == root.hero-index ? 22px : 7px;
+                                    height: 6px;
+                                    border-radius: 3px;
+                                    background: idx == root.hero-index
+                                        ? (Theme.is-hills ? Theme.accent : (Theme.dark ? #FFFFFF : Theme.text))
+                                        : (dot-ta.has-hover
+                                            ? (Theme.dark ? #FFFFFF99 : #0F172A55)
+                                            : (Theme.dark ? #FFFFFF44 : #0F172A28));
+                                    animate width { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                    animate background { duration: Theme.dur-fast; }
+
+                                    dot-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.hero-select(idx); }
+                                    }
+                                }
                             }
                         }
 
-                        if root.hero.overview != "": Text {
-                            text: root.hero.overview;
-                            color: #E5E5EAE6;
-                            font-size: 13.5px;
-                            wrap: word-wrap;
-                            max-height: 58px;
-                            overflow: elide;
-                        }
-
-                        if root.hero-ratings.length > 0: RatingBadgesRow {
-                            ratings: root.hero-ratings;
-                            on-dark: true;
-                        }
-
-                        if root.hero.id != "": HorizontalLayout {
-                            padding-top: 4px;
-                            spacing: 10px;
-                            alignment: start;
-                            CinemaPlayButton { label: "立即播放"; force-dark-hero: true; }
-                            GlassButton {
-                                label: "查看详情";
-                                icon: @image-url("../icons/info.svg");
-                                has-icon: true;
-                                pill: true;
-                                on-dark-media: true;
-                                btn-height: 42px;
+                        // 下一张
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            y: 4px;
+                            border-radius: 12px;
+                            background: next-ta.has-hover ? (Theme.dark ? #FFFFFF22 : #0F172A12) : transparent;
+                            Image {
+                                source: @image-url("../icons/chevron-right.svg");
+                                width: 12px;
+                                height: 12px;
+                                x: 6px;
+                                y: 6px;
+                                colorize: Theme.dark ? #FFFFFFDD : Theme.text;
+                            }
+                            next-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.hero-next(); }
                             }
                         }
                     }
                 }
             }
+
+            // ── 下方 Infuse 画廊内容书架流（48px 严丝合缝左对齐 Hero，呼吸感充足） ──
+            VerticalLayout {
+                padding-top: 10px;
+                padding-left: 48px;
+                padding-right: 48px;
+                padding-bottom: 60px;
+                spacing: 34px;
 
             if root.error-text != "": Rectangle {
                 height: 46px;
@@ -753,19 +537,19 @@ export component HomePage inherits Rectangle {
                 }
 
                 lib-fl := Flickable {
-                    height: 186px;
+                    height: 174px;
                     width: 100%;
                     interactive: true;
-                    content-height: 186px;
+                    content-height: 174px;
                     content-width: lib-row.preferred-width;
                     animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                     lib-row := HorizontalLayout {
-                        spacing: 16px;
+                        spacing: 18px;
                         alignment: start;
                         for view in root.libraries: CinemaLibraryBanner {
                             view: view;
-                            card-width: 310px;
-                            card-height: 174px;
+                            card-width: 292px;
+                            card-height: 162px;
                             scrolling: home-scroll.is-scrolling;
                             clicked(id) => { root.open-library(id); }
                             context-requested(id, name, mx, my) => {
@@ -823,6 +607,7 @@ export component HomePage inherits Rectangle {
                         }
                     }
                 }
+            }
             }
         }
     }

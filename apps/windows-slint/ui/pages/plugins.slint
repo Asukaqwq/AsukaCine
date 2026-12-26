@@ -49,7 +49,7 @@ export component PluginsPage inherits Rectangle {
     callback open-surface(string);
     callback trigger-action(string);
 
-    background: Theme.bg;
+    background: transparent;
 
     SmoothScroll {
         width: 100%;
@@ -60,7 +60,7 @@ export component PluginsPage inherits Rectangle {
         body := VerticalLayout {
             x: max(0px, (root.width - 1200px) / 2);
             width: min(root.width, 1200px);
-            padding-top: Theme.topbar-h + 24px;
+            padding-top: Theme.page-top-pad + 24px;
             padding-left: 48px;
             padding-right: 48px;
             padding-bottom: 56px;

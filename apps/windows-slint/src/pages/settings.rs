@@ -68,22 +68,41 @@ pub fn tab_matches(tab_id: i32, query: &str) -> bool {
     q.split_whitespace().all(|tok| hay.contains(tok))
 }
 
-/// 读取持久化主题预设（支持 dark / light / vidhub-dark / vidhub-light，默认 dark）
+/// 读取持久化主题预设（支持 hills-dark / hills-light / dark / light / vidhub-dark / vidhub-light，默认 hills-dark）
 pub fn load_persisted_theme_preset(data_dir: &Path) -> String {
     let path = data_dir.join("ui_theme.txt");
     match std::fs::read_to_string(path).ok().as_deref().map(str::trim) {
+        Some("hills-light") => "hills-light".into(),
+        Some("hills-dark") => "hills-dark".into(),
         Some("light") => "light".into(),
+        Some("dark") => "dark".into(),
         Some("vidhub-dark") => "vidhub-dark".into(),
         Some("vidhub-light") => "vidhub-light".into(),
-        _ => "dark".into(),
+        _ => "hills-dark".into(),
     }
+}
+
+/// 读取持久化侧边导航栏折叠状态（记住上次收起/展开选择，默认展开）
+pub fn load_persisted_sidebar_collapsed(data_dir: &Path) -> bool {
+    let path = data_dir.join("ui_sidebar.txt");
+    matches!(
+        std::fs::read_to_string(path).ok().as_deref().map(str::trim),
+        Some("collapsed") | Some("1") | Some("true")
+    )
+}
+
+/// 持久化保存侧边导航栏折叠状态
+pub fn save_sidebar_collapsed(data_dir: &Path, collapsed: bool) {
+    let _ = std::fs::create_dir_all(data_dir);
+    let val = if collapsed { "collapsed" } else { "expanded" };
+    let _ = std::fs::write(data_dir.join("ui_sidebar.txt"), val);
 }
 
 /// 读取持久化主题明暗（兼容保留）
 #[allow(dead_code)]
 pub fn load_persisted_dark_theme(data_dir: &Path) -> bool {
     let preset = load_persisted_theme_preset(data_dir);
-    preset == "dark" || preset == "vidhub-dark"
+    preset == "hills-dark" || preset == "dark" || preset == "vidhub-dark"
 }
 
 #[derive(Clone)]
@@ -109,34 +128,41 @@ impl InterpLevelDto {
     }
 }
 
-/// 即时无闪烁切换主题预设（dark / light / vidhub-dark / vidhub-light），同步 Win11 DWM 边框并落盘记忆。
+/// 即时无闪烁切换主题预设，同步 Win11 DWM Mica / 边框并落盘记忆。
 pub fn set_theme_preset(ctx: &AppCtx, preset: &str) {
     let normalized = match preset {
+        "hills-light" => "hills-light",
+        "hills-dark" => "hills-dark",
         "light" => "light",
+        "dark" => "dark",
         "vidhub-dark" => "vidhub-dark",
         "vidhub-light" => "vidhub-light",
-        _ => "dark",
+        _ => "hills-dark",
     };
-    let dark = normalized == "dark" || normalized == "vidhub-dark";
+    let dark = normalized == "hills-dark" || normalized == "dark" || normalized == "vidhub-dark";
+    let want_mica = normalized == "hills-dark" || normalized == "hills-light";
     let _ = std::fs::create_dir_all(&ctx.data_dir);
     let _ = std::fs::write(ctx.data_dir.join("ui_theme.txt"), normalized);
     let preset_owned = normalized.to_string();
     let ui_weak = ctx.ui.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
+            let mica_on = win_chrome::set_window_mica(ui.window(), want_mica, dark);
+            ui.global::<Theme>().set_mica_active(mica_on);
             ui.global::<Theme>().set_preset(preset_owned.clone().into());
             ui.global::<Theme>().set_dark(dark);
             ui.set_theme_preset(preset_owned.into());
             ui.set_dark_theme(dark);
-            win_chrome::set_window_theme(ui.window(), dark);
         }
     });
 }
 
-/// 顶栏日月键 / 快捷键 T 明暗切换：保留当前色系（经典黑白 或 VidHub 蓝灰）。
+/// 顶栏日月键 / 快捷键 T 明暗切换：保留当前色系（Hills 云母 / 经典黑白 / VidHub 蓝灰）。
 pub fn set_dark_theme(ctx: &AppCtx, dark: bool) {
     let cur = load_persisted_theme_preset(&ctx.data_dir);
-    let next = if cur.starts_with("vidhub") {
+    let next = if cur.starts_with("hills") {
+        if dark { "hills-dark" } else { "hills-light" }
+    } else if cur.starts_with("vidhub") {
         if dark { "vidhub-dark" } else { "vidhub-light" }
     } else if dark {
         "dark"

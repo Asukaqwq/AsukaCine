@@ -10,22 +10,28 @@ import { SmoothScroll } from "../components.slint";
 component OsdIconBtn inherits Rectangle {
     in property <image> icon;
     in property <bool> active: false;
+    in property <bool> focal: false;
     in property <bool> danger: false;
     in property <length> btn-size: 36px;
     in property <length> icon-size: 18px;
+    in property <length> btn-radius: root.btn-size / 2;
     callback clicked();
     callback hovered-move();
 
     width: root.btn-size;
     height: root.btn-size;
-    border-radius: root.btn-size / 2;
-    background: root.active
-        ? #FFFFFF26
-        : (ta.pressed
-            ? (root.danger ? #FF453AD4 : #FFFFFF30)
-            : (ta.has-hover
-                ? (root.danger ? #FF453AA8 : #FFFFFF1A)
-                : transparent));
+    border-radius: root.btn-radius;
+    background: root.focal
+        ? (ta.pressed ? #DCE6F7 : (ta.has-hover ? #FFFFFF : #F2F5FAF2))
+        : (root.active
+            ? #3B82F632
+            : (ta.pressed
+                ? (root.danger ? #E81123D8 : #FFFFFF2A)
+                : (ta.has-hover
+                    ? (root.danger ? #E81123B8 : #FFFFFF1A)
+                    : transparent)));
+    border-width: root.active && !root.focal ? 1px : 0px;
+    border-color: root.active && !root.focal ? #5BA0FF44 : transparent;
     animate background { duration: 130ms; }
 
     Image {
@@ -34,7 +40,9 @@ component OsdIconBtn inherits Rectangle {
         height: root.icon-size;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        colorize: root.active || ta.has-hover ? #FFFFFF : #E8E8EE;
+        colorize: root.focal
+            ? #10141E
+            : (root.active ? #78B4FF : (ta.has-hover ? #FFFFFF : #E8ECF4));
     }
 
     ta := TouchArea {
@@ -59,10 +67,12 @@ component OsdChipBtn inherits Rectangle {
 
     height: root.btn-height;
     width: row.preferred-width;
-    border-radius: 9px;
+    border-radius: 8px;
     background: root.active
-        ? #FFFFFF
-        : (ta.pressed ? #FFFFFF28 : (ta.has-hover ? #FFFFFF1D : #FFFFFF11));
+        ? (ta.pressed ? #2B72E5 : (ta.has-hover ? #4D90FF : #3B82F6))
+        : (ta.pressed ? #FFFFFF24 : (ta.has-hover ? #FFFFFF1A : #FFFFFF10));
+    border-width: root.active ? 0px : 1px;
+    border-color: ta.has-hover ? #FFFFFF22 : #FFFFFF12;
     animate background { duration: 110ms; }
 
     row := HorizontalLayout {
@@ -76,12 +86,12 @@ component OsdChipBtn inherits Rectangle {
                 source: root.icon;
                 width: 14px;
                 height: 14px;
-                colorize: root.active ? #0A0C12 : (ta.has-hover ? #FFFFFF : #E5E5EA);
+                colorize: root.active ? #FFFFFF : (ta.has-hover ? #FFFFFF : #D8DEE9);
             }
         }
         Text {
             text: root.label;
-            color: root.active ? #0A0C12 : (ta.has-hover ? #FFFFFF : #F0F0F5);
+            color: root.active ? #FFFFFF : (ta.has-hover ? #FFFFFF : #ECEFF4);
             font-size: 12px;
             font-weight: root.active ? 700 : 500;
             vertical-alignment: center;
@@ -110,10 +120,12 @@ component OsdTabBtn inherits Rectangle {
 
     height: 34px;
     width: row.preferred-width;
-    border-radius: 17px;
+    border-radius: 9px;
     background: root.active
-        ? #FFFFFF28
+        ? #3B82F630
         : (ta.pressed ? #FFFFFF22 : (ta.has-hover ? #FFFFFF16 : transparent));
+    border-width: root.active ? 1px : 0px;
+    border-color: root.active ? #5BA0FF44 : transparent;
     animate background { duration: 130ms; }
 
     row := HorizontalLayout {
@@ -127,12 +139,12 @@ component OsdTabBtn inherits Rectangle {
                 source: root.icon;
                 width: 15px;
                 height: 15px;
-                colorize: root.active || ta.has-hover ? #FFFFFF : #E2E2E8;
+                colorize: root.active ? #78B4FF : (ta.has-hover ? #FFFFFF : #E2E6EE);
             }
         }
         Text {
             text: root.label;
-            color: root.active || ta.has-hover ? #FFFFFF : #ECECF2;
+            color: root.active ? #FFFFFF : (ta.has-hover ? #FFFFFF : #E8ECF4);
             font-size: 12.5px;
             font-weight: root.active ? 700 : 500;
             vertical-alignment: center;
@@ -143,7 +155,7 @@ component OsdTabBtn inherits Rectangle {
                 width: 5px;
                 height: 5px;
                 border-radius: 2.5px;
-                background: #34D399;
+                background: #5BA0FF;
             }
         }
     }
@@ -171,7 +183,7 @@ component DrawerSegTab inherits Rectangle {
 
     Text {
         text: root.label;
-        color: root.active ? #FFFFFF : (ta.has-hover ? #EBEBF0 : #9A9AA6);
+        color: root.active ? #FFFFFF : (ta.has-hover ? #ECEFF4 : #9AA3B5);
         font-size: 12.5px;
         font-weight: root.active ? 700 : 500;
         horizontal-alignment: center;
@@ -188,12 +200,12 @@ component DrawerSegTab inherits Rectangle {
     }
 }
 
-/// 现代无框影院列表项（取消四周硬框，柔和亮底 + 左侧圆角指示条 + 轻盈悬停反馈）
+/// 现代无框影院列表项（对齐主窗侧边栏/子菜单：柔蓝选态 + 左侧 3px 圆角强调条）
 component DrawerListRow inherits Rectangle {
     in property <string> label;
     in property <string> sublabel: "";
     in property <string> badge: "";
-    in property <color> badge-color: #A1A1A6;
+    in property <color> badge-color: #9AA3B5;
     in property <image> icon;
     in property <bool> has-icon: false;
     in property <bool> active: false;
@@ -201,10 +213,10 @@ component DrawerListRow inherits Rectangle {
     callback hovered-move();
 
     height: root.sublabel != "" ? 54px : 42px;
-    border-radius: 10px;
+    border-radius: 9px;
     background: root.active
-        ? #FFFFFF1D
-        : (ta.pressed ? #FFFFFF1F : (ta.has-hover ? #FFFFFF12 : transparent));
+        ? #3B82F626
+        : (ta.pressed ? #FFFFFF1D : (ta.has-hover ? #FFFFFF11 : transparent));
     animate background { duration: 110ms; }
 
     // 左侧选中圆角指示条
@@ -214,7 +226,7 @@ component DrawerListRow inherits Rectangle {
         width: 3px;
         height: parent.height - 20px;
         border-radius: 1.5px;
-        background: #FFFFFF;
+        background: #5BA0FF;
     }
 
     HorizontalLayout {
@@ -232,7 +244,7 @@ component DrawerListRow inherits Rectangle {
                     source: root.active ? @image-url("../icons/check.svg") : root.icon;
                     width: 15px;
                     height: 15px;
-                    colorize: root.active ? #FFFFFF : #AEAEB2;
+                    colorize: root.active ? #78B4FF : #9AA3B5;
                 }
             }
             VerticalLayout {
@@ -241,14 +253,14 @@ component DrawerListRow inherits Rectangle {
                 spacing: 2px;
                 Text {
                     text: root.label;
-                    color: root.active ? #FFFFFF : #EBEBF0;
+                    color: root.active ? #FFFFFF : #ECEFF4;
                     font-size: 13px;
                     font-weight: root.active ? 700 : 500;
                     overflow: elide;
                 }
                 if root.sublabel != "": Text {
                     text: root.sublabel;
-                    color: #9A9AA6;
+                    color: #8F99AB;
                     font-size: 11px;
                     font-weight: 500;
                     overflow: elide;
@@ -262,7 +274,7 @@ component DrawerListRow inherits Rectangle {
                 height: 22px;
                 width: bdg-t.preferred-width + 12px;
                 border-radius: 11px;
-                background: #FFFFFF10;
+                background: #FFFFFF12;
                 bdg-t := Text {
                     text: root.badge;
                     color: root.badge-color;
@@ -286,13 +298,15 @@ component DrawerListRow inherits Rectangle {
     }
 }
 
-/// 现代分组卡片（柔和半透明底、无刺眼硬边框，用于统一包裹表单/列表组）
+/// 现代分组卡片（柔和半透明磨砂底 + 极轻发丝线）
 component DrawerGroupCard inherits Rectangle {
     border-radius: 12px;
-    background: #FFFFFF0B;
+    background: #FFFFFF0A;
+    border-width: 1px;
+    border-color: #FFFFFF10;
 }
 
-/// 精简开关行（用于音轨抽屉等轻量音效开关，无阴影 blur 负担）
+/// 精简开关行（对齐 Hills 柔蓝开关，无阴影 blur 负担）
 component DrawerSwitchRow inherits Rectangle {
     in property <string> label;
     in property <string> sublabel: "";
@@ -317,14 +331,14 @@ component DrawerSwitchRow inherits Rectangle {
             spacing: 2px;
             Text {
                 text: root.label;
-                color: #E5E5EA;
+                color: #ECEFF4;
                 font-size: 12.5px;
                 font-weight: 500;
                 overflow: elide;
             }
             if root.sublabel != "": Text {
                 text: root.sublabel;
-                color: #8E929E;
+                color: #8F99AB;
                 font-size: 10.5px;
                 overflow: elide;
             }
@@ -333,13 +347,13 @@ component DrawerSwitchRow inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Rectangle {
-                width: 34px;
+                width: 36px;
                 height: 20px;
                 border-radius: 10px;
-                background: root.checked ? #2EC46A : #FFFFFF2A;
+                background: root.checked ? #3B82F6 : #FFFFFF26;
                 animate background { duration: 150ms; }
                 Rectangle {
-                    x: root.checked ? 16px : 2px;
+                    x: root.checked ? 18px : 2px;
                     y: 2px;
                     width: 16px;
                     height: 16px;
@@ -356,7 +370,7 @@ component DrawerSwitchRow inherits Rectangle {
         y: parent.height - 1px;
         width: parent.width - 24px;
         height: 1px;
-        background: #FFFFFF12;
+        background: #FFFFFF10;
     }
 
     ta := TouchArea {
@@ -396,7 +410,7 @@ component DrawerStepperRow inherits Rectangle {
 
         Text {
             text: root.label;
-            color: #E5E5EA;
+            color: #ECEFF4;
             font-size: 12.5px;
             font-weight: 500;
             vertical-alignment: center;
@@ -428,7 +442,7 @@ component DrawerStepperRow inherits Rectangle {
             if !root.has-reset: Text {
                 min-width: 48px;
                 text: root.value-text;
-                color: #F5D08A;
+                color: #78B4FF;
                 font-size: 12px;
                 font-weight: 700;
                 horizontal-alignment: center;
@@ -1025,10 +1039,10 @@ export component PlayerOverlayWindow inherits Window {
             y: root.boost-active ? 20px : 10px;
             height: 36px;
             width: bst-r.preferred-width;
-            border-radius: 10px;
-            background: #0E10168C;
+            border-radius: 12px;
+            background: #121722DC;
             border-width: 1px;
-            border-color: #FFFFFF2E;
+            border-color: #FFFFFF1E;
             opacity: root.boost-active ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
             animate opacity { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -1064,9 +1078,9 @@ export component PlayerOverlayWindow inherits Window {
             height: 40px;
             width: vol-osd-row.preferred-width;
             border-radius: 12px;
-            background: #0E10168C;
+            background: #121722DC;
             border-width: 1px;
-            border-color: #FFFFFF26;
+            border-color: #FFFFFF1E;
             opacity: root.volume-osd-visible ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
             animate opacity { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -1099,7 +1113,7 @@ export component PlayerOverlayWindow inherits Window {
                             height: 100%;
                             width: root.muted ? 0px : parent.width * min(1.0, max(0.0, root.volume / 100.0));
                             border-radius: 2.5px;
-                            background: root.volume > 100 ? #E5BC6E : #0A84FF;
+                            background: root.volume > 100 ? #E5BC6E : #5BA0FF;
                             animate width { duration: 80ms; }
                         }
                     }
@@ -1116,13 +1130,13 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 顶部通栏无框影院渐变栏（固定全宽，不因右侧浮层展开而被挤压位移）──
+        // ── 顶部通栏无框影院渐变栏（柔和冷墨渐层 + 对齐主窗标题栏窗控手感）──
         Rectangle {
             x: 0px;
             y: 0px;
             width: parent.width;
             height: 76px;
-            background: @linear-gradient(180deg, #000000C8 0%, #0000005C 58%, #00000000 100%);
+            background: @linear-gradient(180deg, #0B0E14B2 0%, #0B0E1448 58%, #0B0E1400 100%);
             opacity: root.top-bar-visible ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
             animate opacity { duration: 150ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
@@ -1139,26 +1153,41 @@ export component PlayerOverlayWindow inherits Window {
             }
 
             HorizontalLayout {
-                x: 16px;
-                y: 8px;
-                width: parent.width - 32px;
+                x: 18px;
+                y: 10px;
+                width: parent.width - 36px;
                 height: 44px;
                 alignment: space-between;
                 spacing: 12px;
 
                 HorizontalLayout {
                     horizontal-stretch: 1;
-                    spacing: 10px;
+                    spacing: 12px;
                     alignment: start;
 
                     VerticalLayout {
                         alignment: center;
-                        OsdIconBtn {
-                            icon: @image-url("../icons/back.svg");
-                            btn-size: 36px;
-                            icon-size: 18px;
-                            clicked => { root.exit-player(); }
-                            hovered-move => { root.pointer-activity(); }
+                        Rectangle {
+                            width: 34px;
+                            height: 34px;
+                            border-radius: 9px;
+                            background: back-ov-ta.pressed ? #FFFFFF28 : (back-ov-ta.has-hover ? #FFFFFF1F : #FFFFFF12);
+                            border-width: 1px;
+                            border-color: back-ov-ta.has-hover ? #FFFFFF2E : #FFFFFF18;
+                            animate background { duration: 120ms; }
+                            Image {
+                                source: @image-url("../icons/back.svg");
+                                width: 16px;
+                                height: 16px;
+                                x: 9px;
+                                y: 9px;
+                                colorize: #FFFFFF;
+                            }
+                            back-ov-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.exit-player(); }
+                                pointer-event(ev) => { if ev.kind == PointerEventKind.move { root.pointer-activity(); } }
+                            }
                         }
                     }
                     VerticalLayout {
@@ -1192,10 +1221,12 @@ export component PlayerOverlayWindow inherits Window {
                             height: 24px;
                             width: spd-lbl.preferred-width + 16px;
                             border-radius: 12px;
-                            background: #FFFFFF14;
+                            background: #121722B8;
+                            border-width: 1px;
+                            border-color: #FFFFFF1A;
                             spd-lbl := Text {
                                 text: root.net-speed-text;
-                                color: #E5BC6E;
+                                color: #78B4FF;
                                 font-size: 11.5px;
                                 font-weight: 600;
                                 horizontal-alignment: center;
@@ -1208,7 +1239,8 @@ export component PlayerOverlayWindow inherits Window {
                         OsdIconBtn {
                             icon: @image-url("../icons/camera.svg");
                             btn-size: 34px;
-                            icon-size: 17px;
+                            icon-size: 16px;
+                            btn-radius: 8px;
                             clicked => { root.take-screenshot(); }
                             hovered-move => { root.pointer-activity(); }
                         }
@@ -1218,7 +1250,8 @@ export component PlayerOverlayWindow inherits Window {
                         OsdIconBtn {
                             icon: @image-url("../icons/fullscreen.svg");
                             btn-size: 34px;
-                            icon-size: 17px;
+                            icon-size: 16px;
+                            btn-radius: 8px;
                             active: root.is-fullscreen;
                             clicked => { root.toggle-fullscreen(); }
                             hovered-move => { root.pointer-activity(); }
@@ -1231,7 +1264,7 @@ export component PlayerOverlayWindow inherits Window {
                         Rectangle {
                             width: 1px;
                             height: 16px;
-                            background: #FFFFFF26;
+                            background: #FFFFFF22;
                         }
                     }
                     if !root.is-fullscreen: VerticalLayout {
@@ -1239,7 +1272,8 @@ export component PlayerOverlayWindow inherits Window {
                         OsdIconBtn {
                             icon: @image-url("../icons/win-min.svg");
                             btn-size: 34px;
-                            icon-size: 13px;
+                            icon-size: 12px;
+                            btn-radius: 7px;
                             clicked => { root.window-minimize(); }
                             hovered-move => { root.pointer-activity(); }
                         }
@@ -1249,7 +1283,8 @@ export component PlayerOverlayWindow inherits Window {
                         OsdIconBtn {
                             icon: root.is-maximized ? @image-url("../icons/win-restore.svg") : @image-url("../icons/win-max.svg");
                             btn-size: 34px;
-                            icon-size: 13px;
+                            icon-size: 12px;
+                            btn-radius: 7px;
                             clicked => { root.window-toggle-maximize(); }
                             hovered-move => { root.pointer-activity(); }
                         }
@@ -1259,7 +1294,8 @@ export component PlayerOverlayWindow inherits Window {
                         OsdIconBtn {
                             icon: @image-url("../icons/win-close.svg");
                             btn-size: 34px;
-                            icon-size: 13px;
+                            icon-size: 12px;
+                            btn-radius: 7px;
                             danger: true;
                             clicked => { root.window-close(); }
                             hovered-move => { root.pointer-activity(); }
@@ -1269,15 +1305,15 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 右侧悬浮影院面板（浮于画面之上、位于顶栏与底栏之间，绝不挤压窗控与底部按钮；纯 GPU 位移零模糊阴影）──
+        // ── 右侧悬浮影院玻璃面板（深蓝灰磨砂玻璃，悬浮于顶栏与底部悬浮控制岛之间）──
         Rectangle {
-            property <length> drawer-x: root.drawer-open ? (parent.width - root.drawer-w - 14px) : (parent.width + 16px);
+            property <length> drawer-x: root.drawer-open ? (parent.width - root.drawer-w - 18px) : (parent.width + 18px);
             x: self.drawer-x;
-            y: 58px;
+            y: 62px;
             width: root.drawer-w;
-            height: max(180px, parent.height - 160px);
+            height: max(180px, parent.height - 190px);
             background: transparent;
-            visible: self.drawer-x < parent.width + 12px;
+            visible: self.drawer-x < parent.width + 14px;
             animate drawer-x { duration: 190ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
 
             Rectangle {
@@ -1285,10 +1321,10 @@ export component PlayerOverlayWindow inherits Window {
                 y: 0px;
                 width: parent.width;
                 height: parent.height;
-                border-radius: 14px;
-                background: #0A0C12F2;
+                border-radius: 16px;
+                background: #121722EB;
                 border-width: 1px;
-                border-color: #FFFFFF22;
+                border-color: #FFFFFF1A;
                 clip: true;
 
             TouchArea {
@@ -1382,7 +1418,7 @@ export component PlayerOverlayWindow inherits Window {
                     border-radius: 10px;
                     background: #FFFFFF0D;
 
-                    // 滑动胶囊指示器（160ms 丝滑过渡）
+                    // 滑动胶囊指示器（160ms 丝滑过渡，对齐 Hills 柔蓝选态）
                     Rectangle {
                         property <length> seg-w: (parent.width - 6px) / 4;
                         x: 3px + root.settings-seg-idx * self.seg-w;
@@ -1390,7 +1426,9 @@ export component PlayerOverlayWindow inherits Window {
                         width: self.seg-w;
                         height: 30px;
                         border-radius: 8px;
-                        background: #FFFFFF22;
+                        background: #3B82F638;
+                        border-width: 1px;
+                        border-color: #5BA0FF44;
                         animate x { duration: 160ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
                     }
 
@@ -1515,18 +1553,18 @@ export component PlayerOverlayWindow inherits Window {
                         for ep in root.drawer-episodes: Rectangle {
                             height: 66px;
                             border-radius: 10px;
-                            background: ep.current ? #FFFFFF1D : (ep-ta.has-hover ? #FFFFFF12 : transparent);
+                            background: ep.current ? #3B82F624 : (ep-ta.has-hover ? #FFFFFF11 : transparent);
                             animate background { duration: 110ms; }
                             if ep.current: Rectangle {
-                                x: 2px;
+                                x: 3px;
                                 y: 12px;
                                 width: 3px;
                                 height: parent.height - 24px;
                                 border-radius: 1.5px;
-                                background: #E5BC6E;
+                                background: #5BA0FF;
                             }
                             HorizontalLayout {
-                                padding-left: 8px;
+                                padding-left: 10px;
                                 padding-right: 10px;
                                 padding-top: 6px;
                                 padding-bottom: 6px;
@@ -1536,7 +1574,7 @@ export component PlayerOverlayWindow inherits Window {
                                     height: 54px;
                                     border-radius: 8px;
                                     clip: true;
-                                    background: #181B24;
+                                    background: ep.has-thumb ? transparent : #1A202C;
                                     if ep.has-thumb: Image {
                                         source: ep.thumb;
                                         width: 100%;
@@ -1544,15 +1582,15 @@ export component PlayerOverlayWindow inherits Window {
                                         image-fit: cover;
                                     }
                                     if ep.current: Rectangle {
-                                        x: 4px;
-                                        y: 4px;
-                                        width: 46px;
+                                        x: 5px;
+                                        y: 5px;
+                                        width: 44px;
                                         height: 17px;
                                         border-radius: 8.5px;
-                                        background: #0A0C12CC;
+                                        background: #3B82F6E0;
                                         Text {
                                             text: "播放中";
-                                            color: #E5BC6E;
+                                            color: #FFFFFF;
                                             font-size: 9.5px;
                                             font-weight: 700;
                                             horizontal-alignment: center;
@@ -1566,14 +1604,14 @@ export component PlayerOverlayWindow inherits Window {
                                     spacing: 4px;
                                     Text {
                                         text: ep.index-label + " · " + ep.name;
-                                        color: ep.current ? #FFFFFF : #EBEBF0;
+                                        color: ep.current ? #FFFFFF : #ECEFF4;
                                         font-size: 13px;
                                         font-weight: ep.current ? 700 : 500;
                                         overflow: elide;
                                     }
                                     Text {
                                         text: ep.current ? "正在播放" : (ep.played ? ("已看完 · " + ep.duration) : ep.duration);
-                                        color: ep.current ? #E5BC6E : (ep.played ? #34D399CC : #8E929E);
+                                        color: ep.current ? #78B4FF : (ep.played ? #34D399CC : #8F99AB);
                                         font-size: 11px;
                                         font-weight: 500;
                                     }
@@ -2423,21 +2461,23 @@ export component PlayerOverlayWindow inherits Window {
                                             height: 46px;
                                             horizontal-stretch: 1;
                                             border-radius: 9px;
-                                            background: is-on ? #FFFFFF : (m-ta.pressed ? #FFFFFF28 : (m-ta.has-hover ? #FFFFFF1E : #FFFFFF11));
+                                            background: is-on ? #3B82F6 : (m-ta.pressed ? #FFFFFF24 : (m-ta.has-hover ? #FFFFFF1A : #FFFFFF10));
+                                            border-width: is-on ? 0px : 1px;
+                                            border-color: m-ta.has-hover ? #FFFFFF24 : #FFFFFF12;
                                             animate background { duration: 110ms; }
                                             VerticalLayout {
                                                 alignment: center;
                                                 spacing: 2px;
                                                 Text {
                                                     text: m.title;
-                                                    color: is-on ? #0A0C12 : #F2F4F8;
+                                                    color: #FFFFFF;
                                                     font-size: 11.5px;
                                                     font-weight: is-on ? 700 : 600;
                                                     horizontal-alignment: center;
                                                 }
                                                 Text {
                                                     text: m.sub;
-                                                    color: is-on ? #2C313D : #9BA1B0;
+                                                    color: is-on ? #FFFFFFD4 : #8F99AB;
                                                     font-size: 10px;
                                                     horizontal-alignment: center;
                                                     overflow: elide;
@@ -2887,9 +2927,9 @@ export component PlayerOverlayWindow inherits Window {
             height: 32px;
             width: seek-pill-row.preferred-width;
             border-radius: 16px;
-            background: #0A0C12C8;
+            background: #121722DC;
             border-width: 1px;
-            border-color: #FFFFFF22;
+            border-color: #FFFFFF1E;
             opacity: show-mini ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
             animate opacity { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -2909,31 +2949,19 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 底部无框影院渐变控制区（固定全宽，不因右侧浮层展开而位移）──
+        // ── 底部悬浮影院玻璃控制岛（轻羽化护底 + 悬浮圆角玻璃舱 + 柔蓝进度条）──
         Rectangle {
             x: 0px;
-            y: root.bottom-bar-visible ? (parent.height - 116px) : (parent.height - 108px);
+            y: root.bottom-bar-visible ? (parent.height - 122px) : (parent.height - 112px);
             width: parent.width;
-            height: 116px;
-            background: @linear-gradient(180deg, #00000000 0%, #0000006B 36%, #000000D6 100%);
+            height: 122px;
+            background: @linear-gradient(180deg, #0B0E1400 0%, #0B0E1452 52%, #0B0E14A8 100%);
             opacity: root.bottom-bar-visible ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
             animate opacity { duration: 150ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
             animate y { duration: 160ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
 
-            TouchArea {
-                width: 100%;
-                height: 100%;
-                scroll-event(ev) => {
-                    root.pointer-activity();
-                    accept
-                }
-                pointer-event(ev) => {
-                    if ev.kind == PointerEventKind.move { root.pointer-activity(); }
-                }
-            }
-
-            // 悬停进度条时的实时时间预览气泡
+            // 悬停进度条时的实时时间预览气泡（浮于玻璃控制岛正上方）
             if seek-ta.has-hover && root.duration-secs > 0: Rectangle {
                 property <float> hover-frac: clamp(seek-ta.mouse-x / max(1px, seek-ta.width), 0, 1);
                 property <int> hover-sec: floor(hover-frac * root.duration-secs);
@@ -2944,14 +2972,14 @@ export component PlayerOverlayWindow inherits Window {
                 property <string> ss-s: ss < 10 ? ("0" + ss) : ("" + ss);
                 property <string> tip-text: hh > 0 ? (hh + ":" + mm-s + ":" + ss-s) : (mm-s + ":" + ss-s);
 
-                x: clamp(24px + seek-ta.mouse-x - self.width / 2, 18px, max(18px, parent.width - self.width - 18px));
-                y: 2px;
-                height: 24px;
+                x: clamp(38px + seek-ta.mouse-x - self.width / 2, 22px, max(22px, parent.width - self.width - 22px));
+                y: -6px;
+                height: 25px;
                 width: hover-tip-lbl.preferred-width + 16px;
-                border-radius: 12px;
-                background: #0A0C12DC;
+                border-radius: 12.5px;
+                background: #121722EC;
                 border-width: 1px;
-                border-color: #FFFFFF28;
+                border-color: #FFFFFF22;
                 hover-tip-lbl := Text {
                     text: tip-text;
                     color: #FFFFFF;
@@ -2962,304 +2990,330 @@ export component PlayerOverlayWindow inherits Window {
                 }
             }
 
-            // 全宽影院进度条热区（3.5px -> 悬停 6px + 圆形柔光滑块 + 章节/片头片尾标记）
+            // 悬浮深蓝灰磨砂玻璃控制舱（对齐右侧抽屉玻璃材质）
             Rectangle {
-                x: 24px;
-                y: 28px;
-                width: parent.width - 48px;
-                height: 24px;
-                background: transparent;
+                x: 20px;
+                y: 22px;
+                width: parent.width - 40px;
+                height: 86px;
+                border-radius: 16px;
+                background: #121722DC;
+                border-width: 1px;
+                border-color: #FFFFFF1A;
 
-                Rectangle {
-                    x: 0;
-                    y: seek-ta.has-hover || seek-ta.pressed ? 9px : 10.25px;
-                    width: parent.width;
-                    height: seek-ta.has-hover || seek-ta.pressed ? 6px : 3.5px;
-                    border-radius: 3px;
-                    background: #FFFFFF2B;
-                    animate height { duration: 120ms; }
-                    animate y { duration: 120ms; }
-
-                    Rectangle {
-                        x: 0;
-                        y: 0;
-                        width: root.duration-secs > 0 ? parent.width * clamp(root.buffered-secs / root.duration-secs, 0, 1) : 0px;
-                        height: 100%;
-                        border-radius: 3px;
-                        background: #FFFFFF46;
-                    }
-
-                    if root.duration-secs > 0 && root.intro-end-secs > root.intro-start-secs + 0.5: Rectangle {
-                        x: parent.width * clamp(root.intro-start-secs / root.duration-secs, 0, 1);
-                        y: 0px;
-                        width: max(3px, parent.width * clamp((root.intro-end-secs - root.intro-start-secs) / root.duration-secs, 0, 1));
-                        height: 100%;
-                        border-radius: 3px;
-                        background: #34D399B8;
-                    }
-                    if root.duration-secs > 0 && root.outro-end-secs > root.outro-start-secs + 0.5: Rectangle {
-                        x: parent.width * clamp(root.outro-start-secs / root.duration-secs, 0, 1);
-                        y: 0px;
-                        width: max(3px, parent.width * clamp((root.outro-end-secs - root.outro-start-secs) / root.duration-secs, 0, 1));
-                        height: 100%;
-                        border-radius: 3px;
-                        background: #F59E0BB8;
-                    }
-
-                    Rectangle {
-                        x: 0;
-                        y: 0;
-                        width: root.duration-secs > 0 ? parent.width * clamp(root.position-secs / root.duration-secs, 0, 1) : 0px;
-                        height: 100%;
-                        border-radius: 3px;
-                        background: #FFFFFF;
-                    }
-
-                    for ch in root.chapters: Rectangle {
-                        x: ch.start-frac * parent.width - 1px;
-                        y: 0px;
-                        width: 2px;
-                        height: parent.height;
-                        background: #000000BB;
-                    }
-                }
-
-                // 悬停/拖动时渐显的圆形柔光滑块
-                Rectangle {
-                    property <float> prog: root.duration-secs > 0 ? clamp(root.position-secs / root.duration-secs, 0, 1) : 0;
-                    width: seek-ta.has-hover || seek-ta.pressed ? 13px : 0px;
-                    height: seek-ta.has-hover || seek-ta.pressed ? 13px : 0px;
-                    border-radius: 6.5px;
-                    background: #FFFFFF;
-                    x: clamp(parent.width * prog - self.width / 2, 0px, max(0px, parent.width - self.width));
-                    y: (parent.height - self.height) / 2;
-                    animate width { duration: 110ms; }
-                    animate height { duration: 110ms; }
-                }
-
-                seek-ta := TouchArea {
-                    enabled: root.duration-secs > 0;
-                    mouse-cursor: root.duration-secs > 0 ? pointer : default;
-                    clicked => {
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    scroll-event(ev) => {
                         root.pointer-activity();
-                    }
-                    moved => {
-                        root.pointer-activity();
-                        if self.pressed && root.duration-secs > 0 {
-                            root.seek(clamp(self.mouse-x / self.width, 0, 1) * root.duration-secs);
-                        }
+                        accept
                     }
                     pointer-event(ev) => {
-                        if ev.kind == PointerEventKind.move {
+                        if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+                    }
+                }
+
+                // 进度条热区（3.5px -> 悬停 6px + 柔蓝填充 + 圆形柔光滑块 + 章节/片头片尾标记）
+                Rectangle {
+                    x: 18px;
+                    y: 8px;
+                    width: parent.width - 36px;
+                    height: 24px;
+                    background: transparent;
+
+                    Rectangle {
+                        x: 0;
+                        y: seek-ta.has-hover || seek-ta.pressed ? 9px : 10.25px;
+                        width: parent.width;
+                        height: seek-ta.has-hover || seek-ta.pressed ? 6px : 3.5px;
+                        border-radius: 3px;
+                        background: #FFFFFF24;
+                        animate height { duration: 120ms; }
+                        animate y { duration: 120ms; }
+
+                        Rectangle {
+                            x: 0;
+                            y: 0;
+                            width: root.duration-secs > 0 ? parent.width * clamp(root.buffered-secs / root.duration-secs, 0, 1) : 0px;
+                            height: 100%;
+                            border-radius: 3px;
+                            background: #FFFFFF40;
+                        }
+
+                        if root.duration-secs > 0 && root.intro-end-secs > root.intro-start-secs + 0.5: Rectangle {
+                            x: parent.width * clamp(root.intro-start-secs / root.duration-secs, 0, 1);
+                            y: 0px;
+                            width: max(3px, parent.width * clamp((root.intro-end-secs - root.intro-start-secs) / root.duration-secs, 0, 1));
+                            height: 100%;
+                            border-radius: 3px;
+                            background: #34D399C0;
+                        }
+                        if root.duration-secs > 0 && root.outro-end-secs > root.outro-start-secs + 0.5: Rectangle {
+                            x: parent.width * clamp(root.outro-start-secs / root.duration-secs, 0, 1);
+                            y: 0px;
+                            width: max(3px, parent.width * clamp((root.outro-end-secs - root.outro-start-secs) / root.duration-secs, 0, 1));
+                            height: 100%;
+                            border-radius: 3px;
+                            background: #F59E0BC0;
+                        }
+
+                        Rectangle {
+                            x: 0;
+                            y: 0;
+                            width: root.duration-secs > 0 ? parent.width * clamp(root.position-secs / root.duration-secs, 0, 1) : 0px;
+                            height: 100%;
+                            border-radius: 3px;
+                            background: #5BA0FF;
+                        }
+
+                        for ch in root.chapters: Rectangle {
+                            x: ch.start-frac * parent.width - 1px;
+                            y: 0px;
+                            width: 2px;
+                            height: parent.height;
+                            background: #0B0E14BB;
+                        }
+                    }
+
+                    // 悬停/拖动时渐显的圆形柔光滑块
+                    Rectangle {
+                        property <float> prog: root.duration-secs > 0 ? clamp(root.position-secs / root.duration-secs, 0, 1) : 0;
+                        width: seek-ta.has-hover || seek-ta.pressed ? 14px : 0px;
+                        height: seek-ta.has-hover || seek-ta.pressed ? 14px : 0px;
+                        border-radius: 7px;
+                        background: #FFFFFF;
+                        border-width: 2px;
+                        border-color: #3B82F6;
+                        x: clamp(parent.width * prog - self.width / 2, 0px, max(0px, parent.width - self.width));
+                        y: (parent.height - self.height) / 2;
+                        animate width { duration: 110ms; }
+                        animate height { duration: 110ms; }
+                    }
+
+                    seek-ta := TouchArea {
+                        enabled: root.duration-secs > 0;
+                        mouse-cursor: root.duration-secs > 0 ? pointer : default;
+                        clicked => {
                             root.pointer-activity();
-                        } else if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                        }
+                        moved => {
                             root.pointer-activity();
-                            if root.duration-secs > 0 {
+                            if self.pressed && root.duration-secs > 0 {
                                 root.seek(clamp(self.mouse-x / self.width, 0, 1) * root.duration-secs);
                             }
-                            root.set-seek-dragging(true);
-                        } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
-                            root.set-seek-dragging(false);
+                        }
+                        pointer-event(ev) => {
+                            if ev.kind == PointerEventKind.move {
+                                root.pointer-activity();
+                            } else if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                                root.pointer-activity();
+                                if root.duration-secs > 0 {
+                                    root.seek(clamp(self.mouse-x / self.width, 0, 1) * root.duration-secs);
+                                }
+                                root.set-seek-dragging(true);
+                            } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                root.set-seek-dragging(false);
+                            }
                         }
                     }
                 }
-            }
 
-            // 底部主控行（左：轻盈播控 + 内联音量条 + 时间；右：精简 6 项面板入口）
-            HorizontalLayout {
-                x: 20px;
-                y: 56px;
-                width: parent.width - 40px;
-                height: 46px;
-                alignment: space-between;
-
+                // 底部主控行（左：焦点播放键 + 播控 + 柔蓝音量条 + 时间；右：精简 6 项面板入口）
                 HorizontalLayout {
-                    spacing: 4px;
-                    alignment: start;
-                    VerticalLayout {
-                        alignment: center;
-                        OsdIconBtn {
-                            icon: @image-url("../icons/skip-prev.svg");
-                            btn-size: 36px;
-                            icon-size: 17px;
-                            clicked => { root.step-episode(-1); }
-                            hovered-move => { root.pointer-activity(); }
+                    x: 14px;
+                    y: 34px;
+                    width: parent.width - 28px;
+                    height: 46px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 5px;
+                        alignment: start;
+                        VerticalLayout {
+                            alignment: center;
+                            OsdIconBtn {
+                                icon: @image-url("../icons/skip-prev.svg");
+                                btn-size: 34px;
+                                icon-size: 16px;
+                                clicked => { root.step-episode(-1); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
                         }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        OsdIconBtn {
-                            icon: root.paused ? @image-url("../icons/play.svg") : @image-url("../icons/pause.svg");
-                            active: true;
-                            btn-size: 42px;
-                            icon-size: 20px;
-                            clicked => { root.toggle-pause(); }
-                            hovered-move => { root.pointer-activity(); }
+                        VerticalLayout {
+                            alignment: center;
+                            OsdIconBtn {
+                                icon: root.paused ? @image-url("../icons/play.svg") : @image-url("../icons/pause.svg");
+                                focal: true;
+                                btn-size: 40px;
+                                icon-size: 18px;
+                                clicked => { root.toggle-pause(); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
                         }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        OsdIconBtn {
-                            icon: @image-url("../icons/skip-next.svg");
-                            btn-size: 36px;
-                            icon-size: 17px;
-                            clicked => { root.step-episode(1); }
-                            hovered-move => { root.pointer-activity(); }
+                        VerticalLayout {
+                            alignment: center;
+                            OsdIconBtn {
+                                icon: @image-url("../icons/skip-next.svg");
+                                btn-size: 34px;
+                                icon-size: 16px;
+                                clicked => { root.step-episode(1); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
                         }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        OsdIconBtn {
-                            icon: root.muted || root.volume <= 0 ? @image-url("../icons/volume-mute.svg") : @image-url("../icons/volume.svg");
-                            active: root.muted;
-                            btn-size: 34px;
-                            icon-size: 17px;
-                            clicked => { root.toggle-mute(); }
-                            hovered-move => { root.pointer-activity(); }
+                        VerticalLayout {
+                            alignment: center;
+                            OsdIconBtn {
+                                icon: root.muted || root.volume <= 0 ? @image-url("../icons/volume-mute.svg") : @image-url("../icons/volume.svg");
+                                active: root.muted;
+                                btn-size: 34px;
+                                icon-size: 16px;
+                                clicked => { root.toggle-mute(); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
                         }
-                    }
-                    // 内联紧凑音量滑条
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 70px;
-                            height: 22px;
-                            background: transparent;
+                        // 内联紧凑音量滑条（柔蓝填充）
+                        VerticalLayout {
+                            alignment: center;
                             Rectangle {
-                                x: 2px;
-                                y: 9px;
-                                width: parent.width - 4px;
-                                height: 4px;
-                                border-radius: 2px;
-                                background: #FFFFFF2A;
+                                width: 72px;
+                                height: 22px;
+                                background: transparent;
                                 Rectangle {
-                                    x: 0px;
-                                    y: 0px;
-                                    height: 100%;
-                                    width: root.muted ? 0px : parent.width * clamp(root.volume / 100.0, 0, 1);
+                                    x: 2px;
+                                    y: 9px;
+                                    width: parent.width - 4px;
+                                    height: 4px;
                                     border-radius: 2px;
-                                    background: root.volume > 100 ? #E5BC6E : #FFFFFF;
-                                }
-                            }
-                            Rectangle {
-                                property <float> vf: root.muted ? 0 : clamp(root.volume / 100.0, 0, 1);
-                                width: vol-bar-ta.has-hover || vol-bar-ta.pressed ? 11px : 8px;
-                                height: vol-bar-ta.has-hover || vol-bar-ta.pressed ? 11px : 8px;
-                                border-radius: self.width / 2;
-                                background: #FFFFFF;
-                                x: clamp(2px + (parent.width - 4px) * vf - self.width / 2, 0px, parent.width - self.width);
-                                y: (parent.height - self.height) / 2;
-                                animate width { duration: 100ms; }
-                                animate height { duration: 100ms; }
-                            }
-                            vol-bar-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.pointer-activity();
-                                    root.set-volume(clamp((self.mouse-x - 2px) / max(1px, self.width - 4px), 0, 1) * 100.0);
-                                }
-                                moved => {
-                                    root.pointer-activity();
-                                    if self.pressed {
-                                        root.set-volume(clamp((self.mouse-x - 2px) / max(1px, self.width - 4px), 0, 1) * 100.0);
+                                    background: #FFFFFF24;
+                                    Rectangle {
+                                        x: 0px;
+                                        y: 0px;
+                                        height: 100%;
+                                        width: root.muted ? 0px : parent.width * clamp(root.volume / 100.0, 0, 1);
+                                        border-radius: 2px;
+                                        background: root.volume > 100 ? #E5BC6E : #5BA0FF;
                                     }
                                 }
-                                pointer-event(ev) => {
-                                    if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+                                Rectangle {
+                                    property <float> vf: root.muted ? 0 : clamp(root.volume / 100.0, 0, 1);
+                                    width: vol-bar-ta.has-hover || vol-bar-ta.pressed ? 12px : 8px;
+                                    height: vol-bar-ta.has-hover || vol-bar-ta.pressed ? 12px : 8px;
+                                    border-radius: self.width / 2;
+                                    background: #FFFFFF;
+                                    x: clamp(2px + (parent.width - 4px) * vf - self.width / 2, 0px, parent.width - self.width);
+                                    y: (parent.height - self.height) / 2;
+                                    animate width { duration: 100ms; }
+                                    animate height { duration: 100ms; }
+                                }
+                                vol-bar-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.pointer-activity();
+                                        root.set-volume(clamp((self.mouse-x - 2px) / max(1px, self.width - 4px), 0, 1) * 100.0);
+                                    }
+                                    moved => {
+                                        root.pointer-activity();
+                                        if self.pressed {
+                                            root.set-volume(clamp((self.mouse-x - 2px) / max(1px, self.width - 4px), 0, 1) * 100.0);
+                                        }
+                                    }
+                                    pointer-event(ev) => {
+                                        if ev.kind == PointerEventKind.move { root.pointer-activity(); }
+                                    }
                                 }
                             }
                         }
+                        Rectangle { width: 10px; }
+                        Text {
+                            text: root.time-text;
+                            color: #ECEFF4E8;
+                            font-size: 12.5px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
                     }
-                    Rectangle { width: 10px; }
-                    Text {
-                        text: root.time-text;
-                        color: #F2F2F7E8;
-                        font-size: 13px;
-                        font-weight: 500;
-                        vertical-alignment: center;
-                    }
-                }
 
-                HorizontalLayout {
-                    spacing: 2px;
-                    alignment: end;
-                    VerticalLayout {
-                        alignment: center;
-                        OsdTabBtn {
-                            icon: @image-url("../icons/list.svg");
-                            label: "选集";
-                            active: root.drawer-tab == "episodes";
-                            clicked => { root.open-drawer(root.drawer-tab == "episodes" ? "" : "episodes"); }
-                            hovered-move => { root.pointer-activity(); }
+                    HorizontalLayout {
+                        spacing: 3px;
+                        alignment: end;
+                        VerticalLayout {
+                            alignment: center;
+                            OsdTabBtn {
+                                icon: @image-url("../icons/list.svg");
+                                label: "选集";
+                                active: root.drawer-tab == "episodes";
+                                clicked => { root.open-drawer(root.drawer-tab == "episodes" ? "" : "episodes"); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
                         }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        OsdTabBtn {
-                            icon: @image-url("../icons/speed.svg");
-                            label: root.speed + "x";
-                            active: root.drawer-tab == "speed";
-                            clicked => { root.open-drawer(root.drawer-tab == "speed" ? "" : "speed"); }
-                            hovered-move => { root.pointer-activity(); }
+                        VerticalLayout {
+                            alignment: center;
+                            OsdTabBtn {
+                                icon: @image-url("../icons/speed.svg");
+                                label: root.speed + "x";
+                                active: root.drawer-tab == "speed";
+                                clicked => { root.open-drawer(root.drawer-tab == "speed" ? "" : "speed"); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
                         }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        OsdTabBtn {
-                            icon: @image-url("../icons/audio-track.svg");
-                            label: "音轨";
-                            active: root.drawer-tab == "audio";
-                            clicked => { root.open-drawer(root.drawer-tab == "audio" ? "" : "audio"); }
-                            hovered-move => { root.pointer-activity(); }
+                        VerticalLayout {
+                            alignment: center;
+                            OsdTabBtn {
+                                icon: @image-url("../icons/audio-track.svg");
+                                label: "音轨";
+                                active: root.drawer-tab == "audio";
+                                clicked => { root.open-drawer(root.drawer-tab == "audio" ? "" : "audio"); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
                         }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        OsdTabBtn {
-                            icon: @image-url("../icons/subtitles.svg");
-                            label: "字幕";
-                            active: root.drawer-tab == "subtitle";
-                            clicked => { root.open-drawer(root.drawer-tab == "subtitle" ? "" : "subtitle"); }
-                            hovered-move => { root.pointer-activity(); }
+                        VerticalLayout {
+                            alignment: center;
+                            OsdTabBtn {
+                                icon: @image-url("../icons/subtitles.svg");
+                                label: "字幕";
+                                active: root.drawer-tab == "subtitle";
+                                clicked => { root.open-drawer(root.drawer-tab == "subtitle" ? "" : "subtitle"); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
                         }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        OsdTabBtn {
-                            icon: @image-url("../icons/danmaku.svg");
-                            label: "弹幕";
-                            dot-on: root.danmaku-enabled;
-                            active: root.drawer-tab == "danmaku";
-                            clicked => { root.open-drawer(root.drawer-tab == "danmaku" ? "" : "danmaku"); }
-                            hovered-move => { root.pointer-activity(); }
+                        VerticalLayout {
+                            alignment: center;
+                            OsdTabBtn {
+                                icon: @image-url("../icons/danmaku.svg");
+                                label: "弹幕";
+                                dot-on: root.danmaku-enabled;
+                                active: root.drawer-tab == "danmaku";
+                                clicked => { root.open-drawer(root.drawer-tab == "danmaku" ? "" : "danmaku"); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
                         }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        OsdTabBtn {
-                            icon: @image-url("../icons/sliders.svg");
-                            label: "设置";
-                            active: root.drawer-open && root.is-settings-drawer;
-                            clicked => { root.open-drawer(root.drawer-open && root.is-settings-drawer ? "" : "quality"); }
-                            hovered-move => { root.pointer-activity(); }
+                        VerticalLayout {
+                            alignment: center;
+                            OsdTabBtn {
+                                icon: @image-url("../icons/sliders.svg");
+                                label: "设置";
+                                active: root.drawer-open && root.is-settings-drawer;
+                                clicked => { root.open-drawer(root.drawer-open && root.is-settings-drawer ? "" : "quality"); }
+                                hovered-move => { root.pointer-activity(); }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // ── 断点续播提示条（置于底栏之上且固定纵向位置，避免被底栏热区拦截或随底栏显隐跳动）───
+        // ── 断点续播提示条（统一深蓝灰磨砂玻璃，置顶于悬浮控制岛上方）───
         Rectangle {
             property <bool> shown: root.resume-prompt-text != "";
-            property <length> rest-y: parent.height - 134px;
-            x: 24px;
+            property <length> rest-y: parent.height - 156px;
+            x: 22px;
             y: shown ? rest-y : (rest-y + 10px);
             height: 40px;
             width: res-r.preferred-width;
-            border-radius: 20px;
-            background: #0A0C12CC;
+            border-radius: 12px;
+            background: #121722DC;
             border-width: 1px;
-            border-color: #FFFFFF28;
+            border-color: #FFFFFF1E;
             opacity: shown ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
             animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -3354,18 +3408,18 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 实时跳过片头 / 片尾提示条（置于底栏之上且固定纵向位置，避免被底栏热区拦截或跳动）──
+        // ── 实时跳过片头 / 片尾提示条（统一深蓝灰磨砂玻璃，浮于悬浮控制岛上方）──
         Rectangle {
             property <bool> shown: root.skip-prompt-text != "";
-            property <length> rest-y: parent.height - 134px;
-            x: parent.width - self.width - (root.drawer-open ? (root.drawer-w + 28px) : 24px);
+            property <length> rest-y: parent.height - 156px;
+            x: parent.width - self.width - (root.drawer-open ? (root.drawer-w + 30px) : 22px);
             y: shown ? rest-y : (rest-y + 10px);
             height: 40px;
             width: sk-r.preferred-width;
-            border-radius: 20px;
-            background: sk-ta.has-hover ? #1A1E28CC : #0A0C12C0;
+            border-radius: 12px;
+            background: sk-ta.has-hover ? #1B2333E6 : #121722DC;
             border-width: 1px;
-            border-color: #FFFFFF2A;
+            border-color: sk-ta.has-hover ? #5BA0FF55 : #FFFFFF1E;
             opacity: shown ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
             animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -3427,9 +3481,9 @@ export component PlayerOverlayWindow inherits Window {
             width: min(336px, parent.width - 32px);
             height: stats-col.preferred-height + 24px;
             border-radius: 12px;
-            background: #0B0D13CC;
+            background: #121722DC;
             border-width: 1px;
-            border-color: #FFFFFF26;
+            border-color: #FFFFFF1C;
             opacity: root.stats-visible ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
             animate opacity { duration: 160ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -3523,9 +3577,9 @@ export component PlayerOverlayWindow inherits Window {
             width: min(max(120px, ov-toast-row.preferred-width), parent.width - 64px);
             height: 38px;
             border-radius: 10px;
-            background: root.toast-is-error ? #2A1215D8 : #0E1016C8;
+            background: root.toast-is-error ? #2A1215E0 : #121722DC;
             border-width: 1px;
-            border-color: root.toast-is-error ? #F8717166 : #FFFFFF2E;
+            border-color: root.toast-is-error ? #F8717166 : #FFFFFF20;
             opacity: shown ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
             animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }

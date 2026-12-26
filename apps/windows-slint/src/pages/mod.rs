@@ -394,20 +394,38 @@ impl AppCtx {
         });
     }
 
-    pub fn navigate(&self, route: &str) {
+    /// 带方向性页面过渡动画的路由切换：dir=1 推入打开，dir=-1 返回弹出，dir=0 同级轻浮切换。
+    pub fn navigate_dir(&self, route: &str, dir: i32, force_anim: bool) {
         set_active_route_kind(route);
         images::set_active_route(route);
         let route = route.to_string();
         let ui_weak = self.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
-                if ui.get_current_route().as_str() != route {
+                let route_changed = ui.get_current_route().as_str() != route;
+                if route_changed || force_anim {
+                    ui.set_nav_anim_dir(dir);
+                    ui.set_nav_anim_flip(!ui.get_nav_anim_flip());
+                }
+                if route_changed {
                     ui.set_current_route(route.into());
                     // 切页后主动归位主 FocusScope，防止卸载旧页面输入框导致快捷键失焦
                     ui.invoke_focus_root();
                 }
             }
         });
+    }
+
+    pub fn navigate(&self, route: &str) {
+        self.navigate_dir(route, 0, false);
+    }
+
+    pub fn navigate_push(&self, route: &str) {
+        self.navigate_dir(route, 1, true);
+    }
+
+    pub fn navigate_pop(&self, route: &str) {
+        self.navigate_dir(route, -1, true);
     }
 
     pub fn push_nav(&self, from_route: &str) {
@@ -431,7 +449,7 @@ impl AppCtx {
                 return;
             }
         }
-        self.navigate(&prev);
+        self.navigate_pop(&prev);
     }
 
     /// 唤起全局统一右键菜单(UI_PC.md §5.3: 条目卡与库卡分开两套菜单; 屏蔽所有人可用, 管理员项按权限追加)。
@@ -534,7 +552,7 @@ impl AppCtx {
 
         match action_id {
             "lib.open" => {
-                self.navigate("library");
+                self.navigate_push("library");
                 library::open_view(self, target.id, "DateCreated".into());
             }
             "lib.block" | "lib.unblock" => {

@@ -825,7 +825,7 @@ fn main() -> Result<()> {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_search_query(q_str.clone().into());
             }
-            c.navigate("search");
+            c.navigate_push("search");
             search::run(&c, q_str, "all".into());
         });
     }
@@ -915,7 +915,7 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
-        main_ui.on_hero_select(move |i| home::select_side_hero(&c, i.max(0) as usize));
+        main_ui.on_hero_select(move |i| home::select_hero(&c, i.max(0) as usize));
     }
     {
         let c = ctx.clone();
@@ -926,7 +926,7 @@ fn main() -> Result<()> {
         main_ui.on_open_library_from_home(move |id| {
             let pid: String = id.into();
             let sort = c.sort_for_view(&pid);
-            c.navigate("library");
+            c.navigate_push("library");
             library::open_view(&c, pid, sort);
         });
     }
@@ -1635,6 +1635,12 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
+        main_ui.on_set_sidebar_collapsed(move |collapsed| {
+            settings::save_sidebar_collapsed(&c.data_dir, collapsed);
+        });
+    }
+    {
+        let c = ctx.clone();
         let ui_weak = main_ui.as_weak();
         main_ui.on_refresh_current_page(move || {
             let (route, lib_view, search_q, search_filter) = ui_weak
@@ -2201,15 +2207,16 @@ fn main() -> Result<()> {
     }
 
     let initial_preset = match std::env::var("LP_THEME").as_deref() {
+        Ok("hills-dark") => "hills-dark".to_string(),
+        Ok("hills-light") => "hills-light".to_string(),
         Ok("light") => "light".to_string(),
         Ok("dark") => "dark".to_string(),
         Ok("vidhub-dark") => "vidhub-dark".to_string(),
         Ok("vidhub-light") => "vidhub-light".to_string(),
         _ => settings::load_persisted_theme_preset(&data_dir),
     };
-    if initial_preset != "dark" {
-        settings::set_theme_preset(&ctx, &initial_preset);
-    }
+    settings::set_theme_preset(&ctx, &initial_preset);
+    main_ui.set_sidebar_collapsed(settings::load_persisted_sidebar_collapsed(&data_dir));
 
     servers::refresh_accounts(&ctx);
     settings::load(&ctx, LP_VERSION);
