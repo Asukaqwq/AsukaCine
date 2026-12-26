@@ -83,14 +83,11 @@ import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.Sp
 
 /**
- * 排序档位。「更新时间」≠「加入时间」—— 前者是这部剧**最近一集**入库的时间,追更要的是它。
- *
- * 第一条就是默认档【用户定 2026-09-12:「默认从新到旧排序」】。追更的人进库要看的是
- * 「哪部剧刚更新」,而「加入时间」排出来的是「哪部剧刚被收进来」,老剧更了新集排不上去。
+ * 排序档位。第一条为默认档（与 Windows 端一致，默认按「加入时间」降序）。
  */
 private val SORTS = listOf(
-    "更新时间" to "DateLastContentAdded",
     "加入时间" to "DateCreated",
+    "更新时间" to "DateLastContentAdded",
     "上映日期" to "PremiereDate",
     "名称 A→Z" to "SortName",
     "年份" to "ProductionYear",

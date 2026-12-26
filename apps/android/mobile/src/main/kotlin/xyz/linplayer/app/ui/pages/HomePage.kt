@@ -138,6 +138,18 @@ fun HomePage(nav: NavController) {
     var handledForceSeq by remember { mutableStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
     var switchingServer by remember { mutableStateOf(false) }
+    val resumeRowState = rememberLazyListState()
+    var pendingResumeReset by remember { mutableStateOf(false) }
+    val resumeHeadId = (resume as? Block.Ok)?.value?.firstOrNull()?.id
+    var lastResumeHeadId by remember { mutableStateOf(resumeHeadId) }
+    LaunchedEffect(resumeHeadId, pendingResumeReset, refreshing) {
+        val headChanged = resumeHeadId != null && lastResumeHeadId != null && resumeHeadId != lastResumeHeadId
+        if (resumeHeadId != null) lastResumeHeadId = resumeHeadId
+        if (headChanged || (pendingResumeReset && !refreshing)) {
+            if (pendingResumeReset && !refreshing) pendingResumeReset = false
+            runCatching { resumeRowState.scrollToItem(0) }
+        }
+    }
     var seenLibVer by keepState("home.seenLibVer") { app.libraryVersion.value }
     var seenAccVer by keepState("home.seenAccVer") { app.accountsVersion.value }
     val curLibVer by app.libraryVersion.collectAsState()
@@ -147,6 +159,7 @@ fun HomePage(nav: NavController) {
             seenAccVer = curAccVer
             seenLibVer = curLibVer
             refreshing = true
+            pendingResumeReset = true
             forceSeq++
         } else if (curLibVer != seenLibVer) {
             seenLibVer = curLibVer
@@ -333,6 +346,7 @@ fun HomePage(nav: NavController) {
             onRefresh = {
                 app.bumpViewCoverEpoch()
                 refreshing = true
+                pendingResumeReset = true
                 forceSeq++
             },
             modifier = Modifier.fillMaxSize().drawBehind {
@@ -362,7 +376,7 @@ fun HomePage(nav: NavController) {
 
             // 顺序:Hero → 继续观看 → 接下来看 → 媒体库 → 各库最新
             item("resume", contentType = "row_thumb") {
-                RowBlock("继续观看", resume, thumb = true, app = app, open = open, menu = resumeMenu)
+                RowBlock("继续观看", resume, thumb = true, app = app, open = open, menu = resumeMenu, state = resumeRowState)
             }
             item("nextup", contentType = "row_poster") {
                 RowBlock("接下来看", nextUp, thumb = false, app = app, open = open, menu = menu)
@@ -492,6 +506,7 @@ private fun RowBlock(
     app: xyz.linplayer.app.data.AppState,
     open: (Item) -> Unit,
     menu: (Item) -> List<CardAction>,
+    state: LazyListState = rememberLazyListState(),
 ) {
     when (block) {
         is Block.Loading -> LpRowSkeleton(title, thumb)
@@ -517,7 +532,7 @@ private fun RowBlock(
                     app.itemImageUrl(it, "Primary", 330)
                 }
             },
-            open, thumb = thumb, menu = menu,
+            open, thumb = thumb, menu = menu, state = state,
         )
         // 各块各自 catch:一个区块失败不整页报错
         is Block.Fail -> Unit

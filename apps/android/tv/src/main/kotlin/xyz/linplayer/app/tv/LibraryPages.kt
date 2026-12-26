@@ -178,10 +178,10 @@ fun LibraryPickerPage() {
 
 private const val LibPage = 60
 
-/** 排序档。「更新时间」= DateLastContentAdded ≠「加入日期」DateCreated【用户定 2026-07-21】。 */
+/** 排序档。默认按「加入日期」DateCreated 降序（与手机端 / Windows 端一致）。 */
 private val LibSorts = listOf(
-    Triple("更新时间", "DateLastContentAdded", "Descending"),
     Triple("加入日期", "DateCreated", "Descending"),
+    Triple("更新时间", "DateLastContentAdded", "Descending"),
     Triple("名称", "SortName", "Ascending"),
     Triple("名称 Z→A", "SortName", "Descending"),
     Triple("评分", "CommunityRating", "Descending"),

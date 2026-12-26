@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -343,11 +345,13 @@ fun LpRow(
     thumb: Boolean = false,
     menu: ((Item) -> List<CardAction>)? = null,
     onMore: (() -> Unit)? = null,
+    state: LazyListState = rememberLazyListState(),
 ) {
     Column(m.fillMaxWidth()) {
         RowHeader(title, onMore)
         LazyRow(
             Modifier.fillMaxWidth().height(rowHeight(thumb)),
+            state = state,
             contentPadding = PaddingValues(horizontal = Sp.x16),
             horizontalArrangement = Arrangement.spacedBy(Sp.x10),
         ) {
