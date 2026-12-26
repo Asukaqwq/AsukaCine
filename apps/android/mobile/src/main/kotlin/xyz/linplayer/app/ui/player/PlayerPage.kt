@@ -359,23 +359,23 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         } else if (epName != null && activeTitle.isBlank()) {
             activeTitle = epName
         }
-        // 更新通知栏/锁屏媒体封面（优先横版 Backdrop，缺失时回落剧照/竖版 Primary；剧集优先整剧图避免切集闪烁）
+        // 更新通知栏/锁屏媒体封面（优先竖版 Primary 海报，适配状态栏 1:1 封面框；缺失时回落横版 Backdrop）
         val directPoster = detailObj.str("poster_url")?.takeIf { it.isNotBlank() }
         val directBackdrop = detailObj.str("backdrop_url")?.takeIf { it.isNotBlank() }
         val artUrls = if (serId != null) {
             listOfNotNull(
+                app.imageUrl(serId, "Primary", 512),
+                directPoster?.let { app.proxiedImage(it, 512) },
+                app.imageUrl(activeItemId, "Primary", 512),
                 app.imageUrl(serId, "Backdrop", 512),
                 directBackdrop?.let { app.proxiedImage(it, 512) },
-                app.imageUrl(activeItemId, "Primary", 512),
-                directPoster?.let { app.proxiedImage(it, 512) },
-                app.imageUrl(serId, "Primary", 512),
             )
         } else {
             listOfNotNull(
-                directBackdrop?.let { app.proxiedImage(it, 512) },
-                app.imageUrl(activeItemId, "Backdrop", 512),
                 directPoster?.let { app.proxiedImage(it, 512) },
                 app.imageUrl(activeItemId, "Primary", 512),
+                directBackdrop?.let { app.proxiedImage(it, 512) },
+                app.imageUrl(activeItemId, "Backdrop", 512),
             )
         }.distinct()
         PlaybackService.updateArtwork(serId ?: activeItemId, artUrls)
