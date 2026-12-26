@@ -1,7 +1,7 @@
 # AsukaMod_LinPlayer
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v2.2.2-2563EB?style=flat" alt="Version">
+  <img src="https://img.shields.io/badge/Version-v2.2.3-2563EB?style=flat" alt="Version">
   <img src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white" alt="Go">
   <img src="https://img.shields.io/badge/Rust-Slint-DEA584?logo=rust&logoColor=white" alt="Rust + Slint">
   <img src="https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin + Compose">
@@ -25,7 +25,7 @@
 
 ### 2. 画质增强、实时补帧与功耗控制
 - **Windows 端 Frayxel D3D11 与画质面板**：
-  - 集成 **Frayxel D3D11 实时帧生成**（VapourSynth `vsfrayxel.dll`，含 VFR 帧时长缩放与 LRU 帧对缓存），重做紧凑多引擎补帧面板（原生平滑 / Frayxel / DRBA / RIFE），支持 `2× / 3× / 4×` 预设与**自定义目标帧率**，提高桌面端补帧分辨率上限，并延迟至首帧出画后再挂 AI 补帧以加速起播。
+  - 集成 **Frayxel D3D11 实时帧生成**（SDK `v0.8.1` ABI V2 / VapourSynth `vsfrayxel.dll`，含 VFR 帧时长缩放与 LRU 帧对缓存），重做紧凑多引擎补帧面板（原生平滑 / Frayxel 标准·平衡·性能 / DRBA / RIFE），支持 `2× / 3× / 4×` 预设与**自定义目标帧率**，提高桌面端补帧分辨率上限，并延迟至首帧出画后再挂 AI 补帧以加速起播。
   - 新增 **Anime4K 高档（VL+M）/ 中档（M+S）** 档位切换与 `gpu` / `gpu-next` 渲染器切换。
 - **Android 端 FXFG Vulkan Compute 插帧 & OpenCL 省电**：
   - 集成自编译 `liblp-fxfg-host.so` + `libfxfg-android.so` **FXFG Vulkan Compute 插帧**：拆分独立双 Vulkan 命令池消除并发崩溃；支持「关 / 自动 / 2× / 3× / 4×」、半分辨率光流、性能模式、宽域运动搜索、原画直通对比、暂停/拖动/倍速自动直通、旋转防抖以及纯 GPU `16×9` 重复帧跳过（移除 `USAGE_CPU_READ_OFTEN` 保留 Adreno UBWC 压缩）。

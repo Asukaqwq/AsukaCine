@@ -2166,7 +2166,7 @@ export component PlayerOverlayWindow inherits Window {
 
                                     Rectangle { height: 1px; background: #FFFFFF10; }
 
-                                    // 2) 引擎头行（查看 Frayxel 时内联标准/性能热切）
+                                    // 2) 引擎头行（查看 Frayxel 时内联标准/平衡/性能热切）
                                     HorizontalLayout {
                                         alignment: space-between;
                                         Text { text: "补帧引擎"; color: #8E929E; font-size: 11px; font-weight: 600; vertical-alignment: center; }
@@ -2175,12 +2175,24 @@ export component PlayerOverlayWindow inherits Window {
                                             OsdChipBtn {
                                                 label: "标准";
                                                 btn-height: 22px;
-                                                active: root.drawer-interp-fxfg-mode != "fxfgp";
+                                                active: root.drawer-interp-fxfg-mode != "fxfgb" && root.drawer-interp-fxfg-mode != "fxfgp";
                                                 clicked => {
                                                     root.drawer-interp-fxfg-mode = "fxfg";
-                                                    if root.drawer-interp-current == "fxfgp_2" { root.select-interp("fxfg_2"); }
-                                                    else if root.drawer-interp-current == "fxfgp_3" { root.select-interp("fxfg_3"); }
-                                                    else if root.drawer-interp-current == "fxfgp_4" { root.select-interp("fxfg_4"); }
+                                                    if root.drawer-interp-current == "fxfgb_2" || root.drawer-interp-current == "fxfgp_2" { root.select-interp("fxfg_2"); }
+                                                    else if root.drawer-interp-current == "fxfgb_3" || root.drawer-interp-current == "fxfgp_3" { root.select-interp("fxfg_3"); }
+                                                    else if root.drawer-interp-current == "fxfgb_4" || root.drawer-interp-current == "fxfgp_4" { root.select-interp("fxfg_4"); }
+                                                }
+                                                hovered-move => { root.pointer-activity(); }
+                                            }
+                                            OsdChipBtn {
+                                                label: "平衡";
+                                                btn-height: 22px;
+                                                active: root.drawer-interp-fxfg-mode == "fxfgb";
+                                                clicked => {
+                                                    root.drawer-interp-fxfg-mode = "fxfgb";
+                                                    if root.drawer-interp-current == "fxfg_2" || root.drawer-interp-current == "fxfgp_2" { root.select-interp("fxfgb_2"); }
+                                                    else if root.drawer-interp-current == "fxfg_3" || root.drawer-interp-current == "fxfgp_3" { root.select-interp("fxfgb_3"); }
+                                                    else if root.drawer-interp-current == "fxfg_4" || root.drawer-interp-current == "fxfgp_4" { root.select-interp("fxfgb_4"); }
                                                 }
                                                 hovered-move => { root.pointer-activity(); }
                                             }
@@ -2190,9 +2202,9 @@ export component PlayerOverlayWindow inherits Window {
                                                 active: root.drawer-interp-fxfg-mode == "fxfgp";
                                                 clicked => {
                                                     root.drawer-interp-fxfg-mode = "fxfgp";
-                                                    if root.drawer-interp-current == "fxfg_2" { root.select-interp("fxfgp_2"); }
-                                                    else if root.drawer-interp-current == "fxfg_3" { root.select-interp("fxfgp_3"); }
-                                                    else if root.drawer-interp-current == "fxfg_4" { root.select-interp("fxfgp_4"); }
+                                                    if root.drawer-interp-current == "fxfg_2" || root.drawer-interp-current == "fxfgb_2" { root.select-interp("fxfgp_2"); }
+                                                    else if root.drawer-interp-current == "fxfg_3" || root.drawer-interp-current == "fxfgb_3" { root.select-interp("fxfgp_3"); }
+                                                    else if root.drawer-interp-current == "fxfg_4" || root.drawer-interp-current == "fxfgb_4" { root.select-interp("fxfgp_4"); }
                                                 }
                                                 hovered-move => { root.pointer-activity(); }
                                             }
@@ -2205,6 +2217,7 @@ export component PlayerOverlayWindow inherits Window {
                                         if root.drawer-interp-has-frayxel: Rectangle {
                                             property <bool> viewing: eff-tab == "fxfg";
                                             property <bool> running: root.drawer-interp-current == "fxfg_2" || root.drawer-interp-current == "fxfg_3" || root.drawer-interp-current == "fxfg_4"
+                                                || root.drawer-interp-current == "fxfgb_2" || root.drawer-interp-current == "fxfgb_3" || root.drawer-interp-current == "fxfgb_4"
                                                 || root.drawer-interp-current == "fxfgp_2" || root.drawer-interp-current == "fxfgp_3" || root.drawer-interp-current == "fxfgp_4";
                                             height: 28px;
                                             horizontal-stretch: 1;

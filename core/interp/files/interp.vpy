@@ -1,5 +1,5 @@
 # LinPlayer 补帧脚本。由 mpv 的 vf=vapoursynth 加载,参数从 user-data 传进来:
-#   algo=drba|rife|fxfg|fxfgp  x=倍数(或 tfps=目标帧率)  gpu=DXGI 适配器序号  h=补帧前降到的高度  be=dml|trt|d3d11
+#   algo=drba|rife|fxfg|fxfgb|fxfgp  x=倍数(或 tfps=目标帧率)  gpu=DXGI 适配器序号  h=补帧前降到的高度  be=dml|trt|d3d11
 #
 # 不直接调 k7sfunc 的 DRBA_DML / RIFE_DML:它们把 gpu 钉死在 0/1/2 三个值,
 # 而机器上有虚拟显示适配器(远程桌面软件装的那种)时,独显的序号会排到 3 以后。
@@ -50,8 +50,8 @@ if target_fps > 0 and fps > 0:
         fps_num, fps_den = frac.numerator, frac.denominator
 # 高帧率片源原样放行。核心层已经不让选,这里是第二道:抛异常的话 mpv 会整条滤镜停掉并报错。
 if 0 < fps <= 32 and fps_num > fps_den:
-    if algo in ("fxfg", "fxfgp"):
-        # Frayxel D3D11 实时帧生成（内置硬切检测，支持 2/3/4 整数倍，零 Python/TensorRT 依赖）。
+    if algo in ("fxfg", "fxfgb", "fxfgp"):
+        # Frayxel D3D11 实时帧生成（内置硬切检测，支持标准/平衡/性能三档与 2/3/4 整数倍，零 Python/TensorRT 依赖）。
         clip = FMT_CTRL(clip, h_max=h_max, fmt_pix=1)
         fmt_in = clip.format.id
         if not hasattr(core, "fxfg"):
@@ -59,7 +59,8 @@ if 0 < fps <= 32 and fps_num > fps_den:
             plugin_path = os.path.join(base_dir, "vs-plugins", "vsfrayxel.dll")
             core.std.LoadPlugin(plugin_path)
         rgb = core.resize.Bilinear(clip, format=vs.RGB24, matrix_in_s="709")
-        out = core.fxfg.Interpolate(rgb, multi=fps_num, mode=(1 if algo == "fxfgp" else 0), gpu=gpu)
+        fx_mode = 1 if algo == "fxfgp" else (2 if algo == "fxfgb" else 0)
+        out = core.fxfg.Interpolate(rgb, multi=fps_num, mode=fx_mode, gpu=gpu)
         clip = core.resize.Bilinear(out, format=fmt_in, matrix_s="709", range_in_s="full", range_s="limited")
     else:
         # 输出锁 8 位 420。10 位片源原样补出来是 10 位帧,LinPlayer 里渲染跟不上:

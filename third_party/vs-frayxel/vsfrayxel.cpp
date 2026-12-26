@@ -1,9 +1,9 @@
-// vsfrayxel.cpp — VapourSynth v4 plugin wrapping Frayxel D3D11 realtime SDK (v0.7.0-dev13).
+// vsfrayxel.cpp — VapourSynth v4 plugin wrapping Frayxel D3D11 realtime SDK (v0.8.1, ABI V2).
 //
 // Exports fxfg.Interpolate(clip, multi=2, mode=0, gpu=-1)
 //   clip: constant-format, constant-size RGB24 (8-bit planar RGB)
 //   multi: 2..4 integer multiplier
-//   mode: 0 = Standard (FXRT_STANDARD, full-res flow), 1 = Performance (FXRT_PERFORMANCE + FXRT_HALF_FLOW)
+//   mode: 0 = Standard (FXRT_STANDARD, full-res flow), 1 = Performance (FXRT_PERFORMANCE + FXRT_HALF_FLOW), 2 = Balanced (FXRT_BALANCED, full-res flow + SDR UNORM8 luma)
 //   gpu: DXGI adapter index (>=0) or -1 for default hardware adapter
 
 #define WIN32_LEAN_AND_MEAN
@@ -123,9 +123,9 @@ struct FrayxelData {
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<ID3D11Texture2D> input_tex;
     ComPtr<ID3D11ShaderResourceView> input_srv;
-    std::array<ComPtr<ID3D11Texture2D>, FXRT_SLOT_COUNT> out_tex;
-    std::array<ComPtr<ID3D11UnorderedAccessView>, FXRT_SLOT_COUNT> out_uav;
-    std::array<ComPtr<ID3D11Texture2D>, FXRT_SLOT_COUNT> staging_tex;
+    std::array<ComPtr<ID3D11Texture2D>, FX_MAX_OUTPUTS> out_tex;
+    std::array<ComPtr<ID3D11UnorderedAccessView>, FX_MAX_OUTPUTS> out_uav;
+    std::array<ComPtr<ID3D11Texture2D>, FX_MAX_OUTPUTS> staging_tex;
 
     std::vector<uint32_t> pack_buf;
 
@@ -133,7 +133,7 @@ struct FrayxelData {
     struct PairCacheEntry {
         int pair_a = -1;
         uint64_t last_use = 0;
-        std::array<const VSFrame*, FXRT_SLOT_COUNT> mids{};
+        std::array<const VSFrame*, FX_MAX_OUTPUTS> mids{};
     };
     int last_submitted_src = -1;
     uint64_t frame_seq = 0;
@@ -167,7 +167,7 @@ struct FrayxelData {
         return nullptr;
     }
 
-    void store_cached_pair(int src_a, const std::array<const VSFrame*, FXRT_SLOT_COUNT>& mids, const VSAPI* vsapi) {
+    void store_cached_pair(int src_a, const std::array<const VSFrame*, FX_MAX_OUTPUTS>& mids, const VSAPI* vsapi) {
         PairCacheEntry* slot = nullptr;
         for (PairCacheEntry& entry : pair_cache) {
             if (entry.pair_a == src_a) {
@@ -402,7 +402,7 @@ const VSFrame* VS_CC frayxel_get_frame(
         }
     }
 
-    std::array<const VSFrame*, FXRT_SLOT_COUNT> mids{};
+    std::array<const VSFrame*, FX_MAX_OUTPUTS> mids{};
     for (int i = 0; i < count; ++i) {
         if (!(res_b.validMask & (1u << i))) {
             mids[i] = clone_frame_scaled_duration(frame_a, d->multi, d->vi_in, true, core, vsapi);
@@ -466,9 +466,9 @@ void VS_CC frayxel_create(const VSMap* in, VSMap* out, void*, VSCore* core, cons
 
     int mode = vsapi->mapGetIntSaturated(in, "mode", 0, &err);
     if (err) mode = 0;
-    if (mode != 0 && mode != 1) {
+    if (mode != 0 && mode != 1 && mode != 2) {
         vsapi->freeNode(node);
-        vsapi->mapSetError(out, "fxfg.Interpolate: mode must be 0 (standard) or 1 (performance)");
+        vsapi->mapSetError(out, "fxfg.Interpolate: mode must be 0 (standard), 1 (performance), or 2 (balanced)");
         return;
     }
 
@@ -510,13 +510,13 @@ void VS_CC frayxel_create(const VSMap* in, VSMap* out, void*, VSCore* core, cons
     auto get_api = reinterpret_cast<FxRtGetApi11Fn>(GetProcAddress(d->dll, "fxGetRealtimeApiD3D11"));
     d->api.structSize = sizeof(d->api);
     if (!get_api ||
-        get_api(FXRT_ABI_V1, &d->api) != FXRT_OK ||
-        d->api.abiVersion != FXRT_ABI_V1 ||
+        get_api(FXRT_ABI_V2, &d->api) != FXRT_OK ||
+        d->api.abiVersion != FXRT_ABI_V2 ||
         d->api.structSize < sizeof(d->api) ||
         !d->api.getCaps || !d->api.create || !d->api.queryFormat ||
         !d->api.submit || !d->api.reset || !d->api.destroy || !d->api.lastError) {
         frayxel_free(d, core, vsapi);
-        vsapi->mapSetError(out, "fxfg.Interpolate: incompatible frayxel_gpu.dll ABI");
+        vsapi->mapSetError(out, "fxfg.Interpolate: incompatible frayxel_gpu.dll ABI (expected V2)");
         return;
     }
 
@@ -581,7 +581,7 @@ void VS_CC frayxel_create(const VSMap* in, VSMap* out, void*, VSCore* core, cons
     FxRtConfig11 cfg{};
     cfg.structSize = sizeof(cfg);
     cfg.algorithm = FXRT_FLOW;
-    cfg.shaderVariant = (mode == 1) ? FXRT_PERFORMANCE : FXRT_STANDARD;
+    cfg.shaderVariant = (mode == 1) ? FXRT_PERFORMANCE : (mode == 2 ? FXRT_BALANCED : FXRT_STANDARD);
     cfg.options = (mode == 1) ? FXRT_HALF_FLOW : 0u;
     if (d->api.create(d->device.Get(), &cfg, &d->stream) != FXRT_OK || !d->stream) {
         const char* msg = d->api.lastError ? d->api.lastError() : "create failed";

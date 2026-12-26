@@ -1552,12 +1552,15 @@ impl PlayerController {
                             let name = match algo {
                                 "rife" => "RIFE",
                                 "fxfg" => "Frayxel · 标准",
+                                "fxfgb" => "Frayxel · 平衡",
                                 "fxfgp" => "Frayxel · 性能",
                                 _ => "DRBA",
                             };
                             c.toast(format!("{name} 目标 {fps}fps 补帧已挂载，正在启动管线..."), false);
                         } else if l.starts_with("fxfgp_") {
                             c.toast("Frayxel · 性能补帧已挂载，正在启动管线...", false);
+                        } else if l.starts_with("fxfgb_") {
+                            c.toast("Frayxel · 平衡补帧已挂载，正在启动管线...", false);
                         } else if l.starts_with("fxfg_") {
                             c.toast("Frayxel · 标准补帧已挂载，正在启动管线...", false);
                         } else {
@@ -4528,7 +4531,7 @@ impl PlayerController {
             if let Some(arr) = st.get("levels").and_then(Value::as_array) {
                 for lv in arr {
                     let id = str_field(lv, "id");
-                    if id.starts_with("fxfg_") || id.starts_with("fxfgp_") {
+                    if id.starts_with("fxfg_") || id.starts_with("fxfgb_") || id.starts_with("fxfgp_") {
                         has_frayxel = true;
                     }
                     let fps = str_field(lv, "fps");
@@ -4572,6 +4575,7 @@ impl PlayerController {
                 let label = match algo {
                     "rife" => "RIFE",
                     "fxfg" => "Frayxel · 标准",
+                    "fxfgb" => "Frayxel · 平衡",
                     "fxfgp" => "Frayxel · 性能",
                     _ => "DRBA",
                 };
@@ -4584,6 +4588,9 @@ impl PlayerController {
             } else if current.starts_with("fxfgp_") {
                 sync_tab = Some("fxfg".to_string());
                 sync_fxfg_mode = Some("fxfgp".to_string());
+            } else if current.starts_with("fxfgb_") {
+                sync_tab = Some("fxfg".to_string());
+                sync_fxfg_mode = Some("fxfgb".to_string());
             } else if current.starts_with("fxfg_") {
                 sync_tab = Some("fxfg".to_string());
                 sync_fxfg_mode = Some("fxfg".to_string());
@@ -6048,6 +6055,7 @@ fn format_interp_summary(current: &str) -> String {
                 let name = match algo {
                     "rife" => "RIFE",
                     "fxfg" => "Frayxel 标准",
+                    "fxfgb" => "Frayxel 平衡",
                     "fxfgp" => "Frayxel 性能",
                     _ => "DRBA",
                 };
@@ -6056,6 +6064,7 @@ fn format_interp_summary(current: &str) -> String {
                 let name = match algo {
                     "rife" => "RIFE",
                     "fxfg" => "Frayxel 标准",
+                    "fxfgb" => "Frayxel 平衡",
                     "fxfgp" => "Frayxel 性能",
                     "drba" => "DRBA",
                     _ => return current.to_string(),
@@ -6155,6 +6164,7 @@ mod tests {
         assert_eq!(format_interp_summary(""), "");
         assert_eq!(format_interp_summary("mpv_smooth"), "原生平滑");
         assert_eq!(format_interp_summary("fxfg_4"), "Frayxel 标准 · 4×");
+        assert_eq!(format_interp_summary("fxfgb_4"), "Frayxel 平衡 · 4×");
         assert_eq!(format_interp_summary("fxfgp_3"), "Frayxel 性能 · 3×");
         assert_eq!(format_interp_summary("drba_2"), "DRBA · 2×");
         assert_eq!(format_interp_summary("rife_fps120"), "RIFE · 120 fps");

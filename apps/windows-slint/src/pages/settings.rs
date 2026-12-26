@@ -566,7 +566,7 @@ pub fn refresh_interp(ctx: &AppCtx) {
         if let Some(arr) = st.get("levels").and_then(Value::as_array) {
             for lv in arr {
                 let id = str_field(lv, "id");
-                if id.starts_with("fxfg_") || id.starts_with("fxfgp_") {
+                if id.starts_with("fxfg_") || id.starts_with("fxfgb_") || id.starts_with("fxfgp_") {
                     has_frayxel = true;
                 }
                 let name = str_field(lv, "name");
@@ -593,7 +593,7 @@ pub fn refresh_interp(ctx: &AppCtx) {
             }
         }
 
-        let sync_tab = if current.starts_with("fxfg_") || current.starts_with("fxfgp_") {
+        let sync_tab = if current.starts_with("fxfg_") || current.starts_with("fxfgb_") || current.starts_with("fxfgp_") {
             Some("fxfg".to_string())
         } else if current.starts_with("rife_") {
             Some("rife".to_string())
@@ -604,6 +604,8 @@ pub fn refresh_interp(ctx: &AppCtx) {
         };
         let sync_fxfg_mode = if current.starts_with("fxfgp_") {
             Some("fxfgp".to_string())
+        } else if current.starts_with("fxfgb_") {
+            Some("fxfgb".to_string())
         } else if current.starts_with("fxfg_") {
             Some("fxfg".to_string())
         } else {

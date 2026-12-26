@@ -37,6 +37,7 @@ var algos = []algo{
 	{"drba", "DRBA · 动画", map[int]int{2: 1080, 3: 1080, 4: 900}},
 	{"rife", "RIFE · 通用", map[int]int{2: 1080, 3: 900, 4: 720}},
 	{"fxfg", "Frayxel · 标准", map[int]int{2: 1080, 3: 1080, 4: 1080}},
+	{"fxfgb", "Frayxel · 平衡", map[int]int{2: 1080, 3: 1080, 4: 1080}},
 	{"fxfgp", "Frayxel · 性能", map[int]int{2: 1080, 3: 1080, 4: 1080}},
 }
 
@@ -53,7 +54,7 @@ func FrayxelInstalled() bool {
 }
 
 func algoAvailable(id string) bool {
-	if id == "fxfg" || id == "fxfgp" {
+	if id == "fxfg" || id == "fxfgb" || id == "fxfgp" {
 		return FrayxelInstalled()
 	}
 	return true
@@ -73,7 +74,7 @@ func (s Spec) UserData(gpu int) string {
 		be = "dml"
 	}
 	h := s.Height
-	if s.Algo == "fxfg" || s.Algo == "fxfgp" {
+	if s.Algo == "fxfg" || s.Algo == "fxfgb" || s.Algo == "fxfgp" {
 		be = "d3d11"
 	} else if be == "trt" {
 		if s.TargetFPS > 0 {

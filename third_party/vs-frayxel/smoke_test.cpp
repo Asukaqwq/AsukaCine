@@ -173,7 +173,7 @@ static int run_case(
         vs->freeFrame(f);
     }
 
-    const char* mode_name = mode == 1 ? "perf" : "std ";
+    const char* mode_name = mode == 1 ? "perf" : (mode == 2 ? "bal " : "std ");
     std::printf("PASS  1080p  %dx  mode=%s  out=%d frames in %.3fs (%.1f fps)  nonzero=%d/%d  changed=%d\n",
                 multi, mode_name, bench_frames, secs, out_fps, nonzero_frames, bench_frames, changed_pairs);
 
@@ -309,7 +309,7 @@ int main(int argc, char** argv) {
     }
 
     int failures = 0;
-    for (int mode : {0, 1}) {
+    for (int mode : {0, 1, 2}) {
         for (int multi : {2, 3, 4}) {
             failures += run_case(vss, vs, plugin_path, multi, mode, gpu);
         }

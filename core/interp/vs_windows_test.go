@@ -115,7 +115,7 @@ func TestTRTOffer(t *testing.T) {
 }
 
 func TestFrayxel档位解析与参数(t *testing.T) {
-	for _, id := range []string{"fxfg_2", "fxfg_3", "fxfg_4", "fxfgp_2", "fxfgp_3", "fxfgp_4"} {
+	for _, id := range []string{"fxfg_2", "fxfg_3", "fxfg_4", "fxfgb_2", "fxfgb_3", "fxfgb_4", "fxfgp_2", "fxfgp_3", "fxfgp_4"} {
 		s, err := SpecOf(id)
 		if err != nil {
 			t.Fatalf("%s 应合法: %v", id, err)
@@ -131,7 +131,7 @@ func TestFrayxel档位解析与参数(t *testing.T) {
 			t.Errorf("%s 在 180Hz 屏不该拦: %s", id, why)
 		}
 	}
-	for _, bad := range []string{"fxfg_fps60", "fxfgp_fps120"} {
+	for _, bad := range []string{"fxfg_fps60", "fxfgb_fps90", "fxfgp_fps120"} {
 		if _, err := SpecOf(bad); err == nil {
 			t.Errorf("%q 应当报错（Frayxel 仅支持整数倍）", bad)
 		}

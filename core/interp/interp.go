@@ -134,7 +134,7 @@ func SpecOf(id string) (Spec, error) {
 		return Spec{}, fmt.Errorf("未知的补帧档位:%s", id)
 	}
 	if SupportsTargetFPS && strings.HasPrefix(n, "fps") {
-		if name == "fxfg" || name == "fxfgp" {
+		if name == "fxfg" || name == "fxfgb" || name == "fxfgp" {
 			return Spec{}, fmt.Errorf("Frayxel 仅支持 2/3/4 倍整数补帧，请选择上方固定倍率档")
 		}
 		fps, err := strconv.Atoi(strings.TrimPrefix(n, "fps"))

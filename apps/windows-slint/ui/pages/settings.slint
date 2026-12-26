@@ -2693,25 +2693,29 @@ export component SettingsPage inherits Rectangle {
                                         }
                                     }
 
-                                    // 3) Frayxel 子档（标准 / 性能）
+                                    // 3) Frayxel 子档（标准 / 平衡 / 性能）
                                     if eff-tab == "fxfg": SettingRow {
                                         title: "Frayxel 合成档位";
-                                        subtitle: "标准版全分辨率光流；性能版半分辨率进一步降低 GPU 负载（支持热切）";
+                                        subtitle: "标准全分辨率；平衡全分辨率（SDR 亮度压缩降开销）；性能半分辨率进一步降载（支持热切）";
                                         SegmentedControl {
-                                            width: 296px;
+                                            width: 252px;
                                             seg-height: 32px;
-                                            options: ["标准（全分辨率）", "性能（半分辨率）"];
-                                            active-index: root.interp-fxfg-mode == "fxfgp" ? 1 : 0;
+                                            options: ["标准", "平衡", "性能"];
+                                            active-index: root.interp-fxfg-mode == "fxfgp" ? 2 : (root.interp-fxfg-mode == "fxfgb" ? 1 : 0);
                                             selected(i) => {
-                                                root.interp-fxfg-mode = i == 1 ? "fxfgp" : "fxfg";
-                                                if i == 1 {
-                                                    if root.interp-current == "fxfg_2" { root.select-interp-level("fxfgp_2"); }
-                                                    else if root.interp-current == "fxfg_3" { root.select-interp-level("fxfgp_3"); }
-                                                    else if root.interp-current == "fxfg_4" { root.select-interp-level("fxfgp_4"); }
+                                                root.interp-fxfg-mode = i == 2 ? "fxfgp" : (i == 1 ? "fxfgb" : "fxfg");
+                                                if i == 2 {
+                                                    if root.interp-current == "fxfg_2" || root.interp-current == "fxfgb_2" { root.select-interp-level("fxfgp_2"); }
+                                                    else if root.interp-current == "fxfg_3" || root.interp-current == "fxfgb_3" { root.select-interp-level("fxfgp_3"); }
+                                                    else if root.interp-current == "fxfg_4" || root.interp-current == "fxfgb_4" { root.select-interp-level("fxfgp_4"); }
+                                                } else if i == 1 {
+                                                    if root.interp-current == "fxfg_2" || root.interp-current == "fxfgp_2" { root.select-interp-level("fxfgb_2"); }
+                                                    else if root.interp-current == "fxfg_3" || root.interp-current == "fxfgp_3" { root.select-interp-level("fxfgb_3"); }
+                                                    else if root.interp-current == "fxfg_4" || root.interp-current == "fxfgp_4" { root.select-interp-level("fxfgb_4"); }
                                                 } else {
-                                                    if root.interp-current == "fxfgp_2" { root.select-interp-level("fxfg_2"); }
-                                                    else if root.interp-current == "fxfgp_3" { root.select-interp-level("fxfg_3"); }
-                                                    else if root.interp-current == "fxfgp_4" { root.select-interp-level("fxfg_4"); }
+                                                    if root.interp-current == "fxfgb_2" || root.interp-current == "fxfgp_2" { root.select-interp-level("fxfg_2"); }
+                                                    else if root.interp-current == "fxfgb_3" || root.interp-current == "fxfgp_3" { root.select-interp-level("fxfg_3"); }
+                                                    else if root.interp-current == "fxfgb_4" || root.interp-current == "fxfgp_4" { root.select-interp-level("fxfg_4"); }
                                                 }
                                             }
                                         }
@@ -2747,6 +2751,7 @@ export component SettingsPage inherits Rectangle {
                                             && root.interp-current != "drba_2" && root.interp-current != "drba_3" && root.interp-current != "drba_4"
                                             && root.interp-current != "rife_2" && root.interp-current != "rife_3" && root.interp-current != "rife_4"
                                             && root.interp-current != "fxfg_2" && root.interp-current != "fxfg_3" && root.interp-current != "fxfg_4"
+                                            && root.interp-current != "fxfgb_2" && root.interp-current != "fxfgb_3" && root.interp-current != "fxfgb_4"
                                             && root.interp-current != "fxfgp_2" && root.interp-current != "fxfgp_3" && root.interp-current != "fxfgp_4";
                                         border-radius: 10px;
                                         background: is-custom-active ? Theme.surface-pill : Theme.surface-card;
