@@ -3,9 +3,9 @@ import {
     StreamChoiceData, ServerLineItem, InterpLevelData, DanmakuSearchHit, DanmakuEpisodeHit,
     MediaInfoKv
 } from "../tokens.slint";
-import { SmoothScroll } from "../components.slint";
+import { SmoothScroll, LucianPlayPauseMorphBtn } from "../components.slint";
 
-// ── 现代影院播放器视觉体系（无框渐变遮罩 + 轻盈圆形/胶囊按钮 + 右侧通高玻璃面板）──
+// ── 现代影院播放器视觉体系（纯净哑光/磨砂控件 + 弹簧微回弹圆形/胶囊按钮 + 右侧通高面板）──
 
 component OsdIconBtn inherits Rectangle {
     in property <image> icon;
@@ -21,28 +21,33 @@ component OsdIconBtn inherits Rectangle {
     width: root.btn-size;
     height: root.btn-size;
     border-radius: root.btn-radius;
+    clip: true;
     background: root.focal
         ? (ta.pressed ? #DCE6F7 : (ta.has-hover ? #FFFFFF : #F2F5FAF2))
         : (root.active
-            ? #3B82F632
+            ? #F5822036
             : (ta.pressed
                 ? (root.danger ? #E81123D8 : #FFFFFF2A)
                 : (ta.has-hover
-                    ? (root.danger ? #E81123B8 : #FFFFFF1A)
+                    ? (root.danger ? #E81123B8 : #FFFFFF1C)
                     : transparent)));
-    border-width: root.active && !root.focal ? 1px : 0px;
-    border-color: root.active && !root.focal ? #5BA0FF44 : transparent;
-    animate background { duration: 130ms; }
+    border-width: (root.active || ta.has-hover) && !root.focal ? 1px : 0px;
+    border-color: root.active
+        ? #FF943652
+        : (root.danger ? #FF4D6D55 : #FFFFFF22);
+    animate background { duration: 140ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    animate border-color { duration: 140ms; }
 
     Image {
         source: root.icon;
         width: root.icon-size;
         height: root.icon-size;
         x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
+        y: (parent.height - self.height) / 2 + (ta.pressed ? 1px : 0px);
         colorize: root.focal
             ? #10141E
-            : (root.active ? #78B4FF : (ta.has-hover ? #FFFFFF : #E8ECF4));
+            : (root.active ? #FF9436 : (ta.has-hover ? #FFFFFF : #E8ECF4));
+        animate y { duration: ta.pressed ? 80ms : 260ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
     }
 
     ta := TouchArea {
@@ -67,19 +72,23 @@ component OsdChipBtn inherits Rectangle {
 
     height: root.btn-height;
     width: row.preferred-width;
-    border-radius: 8px;
+    border-radius: 9px;
+    clip: true;
     background: root.active
-        ? (ta.pressed ? #2B72E5 : (ta.has-hover ? #4D90FF : #3B82F6))
-        : (ta.pressed ? #FFFFFF24 : (ta.has-hover ? #FFFFFF1A : #FFFFFF10));
-    border-width: root.active ? 0px : 1px;
-    border-color: ta.has-hover ? #FFFFFF22 : #FFFFFF12;
-    animate background { duration: 110ms; }
+        ? (ta.pressed ? #DF7012 : (ta.has-hover ? #FF9436 : #F58220))
+        : (ta.pressed ? #FFFFFF24 : (ta.has-hover ? #FFFFFF1C : #FFFFFF10));
+    border-width: 1px;
+    border-color: root.active ? #FFAE5C66 : (ta.has-hover ? #FFFFFF28 : #FFFFFF14);
+    animate background { duration: 140ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    animate border-color { duration: 140ms; }
 
     row := HorizontalLayout {
+        y: ta.pressed ? 1px : 0px;
         padding-left: root.has-icon ? 10px : 11px;
         padding-right: 11px;
         spacing: 6px;
         alignment: center;
+        animate y { duration: ta.pressed ? 80ms : 260ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
         if root.has-icon: VerticalLayout {
             alignment: center;
             Image {
@@ -121,25 +130,29 @@ component OsdTabBtn inherits Rectangle {
     height: 34px;
     width: row.preferred-width;
     border-radius: 9px;
+    clip: true;
     background: root.active
-        ? #3B82F630
-        : (ta.pressed ? #FFFFFF22 : (ta.has-hover ? #FFFFFF16 : transparent));
-    border-width: root.active ? 1px : 0px;
-    border-color: root.active ? #5BA0FF44 : transparent;
-    animate background { duration: 130ms; }
+        ? #F5822032
+        : (ta.pressed ? #FFFFFF22 : (ta.has-hover ? #FFFFFF18 : transparent));
+    border-width: (root.active || ta.has-hover) ? 1px : 0px;
+    border-color: root.active ? #FF943652 : #FFFFFF20;
+    animate background { duration: 140ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    animate border-color { duration: 140ms; }
 
     row := HorizontalLayout {
+        y: ta.pressed ? 1px : 0px;
         padding-left: 11px;
         padding-right: 12px;
         spacing: 6px;
         alignment: center;
+        animate y { duration: ta.pressed ? 80ms : 260ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
         VerticalLayout {
             alignment: center;
             Image {
                 source: root.icon;
                 width: 15px;
                 height: 15px;
-                colorize: root.active ? #78B4FF : (ta.has-hover ? #FFFFFF : #E2E6EE);
+                colorize: root.active ? #FF9436 : (ta.has-hover ? #FFFFFF : #E2E6EE);
             }
         }
         Text {
@@ -155,7 +168,7 @@ component OsdTabBtn inherits Rectangle {
                 width: 5px;
                 height: 5px;
                 border-radius: 2.5px;
-                background: #5BA0FF;
+                background: #FF9436;
             }
         }
     }
@@ -215,7 +228,7 @@ component DrawerListRow inherits Rectangle {
     height: root.sublabel != "" ? 54px : 42px;
     border-radius: 9px;
     background: root.active
-        ? #3B82F626
+        ? #F5822026
         : (ta.pressed ? #FFFFFF1D : (ta.has-hover ? #FFFFFF11 : transparent));
     animate background { duration: 110ms; }
 
@@ -226,7 +239,7 @@ component DrawerListRow inherits Rectangle {
         width: 3px;
         height: parent.height - 20px;
         border-radius: 1.5px;
-        background: #5BA0FF;
+        background: #FF9436;
     }
 
     HorizontalLayout {
@@ -244,7 +257,7 @@ component DrawerListRow inherits Rectangle {
                     source: root.active ? @image-url("../icons/check.svg") : root.icon;
                     width: 15px;
                     height: 15px;
-                    colorize: root.active ? #78B4FF : #9AA3B5;
+                    colorize: root.active ? #FF9436 : #9AA3B5;
                 }
             }
             VerticalLayout {
@@ -344,22 +357,25 @@ component DrawerSwitchRow inherits Rectangle {
             }
         }
 
+        // Lucian UX/UI Prompt #013 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#013
         VerticalLayout {
             alignment: center;
             Rectangle {
+                property <length> knob-w: ta.pressed ? 20px : 16px;
                 width: 36px;
                 height: 20px;
                 border-radius: 10px;
-                background: root.checked ? #3B82F6 : #FFFFFF26;
-                animate background { duration: 150ms; }
+                background: root.checked ? #F58220 : #FFFFFF26;
+                animate background { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
                 Rectangle {
-                    x: root.checked ? 18px : 2px;
+                    x: root.checked ? (parent.width - self.width - 2px) : 2px;
                     y: 2px;
-                    width: 16px;
+                    width: parent.knob-w;
                     height: 16px;
                     border-radius: 8px;
                     background: #FFFFFF;
-                    animate x { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                    animate x { duration: 340ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
+                    animate width { duration: 160ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
                 }
             }
         }
@@ -442,7 +458,7 @@ component DrawerStepperRow inherits Rectangle {
             if !root.has-reset: Text {
                 min-width: 48px;
                 text: root.value-text;
-                color: #78B4FF;
+                color: #FF9436;
                 font-size: 12px;
                 font-weight: 700;
                 horizontal-alignment: center;
@@ -618,7 +634,7 @@ component DualRangeSlider inherits Rectangle {
 }
 
 export component PlayerHostWindow inherits Window {
-    in-out property <string> window-title: "LinPlayer";
+    in-out property <string> window-title: "AsukaCine";
     title: root.window-title;
     icon: @image-url("../../assets/logo.png");
     preferred-width: 1280px;
@@ -632,7 +648,7 @@ export component PlayerHostWindow inherits Window {
 
 // ── 影院悬浮控制岛 OSD（非全局置顶，绑定宿主窗 Owned Popup；右侧滑出列表面板 + 统一圆角矩形）──
 export component PlayerOverlayWindow inherits Window {
-    title: "LinPlayer";
+    title: "AsukaCine";
     icon: @image-url("../../assets/logo.png");
     no-frame: true;
     background: transparent;
@@ -757,6 +773,13 @@ export component PlayerOverlayWindow inherits Window {
     private property <bool> drawer-open: root.drawer-tab != "";
     private property <bool> is-settings-drawer: root.shown-tab == "quality" || root.shown-tab == "versions" || root.shown-tab == "lines" || root.shown-tab == "more";
     private property <int> settings-seg-idx: root.shown-tab == "versions" ? 1 : (root.shown-tab == "lines" ? 2 : (root.shown-tab == "more" ? 3 : 0));
+    private property <int> settings-seg-prev: 0;
+    private property <int> settings-seg-cur: 0;
+    private property <bool> settings-seg-fwd: root.settings-seg-cur >= root.settings-seg-prev;
+    changed settings-seg-idx => {
+        root.settings-seg-prev = root.settings-seg-cur;
+        root.settings-seg-cur = root.settings-seg-idx;
+    }
     private property <length> drawer-w: min(380px, max(280px, root.width - 32px));
     private property <int> drawer-ep-page-count: max(1, floor((root.drawer-ep-total + 29) / 30));
     private property <bool> has-drawer-subbar: root.is-settings-drawer || (root.shown-tab == "episodes" && root.drawer-ep-page-count > 1);
@@ -1040,7 +1063,7 @@ export component PlayerOverlayWindow inherits Window {
             height: 36px;
             width: bst-r.preferred-width;
             border-radius: 12px;
-            background: #121722DC;
+            background: #141417DC;
             border-width: 1px;
             border-color: #FFFFFF1E;
             opacity: root.boost-active ? 1.0 : 0.0;
@@ -1078,7 +1101,7 @@ export component PlayerOverlayWindow inherits Window {
             height: 40px;
             width: vol-osd-row.preferred-width;
             border-radius: 12px;
-            background: #121722DC;
+            background: #141417DC;
             border-width: 1px;
             border-color: #FFFFFF1E;
             opacity: root.volume-osd-visible ? 1.0 : 0.0;
@@ -1113,7 +1136,7 @@ export component PlayerOverlayWindow inherits Window {
                             height: 100%;
                             width: root.muted ? 0px : parent.width * min(1.0, max(0.0, root.volume / 100.0));
                             border-radius: 2.5px;
-                            background: root.volume > 100 ? #E5BC6E : #5BA0FF;
+                            background: root.volume > 100 ? #E5BC6E : #FF9436;
                             animate width { duration: 80ms; }
                         }
                     }
@@ -1221,7 +1244,7 @@ export component PlayerOverlayWindow inherits Window {
                             height: 24px;
                             width: spd-lbl.preferred-width + 16px;
                             border-radius: 12px;
-                            background: #121722B8;
+                            background: #141417B8;
                             border-width: 1px;
                             border-color: #FFFFFF1A;
                             spd-lbl := Text {
@@ -1322,7 +1345,7 @@ export component PlayerOverlayWindow inherits Window {
                 width: parent.width;
                 height: parent.height;
                 border-radius: 16px;
-                background: #121722EB;
+                background: #141417EB;
                 border-width: 1px;
                 border-color: #FFFFFF1A;
                 clip: true;
@@ -1409,7 +1432,8 @@ export component PlayerOverlayWindow inherits Window {
                     }
                 }
 
-                // 设置类面板统一顶部分页胶囊（带丝滑滑动高亮指示块）
+                // Lucian UX/UI Prompt #416 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#416
+                // 设置类面板统一顶部分页胶囊（方向感知果冻拉伸滑动指示块 240ms/420ms）
                 if root.is-settings-drawer: Rectangle {
                     x: 14px;
                     y: 54px;
@@ -1417,19 +1441,32 @@ export component PlayerOverlayWindow inherits Window {
                     height: 36px;
                     border-radius: 10px;
                     background: #FFFFFF0D;
+                    border-width: 1px;
+                    border-color: #FFFFFF14;
 
-                    // 滑动胶囊指示器（160ms 丝滑过渡，对齐 Hills 柔蓝选态）
+                    property <length> seg-w: (self.width - 6px) / 4;
+                    property <length> ind-l: 3px + root.settings-seg-idx * self.seg-w;
+                    property <length> ind-r: 3px + (root.settings-seg-idx + 1) * self.seg-w;
+                    animate ind-l {
+                        duration: root.settings-seg-fwd ? 420ms : 240ms;
+                        easing: cubic-bezier(0.3, 1.25, 0.45, 1);
+                    }
+                    animate ind-r {
+                        duration: root.settings-seg-fwd ? 240ms : 420ms;
+                        easing: cubic-bezier(0.3, 1.25, 0.45, 1);
+                    }
+
+                    // 滑动果冻胶囊指示器（暖橙磨砂选态）
                     Rectangle {
-                        property <length> seg-w: (parent.width - 6px) / 4;
-                        x: 3px + root.settings-seg-idx * self.seg-w;
+                        x: parent.ind-l;
                         y: 3px;
-                        width: self.seg-w;
+                        width: max(24px, parent.ind-r - parent.ind-l);
                         height: 30px;
                         border-radius: 8px;
-                        background: #3B82F638;
+                        clip: true;
+                        background: #F582203A;
                         border-width: 1px;
-                        border-color: #5BA0FF44;
-                        animate x { duration: 160ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+                        border-color: #FF943652;
                     }
 
                     HorizontalLayout {
@@ -1553,7 +1590,7 @@ export component PlayerOverlayWindow inherits Window {
                         for ep in root.drawer-episodes: Rectangle {
                             height: 66px;
                             border-radius: 10px;
-                            background: ep.current ? #3B82F624 : (ep-ta.has-hover ? #FFFFFF11 : transparent);
+                            background: ep.current ? #F5822024 : (ep-ta.has-hover ? #FFFFFF11 : transparent);
                             animate background { duration: 110ms; }
                             if ep.current: Rectangle {
                                 x: 3px;
@@ -1561,7 +1598,7 @@ export component PlayerOverlayWindow inherits Window {
                                 width: 3px;
                                 height: parent.height - 24px;
                                 border-radius: 1.5px;
-                                background: #5BA0FF;
+                                background: #FF9436;
                             }
                             HorizontalLayout {
                                 padding-left: 10px;
@@ -1587,7 +1624,7 @@ export component PlayerOverlayWindow inherits Window {
                                         width: 44px;
                                         height: 17px;
                                         border-radius: 8.5px;
-                                        background: #3B82F6E0;
+                                        background: #F58220E0;
                                         Text {
                                             text: "播放中";
                                             color: #FFFFFF;
@@ -2461,7 +2498,7 @@ export component PlayerOverlayWindow inherits Window {
                                             height: 46px;
                                             horizontal-stretch: 1;
                                             border-radius: 9px;
-                                            background: is-on ? #3B82F6 : (m-ta.pressed ? #FFFFFF24 : (m-ta.has-hover ? #FFFFFF1A : #FFFFFF10));
+                                            background: is-on ? #F58220 : (m-ta.pressed ? #FFFFFF24 : (m-ta.has-hover ? #FFFFFF1A : #FFFFFF10));
                                             border-width: is-on ? 0px : 1px;
                                             border-color: m-ta.has-hover ? #FFFFFF24 : #FFFFFF12;
                                             animate background { duration: 110ms; }
@@ -2633,22 +2670,38 @@ export component PlayerOverlayWindow inherits Window {
                     if root.shown-tab == "more": VerticalLayout {
                         spacing: 12px;
 
+                        // Lucian UX/UI Prompt #044 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#044
                         DrawerGroupCard {
-                            background: skip-hdr-ta.has-hover ? #FFFFFF14 : #FFFFFF0B;
-                            animate background { duration: 110ms; }
+                            background: root.skip-section-expanded
+                                ? #FFFFFF14
+                                : (skip-hdr-ta.has-hover ? #FFFFFF12 : #FFFFFF0A);
+                            border-color: root.skip-section-expanded ? #FF943640 : #FFFFFF12;
+                            animate background { duration: 220ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+                            animate border-color { duration: 220ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
                             VerticalLayout {
                                 padding: 12px;
                                 spacing: 4px;
                                 HorizontalLayout {
                                     alignment: space-between;
                                     HorizontalLayout {
-                                        spacing: 6px;
-                                        Text {
-                                            text: root.skip-section-expanded ? "−" : "+";
-                                            color: #C7C7CC;
-                                            font-size: 12px;
-                                            font-weight: 700;
-                                            vertical-alignment: center;
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 22px;
+                                                height: 22px;
+                                                border-radius: 11px;
+                                                background: root.skip-section-expanded ? #F58220 : #FFFFFF18;
+                                                animate background { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+                                                Text {
+                                                    text: root.skip-section-expanded ? "−" : "+";
+                                                    color: #FFFFFF;
+                                                    font-size: 13px;
+                                                    font-weight: 700;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
                                         }
                                         Text {
                                             text: "片头片尾跳过（按剧集记忆）";
@@ -2927,7 +2980,7 @@ export component PlayerOverlayWindow inherits Window {
             height: 32px;
             width: seek-pill-row.preferred-width;
             border-radius: 16px;
-            background: #121722DC;
+            background: #141417DC;
             border-width: 1px;
             border-color: #FFFFFF1E;
             opacity: show-mini ? 1.0 : 0.0;
@@ -2977,7 +3030,7 @@ export component PlayerOverlayWindow inherits Window {
                 height: 25px;
                 width: hover-tip-lbl.preferred-width + 16px;
                 border-radius: 12.5px;
-                background: #121722EC;
+                background: #141417EC;
                 border-width: 1px;
                 border-color: #FFFFFF22;
                 hover-tip-lbl := Text {
@@ -2997,7 +3050,7 @@ export component PlayerOverlayWindow inherits Window {
                 width: parent.width - 40px;
                 height: 86px;
                 border-radius: 16px;
-                background: #121722DC;
+                background: #141417DC;
                 border-width: 1px;
                 border-color: #FFFFFF1A;
 
@@ -3063,7 +3116,7 @@ export component PlayerOverlayWindow inherits Window {
                             width: root.duration-secs > 0 ? parent.width * clamp(root.position-secs / root.duration-secs, 0, 1) : 0px;
                             height: 100%;
                             border-radius: 3px;
-                            background: #5BA0FF;
+                            background: #FF9436;
                         }
 
                         for ch in root.chapters: Rectangle {
@@ -3083,7 +3136,7 @@ export component PlayerOverlayWindow inherits Window {
                         border-radius: 7px;
                         background: #FFFFFF;
                         border-width: 2px;
-                        border-color: #3B82F6;
+                        border-color: #F58220;
                         x: clamp(parent.width * prog - self.width / 2, 0px, max(0px, parent.width - self.width));
                         y: (parent.height - self.height) / 2;
                         animate width { duration: 110ms; }
@@ -3141,11 +3194,10 @@ export component PlayerOverlayWindow inherits Window {
                         }
                         VerticalLayout {
                             alignment: center;
-                            OsdIconBtn {
-                                icon: root.paused ? @image-url("../icons/play.svg") : @image-url("../icons/pause.svg");
-                                focal: true;
+                            LucianPlayPauseMorphBtn {
+                                playing: !root.paused;
                                 btn-size: 40px;
-                                icon-size: 18px;
+                                icon-size: 20px;
                                 clicked => { root.toggle-pause(); }
                                 hovered-move => { root.pointer-activity(); }
                             }
@@ -3191,7 +3243,7 @@ export component PlayerOverlayWindow inherits Window {
                                         height: 100%;
                                         width: root.muted ? 0px : parent.width * clamp(root.volume / 100.0, 0, 1);
                                         border-radius: 2px;
-                                        background: root.volume > 100 ? #E5BC6E : #5BA0FF;
+                                        background: root.volume > 100 ? #E5BC6E : #FF9436;
                                     }
                                 }
                                 Rectangle {
@@ -3311,7 +3363,7 @@ export component PlayerOverlayWindow inherits Window {
             height: 40px;
             width: res-r.preferred-width;
             border-radius: 12px;
-            background: #121722DC;
+            background: #141417DC;
             border-width: 1px;
             border-color: #FFFFFF1E;
             opacity: shown ? 1.0 : 0.0;
@@ -3408,36 +3460,49 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 实时跳过片头 / 片尾提示条（统一深蓝灰磨砂玻璃，浮于悬浮控制岛上方）──
+        // Lucian UX/UI Prompt #459 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#459
+        // ── 实时跳过片头 / 片尾灵动岛胶囊（#459 纯黑灵动胶囊 + 暖橙状态光点 + 弹性浮现）──
         Rectangle {
             property <bool> shown: root.skip-prompt-text != "";
-            property <length> rest-y: parent.height - 156px;
+            property <length> rest-y: parent.height - 158px;
             x: parent.width - self.width - (root.drawer-open ? (root.drawer-w + 30px) : 22px);
-            y: shown ? rest-y : (rest-y + 10px);
+            y: shown ? (sk-ta.pressed ? rest-y + 1.5px : rest-y) : (rest-y + 16px);
             height: 40px;
             width: sk-r.preferred-width;
-            border-radius: 12px;
-            background: sk-ta.has-hover ? #1B2333E6 : #121722DC;
+            border-radius: 20px;
+            background: sk-ta.pressed ? #1C1C20F5 : (sk-ta.has-hover ? #18181CF2 : #09090CEB);
             border-width: 1px;
-            border-color: sk-ta.has-hover ? #5BA0FF55 : #FFFFFF1E;
+            border-color: sk-ta.has-hover ? #FF943688 : #FFFFFF22;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: #00000090;
             opacity: shown ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
-            animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-            animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-            animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-            animate background { duration: 120ms; }
+            animate opacity { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+            animate y { duration: sk-ta.pressed ? 90ms : 420ms; easing: cubic-bezier(0.3, 1.32, 0.5, 1); }
+            animate x { duration: 300ms; easing: cubic-bezier(0.3, 1.32, 0.5, 1); }
+            animate background { duration: 140ms; }
+            animate border-color { duration: 160ms; }
             sk-r := HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
+                padding-left: 14px;
+                padding-right: 14px;
                 spacing: 8px;
                 alignment: center;
                 VerticalLayout {
                     alignment: center;
-                    Image {
-                        source: @image-url("../icons/skip-next.svg");
-                        width: 15px;
-                        height: 15px;
-                        colorize: #FFFFFF;
+                    Rectangle {
+                        width: 22px;
+                        height: 22px;
+                        border-radius: 11px;
+                        background: #F582202E;
+                        Image {
+                            source: @image-url("../icons/skip-next.svg");
+                            width: 13px;
+                            height: 13px;
+                            x: 4.5px;
+                            y: 4.5px;
+                            colorize: #FF9436;
+                        }
                     }
                 }
                 Text {
@@ -3453,12 +3518,12 @@ export component PlayerOverlayWindow inherits Window {
                         height: 22px;
                         width: sk-key-t.preferred-width + 12px;
                         border-radius: 11px;
-                        background: #FFFFFF1E;
+                        background: #FFFFFF1A;
                         border-width: 1px;
-                        border-color: #FFFFFF30;
+                        border-color: #FFFFFF2A;
                         sk-key-t := Text {
                             text: root.skip-prompt-key;
-                            color: #E5BC6E;
+                            color: #FF9436;
                             font-size: 11px;
                             font-weight: 700;
                             horizontal-alignment: center;
@@ -3481,7 +3546,7 @@ export component PlayerOverlayWindow inherits Window {
             width: min(336px, parent.width - 32px);
             height: stats-col.preferred-height + 24px;
             border-radius: 12px;
-            background: #121722DC;
+            background: #141417DC;
             border-width: 1px;
             border-color: #FFFFFF1C;
             opacity: root.stats-visible ? 1.0 : 0.0;
@@ -3568,45 +3633,69 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 播放窗毛玻璃 Toast 提示条（承接独立播放窗所有 ctx.toast 反馈，置顶且不挡字幕）──
+        // Lucian UX/UI Prompt #435 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#435
+        // ── 播放窗灵动毛玻璃 Toast 提示条（#435 弹性进场 + 徽章 + 底部光条）──
         Rectangle {
             property <bool> shown: root.toast-message != "";
             property <length> rest-y: root.top-bar-visible ? 70px : (root.boost-active ? 64px : 22px);
             x: (parent.width - self.width) / 2;
-            y: shown ? rest-y : (rest-y - 10px);
-            width: min(max(120px, ov-toast-row.preferred-width), parent.width - 64px);
-            height: 38px;
-            border-radius: 10px;
-            background: root.toast-is-error ? #2A1215E0 : #121722DC;
+            y: shown ? rest-y : (rest-y - 14px);
+            width: min(max(132px, ov-toast-row.preferred-width), parent.width - 64px);
+            height: 40px;
+            border-radius: 14px;
+            clip: true;
+            background: root.toast-is-error ? #2A1215EC : #0E0E11EA;
             border-width: 1px;
-            border-color: root.toast-is-error ? #F8717166 : #FFFFFF20;
+            border-color: root.toast-is-error ? #FF453A66 : #FFFFFF22;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: #00000080;
             opacity: shown ? 1.0 : 0.0;
             visible: self.opacity > 0.02;
-            animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-            animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate opacity { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+            animate y { duration: 380ms; easing: cubic-bezier(0.3, 1.42, 0.52, 1); }
 
             ov-toast-row := HorizontalLayout {
                 padding-left: 14px;
-                padding-right: 14px;
-                spacing: 8px;
+                padding-right: 16px;
+                spacing: 9px;
                 alignment: center;
                 VerticalLayout {
                     alignment: center;
                     Rectangle {
-                        width: 6px;
-                        height: 6px;
-                        border-radius: 3px;
-                        background: root.toast-is-error ? #F87171 : #34D399;
+                        width: 18px;
+                        height: 18px;
+                        border-radius: 9px;
+                        background: root.toast-is-error ? #FF453A2A : #F582202A;
+                        Rectangle {
+                            x: 5.5px;
+                            y: 5.5px;
+                            width: 7px;
+                            height: 7px;
+                            border-radius: 3.5px;
+                            background: root.toast-is-error ? #FF453A : #FF9436;
+                        }
                     }
                 }
                 Text {
                     text: root.toast-message;
-                    color: #F2F2F7;
+                    color: #F5F5F7;
                     font-size: 13px;
-                    font-weight: 500;
+                    font-weight: 600;
                     vertical-alignment: center;
                     overflow: elide;
                 }
+            }
+
+            Rectangle {
+                x: 14px;
+                y: parent.height - 2px;
+                width: shown ? max(0px, parent.width - 28px) : 0px;
+                height: 2px;
+                border-radius: 1px;
+                background: root.toast-is-error ? #FF453A : #F58220;
+                opacity: 0.78;
+                animate width { duration: 340ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
             }
         }
     }

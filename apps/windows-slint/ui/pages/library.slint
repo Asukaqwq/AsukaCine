@@ -78,9 +78,9 @@ export component LibraryPage inherits Rectangle {
         local-wrap := VerticalLayout {
             x: 0px;
             width: root.width;
-            padding-top: Theme.page-top-pad + 20px;
-            padding-left: 24px;
-            padding-right: 24px;
+            padding-top: Theme.page-top-pad + 22px;
+            padding-left: 36px;
+            padding-right: 36px;
             padding-bottom: 48px;
             spacing: 20px;
 
@@ -246,9 +246,9 @@ export component LibraryPage inherits Rectangle {
             overview-wrap := VerticalLayout {
                 x: 0px;
                 width: root.width;
-                padding-top: Theme.page-top-pad + 20px;
-                padding-left: 24px;
-                padding-right: 24px;
+                padding-top: Theme.page-top-pad + 22px;
+                padding-left: 36px;
+                padding-right: 36px;
                 padding-bottom: 48px;
                 spacing: 22px;
 
@@ -511,11 +511,11 @@ export component LibraryPage inherits Rectangle {
             browse-wrap := VerticalLayout {
                 x: 0px;
                 width: root.width;
-                padding-top: Theme.page-top-pad + 20px;
-                padding-left: 24px;
-                padding-right: 24px;
+                padding-top: Theme.page-top-pad + 22px;
+                padding-left: 36px;
+                padding-right: 36px;
                 padding-bottom: 56px;
-                spacing: 20px;
+                spacing: 22px;
 
                 HorizontalLayout {
                     height: 44px;
@@ -525,8 +525,10 @@ export component LibraryPage inherits Rectangle {
                         spacing: 12px;
                         CircleIconButton {
                             icon: @image-url("../icons/back.svg");
-                            size: 36px;
-                            icon-size: 16px;
+                            size: 34px;
+                            icon-size: 15px;
+                            subtle: true;
+                            tint: Theme.text-secondary;
                             clicked => {
                                 root.sort-menu-open = false;
                                 root.filter-panel-open = false;
@@ -568,8 +570,10 @@ export component LibraryPage inherits Rectangle {
                         // 库内搜索入口
                         CircleIconButton {
                             icon: @image-url("../icons/search.svg");
-                            size: 36px;
+                            size: 34px;
                             icon-size: 15px;
+                            subtle: true;
+                            tint: Theme.text-secondary;
                             clicked => {
                                 root.sort-menu-open = false;
                                 root.filter-panel-open = false;
@@ -577,17 +581,16 @@ export component LibraryPage inherits Rectangle {
                             }
                         }
 
-                        // 1) 排序按钮(7 档服务端排序)
+                        // 1) 排序按钮(无硬边框 Infuse 哑光胶囊)
                         Rectangle {
-                            height: 36px;
-                            y: 4px;
+                            height: 34px;
+                            y: 5px;
                             width: sort-btn-row.preferred-width;
-                            border-radius: Theme.radius-sm;
+                            border-radius: 17px;
                             background: sort-btn-ta.pressed
                                 ? Theme.surface-hover
-                                : (root.sort-menu-open || sort-btn-ta.has-hover ? Theme.surface-pill-h : Theme.surface);
-                            border-width: 1px;
-                            border-color: root.sort-menu-open ? Theme.border-strong : Theme.border;
+                                : (root.sort-menu-open || sort-btn-ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill);
+                            border-width: 0px;
                             animate background { duration: Theme.dur-fast; }
 
                             sort-btn-row := HorizontalLayout {
@@ -635,17 +638,16 @@ export component LibraryPage inherits Rectangle {
                             }
                         }
 
-                        // 2) 筛选浮层按钮(带生效筛选数量圆点)
+                        // 2) 筛选浮层按钮(无硬边框 Infuse 哑光胶囊)
                         Rectangle {
-                            height: 36px;
-                            y: 4px;
+                            height: 34px;
+                            y: 5px;
                             width: flt-btn-row.preferred-width;
-                            border-radius: Theme.radius-sm;
+                            border-radius: 17px;
                             background: root.active-filter-count > 0
                                 ? Theme.primary-bg
-                                : (flt-btn-ta.pressed ? Theme.surface-hover : (root.filter-panel-open || flt-btn-ta.has-hover ? Theme.surface-pill-h : Theme.surface));
-                            border-width: 1px;
-                            border-color: root.active-filter-count > 0 ? Theme.primary-bg : (root.filter-panel-open ? Theme.border-strong : Theme.border);
+                                : (flt-btn-ta.pressed ? Theme.surface-hover : (root.filter-panel-open || flt-btn-ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill));
+                            border-width: 0px;
                             animate background { duration: Theme.dur-fast; }
 
                             flt-btn-row := HorizontalLayout {

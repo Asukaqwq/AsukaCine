@@ -49,12 +49,12 @@ BEGIN
     BEGIN
         BLOCK "080404b0"
         BEGIN
-            VALUE "CompanyName", "LinPlayer"
-            VALUE "FileDescription", "LinPlayer"
+            VALUE "CompanyName", "AsukaCine"
+            VALUE "FileDescription", "AsukaCine"
             VALUE "FileVersion", "{ver}"
-            VALUE "InternalName", "LinPlayer"
-            VALUE "OriginalFilename", "LinPlayer.exe"
-            VALUE "ProductName", "LinPlayer"
+            VALUE "InternalName", "AsukaCine"
+            VALUE "OriginalFilename", "AsukaCine.exe"
+            VALUE "ProductName", "AsukaCine"
             VALUE "ProductVersion", "{ver}"
         END
     END

@@ -328,7 +328,7 @@ private fun ServerCard(
             Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
                 if (icon != null) Image(icon, null, Modifier.fillMaxSize(),
                     contentScale = ContentScale.Fit)
-                else Icon(LpIcons.server, null, Modifier.size(22.dp), tint = c.acc)
+                else ServerBrandBadge(a, Modifier.size(30.dp))
             }
             Spacer(Modifier.padding(horizontal = Sp.x6))
             Column(Modifier.weight(1f)) {

@@ -39,9 +39,9 @@ mod imp {
     const TRAY_UID: u32 = 1;
     const CMD_OPEN: usize = 1001;
     const CMD_QUIT: usize = 1002;
-    const TRAY_CLASS_NAME: &str = "LinPlayerTrayWindowClass";
-    const TRAY_WINDOW_NAME: &str = "LinPlayerTray";
-    const SINGLE_INSTANCE_MUTEX: &str = "Local\\LinPlayer_SingleInstance_Main";
+    const TRAY_CLASS_NAME: &str = "AsukaCineTrayWindowClass";
+    const TRAY_WINDOW_NAME: &str = "AsukaCineTray";
+    const SINGLE_INSTANCE_MUTEX: &str = "Local\\AsukaCine_SingleInstance_Main";
 
     pub struct SingleInstanceGuard {
         handle: HANDLE,
@@ -130,7 +130,7 @@ mod imp {
             hIcon: hicon,
             ..Default::default()
         };
-        let tip: Vec<u16> = "LinPlayer".encode_utf16().collect();
+        let tip: Vec<u16> = "AsukaCine".encode_utf16().collect();
         let n = tip.len().min(nid.szTip.len().saturating_sub(1));
         nid.szTip[..n].copy_from_slice(&tip[..n]);
         unsafe {
@@ -155,7 +155,7 @@ mod imp {
             let Ok(menu) = CreatePopupMenu() else {
                 return;
             };
-            let open_txt = wide("打开 LinPlayer");
+            let open_txt = wide("打开 AsukaCine");
             let quit_txt = wide("退出");
             let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, PCWSTR(open_txt.as_ptr()));
             let _ = SetMenuDefaultItem(menu, CMD_OPEN as u32, 0);

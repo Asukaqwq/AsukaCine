@@ -94,6 +94,7 @@ import xyz.linplayer.app.ui.pages.langCn
 import xyz.linplayer.app.ui.player.DanmakuStyle
 import xyz.linplayer.app.ui.player.exoCurrent
 import xyz.linplayer.app.ui.player.exoTracks
+import xyz.linplayer.app.ui.components.LucianPlayPauseMorph
 import xyz.linplayer.app.ui.theme.LpIcons
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -414,21 +415,21 @@ private fun ProgressMetaRow(ui: PlayerUi, focused: Boolean, onTogglePause: () ->
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(TvSp.x8),
         ) {
+            // Lucian UX/UI Prompt #007 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#007
             val clickSrc = remember { MutableInteractionSource() }
             Box(
                 Modifier
-                    .size(26.dp)
+                    .size(28.dp)
                     .clip(TvR.pill)
                     .background(if (ui.paused) TvC.focus else Color(0x52000000))
                     .border(0.8.dp, if (ui.paused) Color.Transparent else Color(0x38FFFFFF), TvR.pill)
                     .clickable(interactionSource = clickSrc, indication = null, onClick = onTogglePause),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = if (ui.paused) LpIcons.play else LpIcons.pause,
-                    contentDescription = null,
-                    modifier = Modifier.size(13.dp),
+                LucianPlayPauseMorph(
+                    playing = !ui.paused,
                     tint = if (ui.paused) TvC.onFocus else TvC.fg,
+                    modifier = Modifier.size(15.dp),
                 )
             }
             Text(

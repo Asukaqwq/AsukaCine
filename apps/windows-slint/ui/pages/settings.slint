@@ -1167,9 +1167,9 @@ export component SettingsPage inherits Rectangle {
 
                             SettingsPanel {
                                 title: "界面主题";
-                                description: "Hills 云母（Win11 原生 Mica，Win10 自动回落拟云母实色）/ 纯黑 / 纯白 / VidHub 即时切换";
-                                badge: root.theme-preset == "hills-dark" ? "Hills 深色"
-                                     : root.theme-preset == "hills-light" ? "Hills 浅色"
+                                description: "Infuse 影院（中性炭黑 / 宣纸浅灰 + 标志暖橙）/ 纯黑 / 纯白 / VidHub 即时切换";
+                                badge: root.theme-preset == "hills-dark" ? "Infuse 深色"
+                                     : root.theme-preset == "hills-light" ? "Infuse 浅色"
                                      : root.theme-preset == "vidhub-dark" ? "VidHub 深蓝"
                                      : root.theme-preset == "vidhub-light" ? "VidHub 浅灰"
                                      : root.theme-preset == "light" ? "纯白画廊" : "纯黑影院";
@@ -1180,31 +1180,31 @@ export component SettingsPage inherits Rectangle {
                                         spacing: 12px;
                                         ThemePreviewCard {
                                             horizontal-stretch: 1;
-                                            title: "Hills 深色（默认）";
-                                            subtitle: "柔和雾灰 · 晴空柔蓝";
+                                            title: "Infuse 深色（默认）";
+                                            subtitle: "中性影院炭黑 · 暖琥珀橙";
                                             dark-sample: true;
-                                            sample-bg: #11141A;
-                                            sample-border: #28303E;
-                                            sample-bar: #11151C;
-                                            sample-card: #1E242F;
-                                            sample-sub1: #272E3C;
-                                            sample-sub2: #1E3250;
-                                            sample-accent: #3B82F6;
+                                            sample-bg: #151518;
+                                            sample-border: #2B2B31;
+                                            sample-bar: #0E0E10;
+                                            sample-card: #1E1E22;
+                                            sample-sub1: #2A2A30;
+                                            sample-sub2: #3A2718;
+                                            sample-accent: #F58220;
                                             active: root.theme-preset == "hills-dark";
                                             clicked => { root.set-theme-preset("hills-dark"); }
                                         }
                                         ThemePreviewCard {
                                             horizontal-stretch: 1;
-                                            title: "Hills 浅色";
-                                            subtitle: "通透云灰白 · 柔晴蓝";
+                                            title: "Infuse 浅色";
+                                            subtitle: "宣纸画廊浅灰 · 暖琥珀橙";
                                             dark-sample: false;
-                                            sample-bg: #F6F7FA;
-                                            sample-border: #DDE2EA;
-                                            sample-bar: #EEF1F5;
+                                            sample-bg: #F5F5F7;
+                                            sample-border: #E0E0E6;
+                                            sample-bar: #EBEBEF;
                                             sample-card: #FFFFFF;
-                                            sample-sub1: #DCE8FA;
-                                            sample-sub2: #ECEFF4;
-                                            sample-accent: #1A66E5;
+                                            sample-sub1: #FCEADF;
+                                            sample-sub2: #EFEFF4;
+                                            sample-accent: #E87312;
                                             active: root.theme-preset == "hills-light";
                                             clicked => { root.set-theme-preset("hills-light"); }
                                         }
@@ -3865,7 +3865,7 @@ export component SettingsPage inherits Rectangle {
                                 SettingsPanel {
                                     width: 100%;
                                     title: "关于与诊断";
-                                    description: "LinPlayer v" + root.app-version + " · Go Core + libmpv";
+                                    description: "AsukaCine v" + root.app-version + " · Go Core + libmpv";
 
                                     HorizontalLayout {
                                         spacing: 8px;

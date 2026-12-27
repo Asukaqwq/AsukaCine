@@ -31,6 +31,9 @@ func skipKeyOf(ctx context.Context, s *emby.Session, itemID string, runtime floa
 		return "", segments.Meta{}
 	}
 	m := segments.Meta{RuntimeSecs: runtime}
+	if m.RuntimeSecs <= 0 && it.RuntimeSecs > 0 {
+		m.RuntimeSecs = it.RuntimeSecs
+	}
 	ids := it.ProviderIDs
 	owner := it.ID
 	if it.SeriesID != nil && *it.SeriesID != "" {
@@ -94,6 +97,9 @@ func fillSkip(ctx context.Context, s *emby.Session, itemID string,
 	}
 
 	key, meta := skipKeyOf(ctx, s, itemID, runtime)
+	if runtime <= 0 && meta.RuntimeSecs > 0 {
+		runtime = meta.RuntimeSecs
+	}
 	if ov, ok := pf.SkipOverrides[key]; ok && key != "" {
 		hasManual = true
 		if ov.IntroEnd > ov.IntroStart {

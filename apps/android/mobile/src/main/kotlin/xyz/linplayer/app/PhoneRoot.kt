@@ -41,6 +41,7 @@ import xyz.linplayer.app.ui.Route
 import xyz.linplayer.app.ui.components.LpRowSkeleton
 import xyz.linplayer.app.ui.components.LongShotButton
 import xyz.linplayer.app.ui.components.LpTabBar
+import xyz.linplayer.app.ui.components.LucianToastCard
 import xyz.linplayer.app.ui.components.Skeleton
 import xyz.linplayer.app.ui.pages.AggregatePage
 import xyz.linplayer.app.ui.pages.CalendarPage
@@ -308,6 +309,7 @@ private fun tweenI(d: Int, easing: androidx.compose.animation.core.Easing = LpEa
  * ★ 不用系统 `android.widget.Toast`:位置不可控、Android 12+ 强制加图标和应用名、
  *   播放页全屏下会被系统栏顶位置(UI_MOBILE.md §6.1)。
  */
+// Lucian UX/UI Prompt #435 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#435
 @Composable
 private fun ToastHost() {
     val app = LocalApp.current
@@ -325,19 +327,24 @@ private fun ToastHost() {
     Box(Modifier.fillMaxSize().padding(bottom = 128.dp), contentAlignment = Alignment.BottomCenter) {
         AnimatedVisibility(
             visible = cur != null,
-            enter = slideInVertically(tweenI(T.T5, LpEasing.emphasizedDecelerate)) { it / 3 } + fadeIn(tween(T.T5)),
-            exit = fadeOut(tween(T.T4)),
+            enter = slideInVertically(tweenI(380, LpEasing.uxToast)) { it / 2 } + fadeIn(tween(240, easing = LpEasing.uxEase)),
+            exit = fadeOut(tween(220, easing = LpEasing.uxEase)),
         ) {
             val t = cur
-            Text(
-                t?.text.orEmpty(),
-                Modifier.padding(horizontal = Sp.x26)
-                    .clip(RoundedCornerShape(R.sm))
-                    .background(if (t?.kind == ToastKind.Error) c.bad else c.s3)
-                    .padding(horizontal = Sp.x16, vertical = Sp.x12),
-                color = if (t?.kind == ToastKind.Error) c.accFg else c.fg,
-                fontSize = 13.sp,
-            )
+            if (t != null) {
+                val isErr = t.kind == ToastKind.Error
+                LucianToastCard(
+                    text = t.text,
+                    isError = isErr,
+                    durationMs = if (isErr) 5000 else 3000,
+                    surfaceColor = if (c.isDark) androidx.compose.ui.graphics.Color(0xF01C1C20) else c.s1,
+                    borderColor = c.line2,
+                    textColor = c.fg,
+                    accentColor = c.acc,
+                    errorColor = c.bad,
+                    modifier = Modifier.padding(horizontal = Sp.x26),
+                )
+            }
         }
     }
 }

@@ -645,10 +645,10 @@ fn open_internal(
             ui.set_detail_rating("".into());
             ui.set_detail_ratings(super::to_slint_ratings(&[]));
             ui.set_detail_play_sub("".into());
-            ui.set_detail_tone_top(slint::Color::from_rgb_u8(20, 25, 34));
-            ui.set_detail_tone_mid(slint::Color::from_rgb_u8(13, 16, 22));
-            ui.set_detail_tone_light_top(slint::Color::from_rgb_u8(236, 240, 248));
-            ui.set_detail_tone_light_mid(slint::Color::from_rgb_u8(246, 248, 252));
+            ui.set_detail_tone_top(slint::Color::from_rgb_u8(20, 20, 24));
+            ui.set_detail_tone_mid(slint::Color::from_rgb_u8(15, 15, 18));
+            ui.set_detail_tone_light_top(slint::Color::from_rgb_u8(240, 240, 244));
+            ui.set_detail_tone_light_mid(slint::Color::from_rgb_u8(245, 245, 247));
             ui.set_detail_duration("".into());
             ui.set_detail_genres("".into());
             ui.set_detail_genre_tags(ModelRc::from(Rc::new(VecModel::<SharedString>::default())));
@@ -1000,7 +1000,11 @@ fn open_internal(
         let bg_exact = pre_bg.as_ref().is_some_and(CachedMatch::is_exact);
         let pre_bg_img = pre_bg.map(CachedMatch::into_image);
         let pre_bg_dark = pre_bg_img.as_ref().map(|d| d.hero_region_is_dark());
-        let pre_bg_tone = pre_bg_img.as_ref().map(|d| d.dominant_tone_colors());
+        // 首帧优先取剧照主色；若剧照尚未缓存而竖海报已在内存（从首页点入时），即刻以竖海报主色首帧着色零闪烁
+        let pre_bg_tone = pre_bg_img
+            .as_ref()
+            .or(pre_poster_img.as_ref())
+            .map(|d| d.dominant_tone_colors());
         let pre_ratings = super::try_cached_external_ratings(&item_type, &tmdb_id, &imdb_id);
         let need_ratings = pre_ratings.is_none();
 
@@ -1116,7 +1120,13 @@ fn open_internal(
             });
         }
 
-        // 1) 主海报（未精确命中高清档位时再后台拉取/升级清晰度）
+        // 1) 主海报（未精确命中高清档位时再后台拉取/升级清晰度；无剧照时同步为详情页供色）
+        let bg_fallback_url = if !p_url.is_empty() && p_url != bg_url {
+            p_url.clone()
+        } else {
+            String::new()
+        };
+        let poster_supplies_tone = bg_url.is_empty();
         if !p_url.is_empty() && !poster_exact {
             let ui_w = ctx.ui.clone();
             let want = effective_item_id.clone();
@@ -1127,11 +1137,22 @@ fn open_internal(
                 p_url,
                 520,
                 move |decoded| {
+                    let poster_tone = if poster_supplies_tone {
+                        Some(decoded.dominant_tone_colors())
+                    } else {
+                        None
+                    };
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ui_w.upgrade() {
                             if ui.get_detail_item_id().as_str() == want {
                                 ui.set_detail_poster(decoded.to_slint());
                                 ui.set_detail_has_poster(true);
+                                if let Some(tone) = poster_tone {
+                                    ui.set_detail_tone_top(tone.dark_top);
+                                    ui.set_detail_tone_mid(tone.dark_mid);
+                                    ui.set_detail_tone_light_top(tone.light_top);
+                                    ui.set_detail_tone_light_mid(tone.light_mid);
+                                }
                             }
                         }
                     });
@@ -1139,16 +1160,18 @@ fn open_internal(
             );
         }
 
-        // 2) 顶部通栏 Backdrop（未精确命中高清档位时再后台拉取/升级）
+        // 2) 顶部通栏 Backdrop（未精确命中高清档位时后台拉取；若剧照 404 则无缝回退主海报取色与展示）
         if !bg_url.is_empty() && !bg_exact {
             let ui_w_bg = ctx.ui.clone();
             let want_bg = effective_item_id.clone();
-            images::load_with_priority(
+            images::load_with_fallback(
                 &ctx.core,
                 Scope::Detail,
                 Priority::Hero,
                 bg_url,
                 1440,
+                bg_fallback_url,
+                520,
                 move |decoded| {
                     let is_dark = decoded.hero_region_is_dark();
                     let tone = decoded.dominant_tone_colors();

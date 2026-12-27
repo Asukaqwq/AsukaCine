@@ -93,6 +93,9 @@ import xyz.linplayer.app.ui.Route
 import xyz.linplayer.app.ui.components.Dim3
 import xyz.linplayer.app.ui.components.GlassIcon
 import xyz.linplayer.app.ui.components.LpIconButton
+import xyz.linplayer.app.ui.components.LucianDynamicSkipPill
+import xyz.linplayer.app.ui.components.LucianPlayPauseMorph
+import xyz.linplayer.app.ui.components.LucianTiltingSeekBubble
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.pages.args
 import xyz.linplayer.app.ui.pages.fmtTime
@@ -1449,30 +1452,16 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             }
         }
 
-        // seek 预览: 滑动中显示目标时间与增量（VidHub 暗色胶囊）
+        // Lucian UX/UI Prompt #017 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#017
+        // seek 预览: 拖动方向物理微倾 + 暖橙增量气泡
         seekPreview?.takeIf { !inPip }?.let { t ->
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Row(
-                    Modifier.clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xE014161C))
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        fmtTime(t),
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        "${if (t >= dragStartPos) "+" else "−"}${fmtTime(kotlin.math.abs(t - dragStartPos))}",
-                        color = Color(0xFF0A84FF),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
+                LucianTiltingSeekBubble(
+                    currentSecs = t,
+                    deltaSecs = t - dragStartPos,
+                    formattedTime = fmtTime(t),
+                    formattedDelta = fmtTime(kotlin.math.abs(t - dragStartPos)),
+                )
             }
         }
 
@@ -1563,47 +1552,40 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             }
         }
 
-        // 跳过片头 / 片尾悬浮胶囊（VidHub 暗色玻璃 + 苹果蓝描边）
+        // Lucian UX/UI Prompt #459 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#459
+        // 跳过片头 / 片尾灵动岛胶囊（纯黑灵动环 + 暖橙徽章 + 弹性浮现）
         val activeSkip = skipWhat
-        if (activeSkip != null && !locked && !inPip && panel == null) {
-            Row(
-                Modifier.align(Alignment.BottomEnd)
-                    .safeDrawingPadding()
-                    .padding(end = 18.dp, bottom = 104.dp)
-                    .clip(RoundedCornerShape(R.pill))
-                    .background(Color(0xE014161C))
-                    .border(1.dp, Color(0x990A84FF), RoundedCornerShape(R.pill))
-                    .pressable(onClick = {
-                        if (activeSkip == "intro") {
-                            introRange?.let { doSeek(it.endInclusive, exact = true) }
+        AnimatedVisibility(
+            visible = activeSkip != null && !locked && !inPip && panel == null,
+            modifier = Modifier.align(Alignment.BottomEnd)
+                .safeDrawingPadding()
+                .padding(end = 18.dp, bottom = 104.dp),
+            enter = fadeIn(androidx.compose.animation.core.tween(240, easing = xyz.linplayer.app.ui.theme.LpEasing.uxEase)),
+            exit = fadeOut(androidx.compose.animation.core.tween(180, easing = xyz.linplayer.app.ui.theme.LpEasing.uxEase)),
+        ) {
+            val kind = activeSkip ?: "intro"
+            LucianDynamicSkipPill(
+                label = when {
+                    kind == "intro" -> "跳过片头"
+                    nextEp != null -> "跳过片尾 · 下一集"
+                    else -> "跳过片尾"
+                },
+                onClick = {
+                    if (kind == "intro") {
+                        introRange?.let { doSeek(it.endInclusive, exact = true) }
+                    } else {
+                        val nxt = nextEp
+                        if (nxt != null) {
+                            switchToEpisode(nxt, markCurrentWatched = true, toastMsg = "已跳过片尾 · 播放下一集")
                         } else {
-                            val nxt = nextEp
-                            if (nxt != null) {
-                                switchToEpisode(nxt, markCurrentWatched = true, toastMsg = "已跳过片尾 · 播放下一集")
-                            } else {
-                                outroRange?.let {
-                                    doSeek(it.endInclusive.coerceAtMost((duration - 0.5).coerceAtLeast(0.0)), exact = true)
-                                }
+                            outroRange?.let {
+                                doSeek(it.endInclusive.coerceAtMost((duration - 0.5).coerceAtLeast(0.0)), exact = true)
                             }
                         }
-                        skipWhat = null
-                    })
-                    .padding(horizontal = 16.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(LpIcons.forward, null, Modifier.size(16.dp), tint = Color(0xFF0A84FF))
-                Text(
-                    when {
-                        activeSkip == "intro" -> "跳过片头"
-                        nextEp != null -> "跳过片尾 · 下一集"
-                        else -> "跳过片尾"
-                    },
-                    color = Color.White,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
+                    }
+                    skipWhat = null
+                },
+            )
         }
 
         // 左上角实时播放统计浮层（「更多 → 视频实时统计」开关，锁屏/画中画时不拦触控）
@@ -1970,7 +1952,13 @@ private fun Osd(
                     VidHubIconBtn(LpIcons.rewind, "快退 10 秒", size = 40.dp, iconSize = 21.dp) {
                         onSeek((positionProvider() - 10).coerceAtLeast(0.0))
                     }
-                    VidHubIconBtn(if (paused) LpIcons.play else LpIcons.pause, if (paused) "播放" else "暂停", size = 44.dp, iconSize = 28.dp, onClick = onToggle)
+                    // Lucian UX/UI Prompt #007 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#007
+                    Box(
+                        Modifier.size(44.dp).clip(RoundedCornerShape(R.pill)).pressable(onToggle),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        LucianPlayPauseMorph(playing = !paused, tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
                     VidHubIconBtn(LpIcons.forward, "快进 10 秒", size = 40.dp, iconSize = 21.dp) {
                         val p = positionProvider()
                         onSeek(if (duration > 0) (p + 10).coerceAtMost(duration) else p + 10)
@@ -2038,12 +2026,13 @@ private fun Osd(
                             size = 40.dp, iconSize = 21.dp,
                             onClick = { onSeek((positionProvider() - 10).coerceAtLeast(0.0)) },
                         )
-                        VidHubIconBtn(
-                            if (paused) LpIcons.play else LpIcons.pause,
-                            if (paused) "播放" else "暂停",
-                            size = 44.dp, iconSize = 28.dp,
-                            onClick = onToggle,
-                        )
+                        // Lucian UX/UI Prompt #007 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#007
+                        Box(
+                            Modifier.size(44.dp).clip(RoundedCornerShape(R.pill)).pressable(onToggle),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            LucianPlayPauseMorph(playing = !paused, tint = Color.White, modifier = Modifier.size(28.dp))
+                        }
                         VidHubIconBtn(
                             LpIcons.forward, "快进 10 秒",
                             size = 40.dp, iconSize = 21.dp,

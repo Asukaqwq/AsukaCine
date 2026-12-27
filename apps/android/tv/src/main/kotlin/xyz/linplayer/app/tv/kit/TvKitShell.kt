@@ -57,6 +57,9 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import xyz.linplayer.app.ui.components.LucianStretchySwitch
+import xyz.linplayer.app.ui.components.LucianToastCard
+import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
 
 // ---------------------------------------------------------------- 导航轨(§3.1)
@@ -78,9 +81,14 @@ fun Rail(
     current: Int, focused: Int = -1, previewExpanded: Boolean = false,
     modifier: Modifier = Modifier, onSelect: (Int) -> Unit = {},
 ) {
+    // Lucian UX/UI Prompt #417 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#417
     var hasFocus by remember { mutableStateOf(false) }
     val expanded = previewExpanded || hasFocus
-    val w by animateDpAsState(if (expanded) TvDim.railExpandedW else TvDim.railW, tween(180), label = "rail")
+    val w by animateDpAsState(
+        if (expanded) TvDim.railExpandedW else TvDim.railW,
+        tween(340, easing = LpEasing.uxIsland),
+        label = "rail",
+    )
     val reqs = remember { List(railItems.size) { FocusRequester() } }
     Box(
         modifier.width(w).fillMaxHeight()
@@ -98,7 +106,7 @@ fun Rail(
                 }
                 if (expanded) {
                     Spacer(Modifier.width(TvSp.x12))
-                    TvText("LinPlayer", tvType.title, TvC.fg, weight = TvW.semi)
+                    TvText("AsukaCine", tvType.title, TvC.fg, weight = TvW.semi)
                 }
             }
             Spacer(Modifier.height(TvSp.x16))
@@ -229,7 +237,7 @@ fun TopNavBar(
                     Icon(LpIcons.play, null, Modifier.size(12.dp), tint = TvC.primaryText)
                 }
                 Spacer(Modifier.width(TvSp.x8))
-                TvText("LinPlayer", tvType.body, TvC.fg.copy(alpha = 0.92f), weight = TvW.semi)
+                TvText("AsukaCine", tvType.body, TvC.fg.copy(alpha = 0.92f), weight = TvW.semi)
             }
 
             Spacer(Modifier.width(TvSp.x24))
@@ -546,12 +554,19 @@ fun PanelItem(
     }
 }
 
+// Lucian UX/UI Prompt #013 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#013
 @Composable
 fun Toggle(on: Boolean) {
-    Box(Modifier.padding(start = TvSp.x8).size(32.dp, 18.dp).clip(TvR.pill).background(if (on) TvC.primaryBg else TvC.surface3)) {
-        Box(Modifier.align(if (on) Alignment.CenterEnd else Alignment.CenterStart).padding(2.dp).size(14.dp).clip(TvR.pill)
-            .background(if (on) TvC.primaryText else TvC.fg3))
-    }
+    LucianStretchySwitch(
+        checked = on,
+        onCheckedChange = null,
+        modifier = Modifier.padding(start = TvSp.x8),
+        trackWidth = 38.dp,
+        trackHeight = 22.dp,
+        checkedTrackColor = TvC.acc,
+        uncheckedTrackColor = TvC.surface3,
+        thumbColor = Color.White,
+    )
 }
 
 /** 面板靠右、垂直居中、右边距 48,无遮罩。 */
@@ -568,19 +583,20 @@ fun Skel(modifier: Modifier, shape: Shape = TvR.md, color: Color = TvC.surface1)
     Box(modifier.clip(shape).background(color))
 }
 
+// Lucian UX/UI Prompt #435 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#435
 @Composable
 fun BoxScope.TvToast(text: String, dot: Color = TvC.ok) {
-    Row(
-        Modifier.align(Alignment.BottomCenter).padding(bottom = 64.dp)
-            .shadow(12.dp, TvR.pill).clip(TvR.pill).background(TvC.surface1)
-            .border(1.dp, TvC.lineStrong, TvR.pill)
-            .padding(horizontal = TvSp.x20, vertical = TvSp.x12),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(8.dp).clip(TvR.pill).background(dot))
-        Spacer(Modifier.width(TvSp.x8))
-        TvText(text, tvType.body, TvC.fg)
-    }
+    LucianToastCard(
+        text = text,
+        isError = dot == TvC.bad,
+        durationMs = 3000,
+        surfaceColor = Color(0xF016161A),
+        borderColor = TvC.lineStrong,
+        textColor = TvC.fg,
+        accentColor = dot,
+        errorColor = TvC.bad,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 64.dp),
+    )
 }
 
 @Composable

@@ -288,10 +288,44 @@ private fun SeekBar(ui: PlayerUi, onSeek: (Double) -> Unit, upTo: () -> androidx
     }
 }
 
+// Lucian UX/UI Prompt #459 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#459
 @Composable
 internal fun BoxScope.SkipButton(ui: PlayerUi, onSkip: () -> Unit) {
     Box(Modifier.align(Alignment.TopEnd).padding(end = TvDim.safeH, top = TvDim.safeV)) {
-        TvButton(if (ui.skipWhat == "intro") "跳过片头" else "跳过片尾", LpIcons.skipNext, onClick = onSkip)
+        Surface(
+            onClick = onSkip,
+            shape = ClickableSurfaceDefaults.shape(TvR.pill),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f, pressedScale = 0.96f),
+            colors = ClickableSurfaceDefaults.colors(
+                containerColor = Color(0xEB09090C),
+                contentColor = Color.White,
+                focusedContainerColor = TvC.focus,
+                focusedContentColor = TvC.onFocus,
+            ),
+            border = ClickableSurfaceDefaults.border(
+                border = androidx.tv.material3.Border(androidx.compose.foundation.BorderStroke(1.dp, TvC.acc.copy(alpha = 0.5f)), shape = TvR.pill),
+                focusedBorder = androidx.tv.material3.Border(androidx.compose.foundation.BorderStroke(2.dp, TvC.focus), inset = 2.dp, shape = TvR.pill),
+            ),
+        ) {
+            Row(
+                Modifier.padding(start = 10.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    Modifier.size(22.dp).clip(TvR.pill).background(TvC.acc.copy(alpha = 0.22f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(LpIcons.skipNext, null, Modifier.size(13.dp), tint = TvC.acc)
+                }
+                Text(
+                    if (ui.skipWhat == "intro") "跳过片头" else "跳过片尾",
+                    fontSize = tvType.body,
+                    fontWeight = TvW.semi,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 

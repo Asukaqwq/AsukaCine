@@ -26,7 +26,7 @@ import (
 )
 
 // repo 发布仓库。
-const repo = "zzzwannasleep/LinPlayer"
+const repo = "Asukaqwq/AsukaCine"
 
 // githubAPI GitHub API 基址。做成变量是为了让测试指向假上游 ——
 // check() 要联网,不换基址就只测得到「查不动」那一半。

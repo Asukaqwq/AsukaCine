@@ -43,9 +43,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -559,10 +563,21 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             ar = if (target == actionItemId) arOf(ver) else 0f))
     }
 
-    // 统一跟随全站深浅主题 + 封面动态主色柔和浸润（主色仅在 drawBehind 绘制阶段读取，消除进页 500ms 整页重组）
+    // 统一跟随全站深浅主题 + 封面/剧照动态主色强沉浸浸润（支持 UHD 直连与无剧照自动回退主海报取色；仅在 drawBehind 绘制阶段读取，零整页重组）
     val appIsDark = c.isDark
     val baseBg = c.bg
-    val toneState = rememberToneState(app.imageUrl(visualId, "Backdrop", 120), if (appIsDark) Color(0xFF2B3548) else Color(0xFF6B84B0))
+    val hasDetailBackdrop = d?.bool("has_backdrop") != false
+    val toneKind = if (hasDetailBackdrop) "Backdrop" else "Primary"
+    val toneUrl = app.detailImageUrl(d, visualId, toneKind, 180)
+        ?: app.imageUrl(visualId, toneKind, 180)
+    val toneFallbackUrl = if (toneKind == "Backdrop") {
+        app.detailImageUrl(d, visualId, "Primary", 180) ?: app.imageUrl(visualId, "Primary", 180)
+    } else null
+    val toneState = rememberToneState(
+        url = toneUrl,
+        fallback = if (appIsDark) Color(0xFF1A1A1E) else Color(0xFFE5E6EB),
+        fallbackUrl = toneFallbackUrl,
+    )
     val topIconTint = if (appIsDark) Color.White else c.fg
 
     LpImmersive(topScrim = false, bar = {
@@ -591,14 +606,24 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
         Box(
             Modifier.fillMaxSize().drawBehind {
                 val tone = toneState.value
-                val topToneBg = androidx.compose.ui.graphics.lerp(baseBg, tone, if (appIsDark) 0.44f else 0.22f)
-                val midToneBg = androidx.compose.ui.graphics.lerp(baseBg, tone, if (appIsDark) 0.26f else 0.10f)
-                val botToneBg = if (appIsDark) androidx.compose.ui.graphics.lerp(baseBg, tone, 0.10f) else baseBg
+                val topToneBg = androidx.compose.ui.graphics.lerp(baseBg, tone, if (appIsDark) 0.64f else 0.34f)
+                val midToneBg = androidx.compose.ui.graphics.lerp(baseBg, tone, if (appIsDark) 0.38f else 0.17f)
+                val botToneBg = androidx.compose.ui.graphics.lerp(baseBg, tone, if (appIsDark) 0.16f else 0.05f)
                 drawRect(
                     Brush.verticalGradient(
                         0.00f to topToneBg,
-                        0.46f to midToneBg,
+                        0.44f to midToneBg,
                         1.00f to botToneBg,
+                    )
+                )
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            tone.copy(alpha = if (appIsDark) 0.24f else 0.13f),
+                            Color.Transparent,
+                        ),
+                        center = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.16f),
+                        radius = size.maxDimension * 0.68f,
                     )
                 )
             }
@@ -615,7 +640,6 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                             ver = ver,
                             seasonCount = seasons.size,
                             isEpisode = isEpisode,
-                            toneState = toneState,
                             list = list,
                             onSeries = {
                                 d.str("series_id")?.let { sid ->
@@ -1009,13 +1033,16 @@ private fun VidHubDetailHead(
     ver: Version?,
     seasonCount: Int,
     isEpisode: Boolean,
-    toneState: androidx.compose.runtime.State<Color>,
     list: androidx.compose.foundation.lazy.LazyListState,
     onSeries: () -> Unit,
 ) {
     val seriesId = d.str("series_id")?.takeIf { it.isNotBlank() }
     val visualId = if (isEpisode && seriesId != null) seriesId else id
-    val bgUrl = app.imageUrl(visualId, "Backdrop", 720)
+    val hasBackdrop = d?.bool("has_backdrop") != false
+    val bgKind = if (hasBackdrop) "Backdrop" else "Primary"
+    val bgUrl = app.detailImageUrl(d, visualId, bgKind, 720)
+        ?: app.detailImageUrl(d, visualId, "Primary", 720)
+        ?: app.imageUrl(visualId, bgKind, 720)
     val logoUrl = app.imageUrl(visualId, "Logo", 360)
     val mainTitle = if (isEpisode) (d.str("series_name") ?: d.str("name") ?: "") else (d.str("name") ?: "")
 
@@ -1052,56 +1079,59 @@ private fun VidHubDetailHead(
     val headFg = if (c.isDark) Color.White else c.fg
     val headSub = if (c.isDark) Color.White.copy(alpha = 0.72f) else c.fg2
     Box(Modifier.fillMaxWidth()) {
+        // 离屏 DstIn 羽化头图底缘至 0% 透明，内部剧照仍保留 0.35× 视差滚动，彻底消除剧照与下方正文的水平分界线
+        val isDark = c.isDark
         Box(
             Modifier.matchParentSize()
-                .graphicsLayer {
+                .clipToBounds()
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = if (isDark) {
+                            Brush.verticalGradient(
+                                0.00f to Color.Black.copy(alpha = 0.62f),
+                                0.20f to Color.Black,
+                                0.48f to Color.Black,
+                                0.74f to Color.Black.copy(alpha = 0.32f),
+                                0.90f to Color.Transparent,
+                                1.00f to Color.Transparent,
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                0.00f to Color.Black.copy(alpha = 0.30f),
+                                0.16f to Color.Black.copy(alpha = 0.72f),
+                                0.30f to Color.Black,
+                                0.50f to Color.Black.copy(alpha = 0.80f),
+                                0.72f to Color.Black.copy(alpha = 0.22f),
+                                0.90f to Color.Transparent,
+                                1.00f to Color.Transparent,
+                            )
+                        },
+                        blendMode = BlendMode.DstIn,
+                    )
+                    if (wide) {
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0.00f to Color.Black.copy(alpha = 0.14f),
+                                0.40f to Color.Black.copy(alpha = 0.54f),
+                                0.72f to Color.Black,
+                                1.00f to Color.Black,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    }
+                },
+        ) {
+            NetImage(
+                bgUrl, null,
+                Modifier.fillMaxSize().graphicsLayer {
                     val off = if (list.firstVisibleItemIndex == 0)
                         list.firstVisibleItemScrollOffset.toFloat() else size.height
                     translationY = off * 0.35f
                 },
-        ) {
-            val baseBg = c.bg
-            val isDark = c.isDark
-            NetImage(bgUrl, null, Modifier.fillMaxSize(), 0.dp)
-            Box(
-                Modifier.fillMaxSize().drawBehind {
-                    val toneBg = androidx.compose.ui.graphics.lerp(baseBg, toneState.value, if (isDark) 0.44f else 0.22f)
-                    drawRect(
-                        if (isDark) {
-                            Brush.verticalGradient(
-                                0.00f to toneBg.copy(alpha = 0.42f),
-                                0.20f to Color.Transparent,
-                                0.56f to toneBg.copy(alpha = 0.54f),
-                                0.84f to toneBg.copy(alpha = 0.92f),
-                                1.00f to toneBg,
-                            )
-                        } else {
-                            Brush.verticalGradient(
-                                0.00f to toneBg.copy(alpha = 0.80f),
-                                0.16f to toneBg.copy(alpha = 0.34f),
-                                0.32f to Color.Transparent,
-                                0.58f to toneBg.copy(alpha = 0.74f),
-                                0.84f to toneBg.copy(alpha = 0.96f),
-                                1.00f to toneBg,
-                            )
-                        }
-                    )
-                }
+                0.dp,
             )
-            if (wide) {
-                Box(
-                    Modifier.fillMaxSize().drawBehind {
-                        val toneBg = androidx.compose.ui.graphics.lerp(baseBg, toneState.value, if (isDark) 0.44f else 0.22f)
-                        drawRect(
-                            Brush.horizontalGradient(
-                                0.00f to toneBg.copy(alpha = 0.86f),
-                                0.42f to toneBg.copy(alpha = 0.46f),
-                                0.72f to Color.Transparent,
-                            )
-                        )
-                    }
-                )
-            }
         }
 
         Column(

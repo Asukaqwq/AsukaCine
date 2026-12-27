@@ -33,12 +33,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -102,6 +104,7 @@ import xyz.linplayer.app.ui.pages.fmtTime
 import xyz.linplayer.app.ui.pages.langCn
 import xyz.linplayer.app.ui.pages.map
 import xyz.linplayer.app.ui.theme.LpIcons
+import xyz.linplayer.app.ui.theme.rememberToneState
 
 // ---------------------------------------------------------------- 共用块
 
@@ -126,32 +129,50 @@ internal fun seasonsOf(e: JsonElement?): List<Season> = e.arr().mapNotNull {
     )
 }
 
-/** 影院级全出血背景：右上方留出通透剧照呼吸感，左下与底部丝滑融入纯黑画廊底色。 */
+/** 影院级全出血动态取色背景：右上方留出通透剧照呼吸感，左下与底部按封面主色丝滑浸润（零整页重组）。 */
 @Composable
 fun BoxScope.DetailBackdrop(id: String, hasBackdrop: Boolean, detail: JsonObject? = null) {
     val app = LocalApp.current
-    val url = app.detailImageUrl(detail, id, if (hasBackdrop) "Backdrop" else "Primary", 1080)
-        ?: app.imageUrl(id, if (hasBackdrop) "Backdrop" else "Primary", 1080)
+    val kind = if (hasBackdrop) "Backdrop" else "Primary"
+    val url = app.detailImageUrl(detail, id, kind, 1080)
+        ?: app.imageUrl(id, kind, 1080)
+    val toneUrl = app.detailImageUrl(detail, id, kind, 180)
+        ?: app.imageUrl(id, kind, 180)
+    val fallbackToneUrl = if (hasBackdrop) {
+        app.detailImageUrl(detail, id, "Primary", 180) ?: app.imageUrl(id, "Primary", 180)
+    } else null
+    val toneState = rememberToneState(toneUrl, TvC.bg, fallbackUrl = fallbackToneUrl)
+
     TvImage(url)
     Box(
-        Modifier.fillMaxSize().background(
-            Brush.horizontalGradient(
-                0f to TvC.bg.copy(alpha = 0.94f),
-                0.42f to TvC.bg.copy(alpha = 0.62f),
-                0.78f to TvC.bg.copy(alpha = 0.22f),
-                1f to TvC.bg.copy(alpha = 0.14f),
+        Modifier.fillMaxSize().drawBehind {
+            val tone = toneState.value
+            val toneBg = lerp(TvC.bg, tone, 0.52f)
+            val deepToneBg = lerp(TvC.bg, tone, 0.32f)
+            drawRect(
+                Brush.horizontalGradient(
+                    0f to toneBg.copy(alpha = 0.95f),
+                    0.44f to toneBg.copy(alpha = 0.64f),
+                    0.78f to toneBg.copy(alpha = 0.22f),
+                    1f to deepToneBg.copy(alpha = 0.12f),
+                )
             )
-        )
-    )
-    Box(
-        Modifier.fillMaxSize().background(
-            Brush.verticalGradient(
-                0f to TvC.bg.copy(alpha = 0.16f),
-                0.48f to TvC.bg.copy(alpha = 0.56f),
-                0.78f to TvC.bg.copy(alpha = 0.92f),
-                1f to TvC.bg,
+            drawRect(
+                Brush.verticalGradient(
+                    0f to deepToneBg.copy(alpha = 0.16f),
+                    0.46f to toneBg.copy(alpha = 0.56f),
+                    0.78f to toneBg.copy(alpha = 0.93f),
+                    1f to deepToneBg,
+                )
             )
-        )
+            drawRect(
+                Brush.radialGradient(
+                    colors = listOf(tone.copy(alpha = 0.20f), Color.Transparent),
+                    center = Offset(size.width * 0.24f, size.height * 0.34f),
+                    radius = size.maxDimension * 0.62f,
+                )
+            )
+        }
     )
 }
 

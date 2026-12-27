@@ -23,6 +23,13 @@ object LpEasing {
     val emphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
     val emphasizedAccelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
 
+    // Lucian UX/UI Prompt theme motion tokens · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/
+    val uxEase = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
+    val uxSpring = CubicBezierEasing(0.34f, 1.45f, 0.64f, 1f)
+    val uxTab = CubicBezierEasing(0.3f, 1.25f, 0.45f, 1f)
+    val uxIsland = CubicBezierEasing(0.3f, 1.32f, 0.5f, 1f)
+    val uxToast = CubicBezierEasing(0.3f, 1.42f, 0.52f, 1f)
+
     /**
      * M3 的 emphasized。
      *

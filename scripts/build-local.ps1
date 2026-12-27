@@ -126,7 +126,7 @@ function Build-WinCore {
 }
 
 function Build-WinUi {
-    Write-Host "`n=== [Windows UI] 编译 LinPlayer.exe (release) ===" -ForegroundColor Cyan
+    Write-Host "`n=== [Windows UI] 编译 AsukaCine.exe (release) ===" -ForegroundColor Cyan
     $skiaDir = Join-Path $Tc "skia-binaries"
     if (Test-Path $skiaDir) {
         $skiaPkg = Get-ChildItem $skiaDir -Filter "skia-binaries-*.tar.gz" -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
@@ -156,7 +156,7 @@ function Build-WinUi {
 
     New-Item -ItemType Directory -Force -Path $WinStage | Out-Null
     $srcExe = Join-Path $Root "apps\windows-slint\target\release\linplayer-win.exe"
-    $dstExe = Join-Path $WinStage "LinPlayer.exe"
+    $dstExe = Join-Path $WinStage "AsukaCine.exe"
     Copy-Item -Force $srcExe $dstExe
     $info = Get-Item $dstExe
     Write-Host ("已更新: {0} ({1:N2} MB)" -f $info.FullName, ($info.Length / 1MB)) -ForegroundColor Green
@@ -165,7 +165,7 @@ function Build-WinUi {
         if (-not (Test-Path $DeployWinDir)) {
             throw "指定的 DeployWinDir 不存在: $DeployWinDir"
         }
-        Copy-Item -Force $dstExe (Join-Path $DeployWinDir "LinPlayer.exe")
+        Copy-Item -Force $dstExe (Join-Path $DeployWinDir "AsukaCine.exe")
         if ($Target -in @("all", "win")) {
             $dll = Join-Path $WinStage "lpcore.dll"
             if (Test-Path $dll) {
@@ -235,7 +235,7 @@ function Build-AndroidApk {
     if (-not $srcApk) { throw "未在 $apkDir 找到构建产出的 APK" }
 
     New-Item -ItemType Directory -Force -Path $AndroidOutDir | Out-Null
-    $dstApk = Join-Path $AndroidOutDir "LinPlayer-$Abi-release.apk"
+    $dstApk = Join-Path $AndroidOutDir "AsukaCine-$Abi-release.apk"
     Copy-Item -Force $srcApk.FullName $dstApk
 
     $btRoot = Join-Path $sdk "build-tools"

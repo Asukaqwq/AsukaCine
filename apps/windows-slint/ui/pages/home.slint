@@ -64,10 +64,10 @@ export component HomePage inherits Rectangle {
     in property <[HeroSlideData]> hero-slides;
     in property <int> hero-count: 0;
     in property <int> hero-index: 0;
-    in property <color> hero-tone: #161C28;
-    in property <color> hero-tone-mid: #121620;
-    in property <color> hero-tone-light: #E8EEF7;
-    in property <color> hero-tone-light-mid: #EFF2F7;
+    in property <color> hero-tone: #151518;
+    in property <color> hero-tone-mid: #111114;
+    in property <color> hero-tone-light: #F1F1F4;
+    in property <color> hero-tone-light-mid: #F5F5F7;
     in property <[ExternalRatingData]> hero-ratings;
 
     // 随当前推荐影片主色平滑过渡（深色：深邃影院主色；浅色：轻盈氛围粉彩色）
@@ -87,8 +87,10 @@ export component HomePage inherits Rectangle {
     private property <float> hero-fade: 1.0 - root.hero-inv * root.hero-inv * root.hero-inv;
     private property <float> hero-text-t: clamp((root.hero-p - 0.18) / 0.82, 0.0, 1.0);
     private property <float> hero-text-ease: 1.0 - (1.0 - root.hero-text-t) * (1.0 - root.hero-text-t);
-    private property <length> hero-h: round(clamp(root.height * 0.56, 440px, 530px) / 1px) * 1px + Theme.page-top-pad;
-    private property <color> stage-solid: root.anim-hero-tone.with-alpha(1.0);
+    private property <length> hero-h: round(clamp(root.height * 0.60, 486px, 576px) / 1px) * 1px;
+    // 随当前推荐影片封面主色实时浸润整页氛围（与 Hero 底部 0.000 色差无缝融底）
+    private property <color> stage-solid: root.hero.has-backdrop ? root.anim-hero-tone.with-alpha(1.0) : Theme.canvas-bg.with-alpha(1.0);
+    private property <color> stage-mid: root.hero.has-backdrop ? root.anim-hero-tone-mid.with-alpha(1.0) : Theme.canvas-bg.with-alpha(1.0);
     in property <[MediaItemData]> resume-items;
     in property <[LibraryViewData]> libraries;
     in property <[HomeShelfData]> library-shelves;
@@ -179,18 +181,17 @@ export component HomePage inherits Rectangle {
         content-width: root.width;
         content-height: max(self.height, body.preferred-height);
 
-        // 随滚动无缝衔接的推荐影片氛围画布（100% 不透明同色衔接零断层，向下 240px 柔和回归画布底色）
+        // 随推荐影片封面动态主色全页沉浸浸润背景（从 Hero 底缘平滑延伸至整页书架，与侧栏同色系 0 像素断层）
         Rectangle {
             x: 0;
             y: root.hero-h - 2px;
             width: root.width;
-            height: max(0px, max(parent.height, body.preferred-height) - root.hero-h + 2px);
+            height: max(720px, body.preferred-height - root.hero-h + 24px);
             background: @linear-gradient(
                 180deg,
                 root.stage-solid 0%,
-                root.anim-hero-tone-mid.with-alpha(0.75) 14%,
-                (Theme.is-hills ? root.anim-hero-tone-mid.with-alpha(0.0) : Theme.bg) 38%,
-                (Theme.is-hills ? root.anim-hero-tone-mid.with-alpha(0.0) : Theme.bg) 100%
+                root.stage-mid 46%,
+                root.stage-mid 100%
             );
         }
 
@@ -230,15 +231,15 @@ export component HomePage inherits Rectangle {
                     opacity: root.hero-animating ? root.hero-fade : 1.0;
                 }
 
-                // 左侧干净护读暗角（右半边 55%+ 原画完全通透无遮挡）
+                // 左侧动态氛围护读暗角（取当前推荐影片主色，右半边 55%+ 原画完全通透无遮挡）
                 Rectangle {
                     x: 0;
                     y: 0;
-                    width: parent.width * 0.60;
+                    width: parent.width * 0.62;
                     height: parent.height;
                     background: Theme.dark
-                        ? @linear-gradient(90deg, root.stage-solid 0%, root.stage-solid.with-alpha(0.84) 36%, root.stage-solid.with-alpha(0.32) 70%, root.stage-solid.with-alpha(0.0) 100%)
-                        : @linear-gradient(90deg, #14171EE0 0%, #14171EB8 34%, #14171E44 68%, #14171E00 100%);
+                        ? @linear-gradient(90deg, root.stage-solid 0%, root.stage-solid.with-alpha(0.86) 36%, root.stage-solid.with-alpha(0.34) 70%, root.stage-solid.with-alpha(0.0) 100%)
+                        : @linear-gradient(90deg, root.anim-hero-dark.with-alpha(0.90) 0%, root.anim-hero-dark.with-alpha(0.68) 34%, root.anim-hero-dark.with-alpha(0.24) 68%, root.anim-hero-dark.with-alpha(0.0) 100%);
                 }
 
                 // 纵向底部融底（90% 起 100% 到达完全不透明 stage-solid，与下方画布像素零色差）
@@ -366,14 +367,14 @@ export component HomePage inherits Rectangle {
                     }
                 }
 
-                // 右下角 Infuse 风格极简哑光轮播胶囊（48px 右边距严丝合缝对齐）
+                // 右下角 Infuse 极简轮播指示器（去外盒，仅留精致圆点与轻量翻页箭头）
                 if root.hero-count > 1: Rectangle {
                     x: parent.width - self.width - 48px;
-                    y: parent.height - 52px;
+                    y: parent.height - 50px;
                     width: carousel-ctrl.preferred-width;
-                    height: 32px;
+                    height: 30px;
                     border-radius: Theme.radius-pill;
-                    background: Theme.dark ? #262A32E6 : #E6EAF2F0;
+                    background: transparent;
                     border-width: 0px;
 
                     carousel-ctrl := HorizontalLayout {
@@ -500,10 +501,10 @@ export component HomePage inherits Rectangle {
                 }
 
                 resume-fl := Flickable {
-                    height: 224px;
+                    height: 226px;
                     width: 100%;
                     interactive: true;
-                    content-height: 224px;
+                    content-height: 226px;
                     content-width: resume-row.preferred-width;
                     animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                     resume-row := HorizontalLayout {
@@ -548,7 +549,7 @@ export component HomePage inherits Rectangle {
                         alignment: start;
                         for view in root.libraries: CinemaLibraryBanner {
                             view: view;
-                            card-width: 292px;
+                            card-width: 288px;
                             card-height: 162px;
                             scrolling: home-scroll.is-scrolling;
                             clicked(id) => { root.open-library(id); }

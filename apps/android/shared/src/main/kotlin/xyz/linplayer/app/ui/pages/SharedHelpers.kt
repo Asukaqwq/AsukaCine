@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,8 +21,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -32,6 +44,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import xyz.linplayer.app.core.CoreException
 import xyz.linplayer.app.core.toJsonObject
+import xyz.linplayer.app.data.Account
 import xyz.linplayer.app.data.AppState
 import xyz.linplayer.app.data.Block
 import xyz.linplayer.app.data.LocalApp
@@ -228,6 +241,138 @@ fun rememberServerIcon(serverId: String): ImageBitmap? {
         img = bmp
     }
     return img
+}
+
+/** 识别影视服务器品牌（极空间 / Emby / Jellyfin / Plex / 飞牛 / UHD），用于顶栏与服务器列表展示品牌图标。 */
+fun detectServerBrand(account: Account?): String {
+    if (account == null) return "generic"
+    val kind = account.kind.orEmpty().trim().lowercase()
+    if (kind == "uhd") return "uhd"
+    val pluginType = account.plugin?.str("server_type").orEmpty()
+    val hay = "${account.name} ${account.remark.orEmpty()} ${account.server} $pluginType".lowercase()
+    return when {
+        hay.contains("极空间") || hay.contains("极影视") || hay.contains("zspace") ||
+            hay.contains("zconnect") || hay.contains("zos.") || hay.contains("zvideo") -> "zspace"
+        hay.contains("jellyfin") -> "jellyfin"
+        hay.contains("plex") -> "plex"
+        hay.contains("飞牛") || hay.contains("fnos") || hay.contains("trim") -> "fnos"
+        kind == "emby" || kind.isEmpty() || hay.contains("emby") -> "emby"
+        else -> "generic"
+    }
+}
+
+/** 矢量绘制各影视服务器品牌徽章（极空间 / Emby / Jellyfin / Plex / 飞牛 / UHD），零资源体积且任意 DPI 锐利。 */
+@Composable
+fun ServerBrandBadge(account: Account?, modifier: Modifier = Modifier) {
+    val brand = detectServerBrand(account)
+    if (brand == "zspace") {
+        Image(
+            painter = painterResource(xyz.linplayer.shared.R.drawable.ic_brand_zspace),
+            contentDescription = null,
+            modifier = modifier,
+            contentScale = ContentScale.Fit,
+        )
+        return
+    }
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val s = minOf(w, h)
+        when (brand) {
+            "emby" -> {
+                val diamond = Path().apply {
+                    moveTo(w * 0.50f, h * 0.06f)
+                    lineTo(w * 0.94f, h * 0.50f)
+                    lineTo(w * 0.50f, h * 0.94f)
+                    lineTo(w * 0.06f, h * 0.50f)
+                    close()
+                }
+                drawPath(
+                    diamond,
+                    brush = Brush.linearGradient(listOf(Color(0xFF60C858), Color(0xFF409B39))),
+                )
+                val play = Path().apply {
+                    moveTo(w * 0.40f, h * 0.32f)
+                    lineTo(w * 0.40f, h * 0.68f)
+                    lineTo(w * 0.70f, h * 0.50f)
+                    close()
+                }
+                drawPath(play, color = Color.White)
+            }
+            "jellyfin" -> {
+                val outer = Path().apply {
+                    moveTo(w * 0.50f, h * 0.10f)
+                    lineTo(w * 0.88f, h * 0.80f)
+                    lineTo(w * 0.12f, h * 0.80f)
+                    close()
+                }
+                drawPath(
+                    outer,
+                    brush = Brush.linearGradient(listOf(Color(0xFFAA5CC3), Color(0xFF00A4DC))),
+                    style = Stroke(width = s * 0.15f, join = StrokeJoin.Round),
+                )
+                val inner = Path().apply {
+                    moveTo(w * 0.50f, h * 0.38f)
+                    lineTo(w * 0.65f, h * 0.66f)
+                    lineTo(w * 0.35f, h * 0.66f)
+                    close()
+                }
+                drawPath(inner, brush = Brush.linearGradient(listOf(Color(0xFFAA5CC3), Color(0xFF00A4DC))))
+            }
+            "plex" -> {
+                val r = s * 0.26f
+                drawRoundRect(Color(0xFF232227), cornerRadius = CornerRadius(r, r))
+                val chev = Path().apply {
+                    moveTo(w * 0.35f, h * 0.22f)
+                    lineTo(w * 0.54f, h * 0.22f)
+                    lineTo(w * 0.74f, h * 0.50f)
+                    lineTo(w * 0.54f, h * 0.78f)
+                    lineTo(w * 0.35f, h * 0.78f)
+                    lineTo(w * 0.55f, h * 0.50f)
+                    close()
+                }
+                drawPath(chev, brush = Brush.linearGradient(listOf(Color(0xFFF6B926), Color(0xFFD9820B))))
+            }
+            "fnos" -> {
+                val r = s * 0.26f
+                drawRoundRect(
+                    brush = Brush.linearGradient(listOf(Color(0xFF4A7CFF), Color(0xFF2447E5))),
+                    cornerRadius = CornerRadius(r, r),
+                )
+                drawRect(Color.White, topLeft = Offset(w * 0.30f, h * 0.28f), size = Size(w * 0.40f, h * 0.12f))
+                drawRect(Color.White, topLeft = Offset(w * 0.30f, h * 0.28f), size = Size(w * 0.13f, h * 0.44f))
+                drawRect(Color.White, topLeft = Offset(w * 0.30f, h * 0.48f), size = Size(w * 0.30f, h * 0.11f))
+                drawCircle(Color(0xFF95D5FF), radius = s * 0.08f, center = Offset(w * 0.67f, h * 0.65f))
+            }
+            "uhd" -> {
+                val r = s * 0.26f
+                drawRoundRect(Color(0xFF221D15), cornerRadius = CornerRadius(r, r))
+                drawRoundRect(
+                    Color(0xFFE2B659),
+                    cornerRadius = CornerRadius(r, r),
+                    style = Stroke(width = s * 0.06f),
+                )
+                val star = Path().apply {
+                    moveTo(w * 0.50f, h * 0.20f)
+                    lineTo(w * 0.59f, h * 0.41f)
+                    lineTo(w * 0.80f, h * 0.50f)
+                    lineTo(w * 0.59f, h * 0.59f)
+                    lineTo(w * 0.50f, h * 0.80f)
+                    lineTo(w * 0.41f, h * 0.59f)
+                    lineTo(w * 0.20f, h * 0.50f)
+                    lineTo(w * 0.41f, h * 0.41f)
+                    close()
+                }
+                drawPath(star, brush = Brush.linearGradient(listOf(Color(0xFFF7D57E), Color(0xFFC98E27))))
+            }
+            else -> {
+                val r = s * 0.26f
+                drawRoundRect(Color(0xFF5A5E68), cornerRadius = CornerRadius(r, r))
+                drawRect(Color.White, topLeft = Offset(w * 0.26f, h * 0.33f), size = Size(w * 0.48f, h * 0.12f))
+                drawRect(Color.White, topLeft = Offset(w * 0.26f, h * 0.55f), size = Size(w * 0.48f, h * 0.12f))
+            }
+        }
+    }
 }
 
 suspend fun calendarUnlocked(app: AppState): Boolean = true

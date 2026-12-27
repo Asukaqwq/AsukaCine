@@ -51,26 +51,26 @@ data class LpColors(
  */
 /* 主题 token 是 `var`:插件主题在**第一次组合之前**改它一次(重启生效,D69),
    之后再没人写 —— 做成状态反而要求全站跟着重组,而那一次重组什么也换不了。 */
-// VidHub Cinema Dark：深炭黑影院底 + 浮起深灰圆角分组卡片 + 苹果蓝强调色
+// Infuse Cinema Dark：纯正中性影院炭黑 + 浮起中性深灰圆角卡片 + Infuse 标志性暖琥珀橙（对齐 Windows 端 tokens.slint）
 internal var DarkColors = LpColors(
-    bg = Color(0xFF0B0C0E),
-    s1 = Color(0xFF17191E), s2 = Color(0xFF22252D), s3 = Color(0xFF2E323D),
-    line = Color(0x17FFFFFF), line2 = Color(0x28FFFFFF),
-    fg = Color(0xFFF5F6FA), fg2 = Color(0xFFA0A5B4), fg3 = Color(0xFF6B7182),
-    acc = Color(0xFF0A84FF), accDim = Color(0x290A84FF), accFg = Color(0xFFFFFFFF),
+    bg = Color(0xFF0E0E10),
+    s1 = Color(0xFF1A1A1E), s2 = Color(0xFF232328), s3 = Color(0xFF2D2D33),
+    line = Color(0x16FFFFFF), line2 = Color(0x28FFFFFF),
+    fg = Color(0xFFF5F5F7), fg2 = Color(0xFFA6A6AE), fg3 = Color(0xFF72727A),
+    acc = Color(0xFFF58220), accDim = Color(0x28F58220), accFg = Color(0xFFFFFFFF),
     ok = Color(0xFF30D158), warn = Color(0xFFFF9F0A), bad = Color(0xFFFF453A),
-    scrim = Color(0xB80B0C0E), chip = Color(0xAD17191E), isDark = true,
+    scrim = Color(0xB80E0E10), chip = Color(0xBD1A1A1E), isDark = true,
 )
 
-// VidHub Clean Light：iOS 柔和浅灰底 + 纯白浮起圆角卡片 + 清爽苹果蓝强调色
+// Infuse Clean Light：Apple 宣纸暖银灰底 + 纯白浮起圆角卡片 + 暖琥珀橙强调色
 internal var LightColors = LpColors(
-    bg = Color(0xFFF2F2F7),
-    s1 = Color(0xFFFFFFFF), s2 = Color(0xFFE5E5EA), s3 = Color(0xFFD1D1D6),
-    line = Color(0x14000000), line2 = Color(0x24000000),
-    fg = Color(0xFF111318), fg2 = Color(0xFF5C606B), fg3 = Color(0xFF8E929E),
-    acc = Color(0xFF007AFF), accDim = Color(0x1F007AFF), accFg = Color(0xFFFFFFFF),
-    ok = Color(0xFF34C759), warn = Color(0xFFFF9500), bad = Color(0xFFFF3B30),
-    scrim = Color(0xB8F2F2F7), chip = Color(0xDEFFFFFF), isDark = false,
+    bg = Color(0xFFF5F5F7),
+    s1 = Color(0xFFFFFFFF), s2 = Color(0xFFEBEBEF), s3 = Color(0xFFDCDCE2),
+    line = Color(0x141C1C1E), line2 = Color(0x241C1C1E),
+    fg = Color(0xFF1C1C1E), fg2 = Color(0xFF5C5C62), fg3 = Color(0xFF8E8E93),
+    acc = Color(0xFFE87312), accDim = Color(0x20E87312), accFg = Color(0xFFFFFFFF),
+    ok = Color(0xFF248A3D), warn = Color(0xFFFF9500), bad = Color(0xFFD70015),
+    scrim = Color(0xB8F5F5F7), chip = Color(0xE8FFFFFF), isDark = false,
 )
 
 /** 间距刻度。**允许的值只有这些** */

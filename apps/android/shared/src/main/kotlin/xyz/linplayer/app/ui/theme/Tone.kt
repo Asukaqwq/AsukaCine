@@ -113,40 +113,59 @@ fun pickTone(pixels: IntArray): Int? {
 /** 取过的色留一份。翻回上一页时不该再解一次图。 */
 private val toneCache = LruCache<String, Color>(64)
 
+private suspend fun extractToneFromUrl(ctx: android.content.Context, url: String): Color? =
+    withContext(Dispatchers.Default) {
+        runCatching {
+            val req = ImageRequest.Builder(ctx)
+                .data(url)
+                // ☠ 硬件位图**读不到像素**(getPixels 直接抛)。探测小图禁用内存缓存避免挤出主图
+                .allowHardware(false)
+                .memoryCachePolicy(CachePolicy.DISABLED)
+                .size(72, 72)
+                .build()
+            val img = (SingletonImageLoader.get(ctx).execute(req) as? SuccessResult)?.image
+            val bmp = (img as? BitmapImage)?.bitmap ?: return@runCatching null
+            val small = if (bmp.width > 72 || bmp.height > 72)
+                Bitmap.createScaledBitmap(bmp, 48, 48, true) else bmp
+            try {
+                val px = IntArray(small.width * small.height)
+                small.getPixels(px, 0, small.width, 0, 0, small.width, small.height)
+                pickTone(px)?.let { Color(0xFF000000.toInt() or it) }
+            } finally {
+                if (small !== bmp) small.recycle()
+            }
+        }.getOrNull()
+    }
+
 /**
  * 返回封面主色的 [State]，供调用方在 `Modifier.drawBehind` 中读取，
  * 避免 500ms 渐变期间以 60–120fps 触发整个页面重组。
+ * 当主图 [url] 缺失、加载失败或为黑白灰图时，自动回退 [fallbackUrl]（如竖海报）取色。
  */
 @Composable
-fun rememberToneState(url: String?, fallback: Color): State<Color> {
+fun rememberToneState(
+    url: String?,
+    fallback: Color,
+    fallbackUrl: String? = null,
+): State<Color> {
     val ctx = LocalContext.current
-    var raw by remember(url) { mutableStateOf(url?.let { toneCache[it] }) }
+    val cacheKey = url ?: fallbackUrl
+    var raw by remember(cacheKey, fallbackUrl) {
+        mutableStateOf(
+            url?.let { toneCache[it] } ?: fallbackUrl?.let { toneCache[it] }
+        )
+    }
 
-    LaunchedEffect(url) {
-        if (url.isNullOrEmpty() || raw != null) return@LaunchedEffect
-        val got = withContext(Dispatchers.Default) {
-            runCatching {
-                val req = ImageRequest.Builder(ctx)
-                    .data(url)
-                    // ☠ 硬件位图**读不到像素**(getPixels 直接抛)。探测小图禁用内存缓存避免挤出主图
-                    .allowHardware(false)
-                    .memoryCachePolicy(CachePolicy.DISABLED)
-                    .size(72, 72)
-                    .build()
-                val img = (SingletonImageLoader.get(ctx).execute(req) as? SuccessResult)?.image
-                val bmp = (img as? BitmapImage)?.bitmap ?: return@runCatching null
-                val small = if (bmp.width > 72 || bmp.height > 72)
-                    Bitmap.createScaledBitmap(bmp, 48, 48, true) else bmp
-                try {
-                    val px = IntArray(small.width * small.height)
-                    small.getPixels(px, 0, small.width, 0, 0, small.width, small.height)
-                    pickTone(px)?.let { Color(0xFF000000.toInt() or it) }
-                } finally {
-                    if (small !== bmp) small.recycle()
-                }
-            }.getOrNull()
+    LaunchedEffect(url, fallbackUrl) {
+        if (raw != null) return@LaunchedEffect
+        val primary = url?.takeIf { it.isNotEmpty() }?.let { extractToneFromUrl(ctx, it) }
+        val got = primary ?: fallbackUrl
+            ?.takeIf { it.isNotEmpty() && it != url }
+            ?.let { extractToneFromUrl(ctx, it) }
+        if (got != null) {
+            cacheKey?.let { toneCache.put(it, got) }
+            raw = got
         }
-        if (got != null) { toneCache.put(url, got); raw = got }
     }
 
     val target = raw ?: fallback

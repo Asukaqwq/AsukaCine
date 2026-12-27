@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -91,10 +92,10 @@ func introDB(ctx context.Context, m Meta) (*Result, error) {
 	}
 	out := &Result{}
 	if raw.Intro != nil && raw.Intro.StartSec != nil && raw.Intro.EndSec != nil {
-		out.Intro = sane(&Range{*raw.Intro.StartSec, *raw.Intro.EndSec}, m.RuntimeSecs)
+		out.Intro = saneIntro(&Range{*raw.Intro.StartSec, *raw.Intro.EndSec}, m.RuntimeSecs, m.IsMovie)
 	}
 	if raw.Outro != nil && raw.Outro.StartSec != nil && raw.Outro.EndSec != nil {
-		out.Outro = sane(&Range{*raw.Outro.StartSec, *raw.Outro.EndSec}, m.RuntimeSecs)
+		out.Outro = saneOutro(&Range{*raw.Outro.StartSec, *raw.Outro.EndSec}, m.RuntimeSecs, m.IsMovie)
 	}
 	return out, nil
 }
@@ -137,8 +138,8 @@ func theIntroDB(ctx context.Context, m Meta) (*Result, error) {
 		return nil, err
 	}
 	return &Result{
-		Intro: sane(firstRange(raw.Intro, m.RuntimeSecs), m.RuntimeSecs),
-		Outro: sane(firstRange(raw.Credits, m.RuntimeSecs), m.RuntimeSecs),
+		Intro: pickValidRange(raw.Intro, m.RuntimeSecs, m.IsMovie, false),
+		Outro: pickValidRange(raw.Credits, m.RuntimeSecs, m.IsMovie, true),
 	}, nil
 }
 
@@ -147,30 +148,46 @@ type msRange struct {
 	EndMs   *int64 `json:"end_ms"`
 }
 
-// firstRange 取第一段。
+// pickValidRange 从数组中挑第一个通过语义校验的区间。
 //
 // ★ null 有含义:开始为 null = 从 0 起,结束为 null = 一直到片尾 ——
 // 当成 0 处理的话「片尾从 95 分钟到 0 分钟」,区间当场作废。
-func firstRange(list []msRange, runtimeSecs float64) *Range {
-	if len(list) == 0 {
-		return nil
+func pickValidRange(list []msRange, runtimeSecs float64, isMovie, isOutro bool) *Range {
+	for _, r := range list {
+		start := 0.0
+		if r.StartMs != nil {
+			start = float64(*r.StartMs) / 1000
+		}
+		end := runtimeSecs
+		if r.EndMs != nil {
+			end = float64(*r.EndMs) / 1000
+		}
+		if end <= 0 {
+			continue
+		}
+		cand := &Range{start, end}
+		if isOutro {
+			if ok := saneOutro(cand, runtimeSecs, isMovie); ok != nil {
+				return ok
+			}
+		} else {
+			if ok := saneIntro(cand, runtimeSecs, isMovie); ok != nil {
+				return ok
+			}
+		}
 	}
-	r := list[0]
-	start := 0.0
-	if r.StartMs != nil {
-		start = float64(*r.StartMs) / 1000
-	}
-	end := runtimeSecs
-	if r.EndMs != nil {
-		end = float64(*r.EndMs) / 1000
-	}
-	if end <= 0 {
-		return nil
-	}
-	return &Range{start, end}
+	return nil
 }
 
 // ---------------------------------------------------------------- AniSkip
+
+const (
+	// aniSkipExactDriftSecs AniSkip 条目的 episodeLength 与当前视频片长误差 <= 8s
+	// 时视为同剪辑版本的高置信度命中；8~30s 视为轻度偏差兜底（优先让 TheIntroDB / IntroDB 竞争）；
+	// > 30s 视为明显不同剪辑版本，直接丢弃避免误切正片。
+	aniSkipExactDriftSecs    = 8.0
+	aniSkipFallbackDriftSecs = 30.0
+)
 
 // aniSkip 只有动画,而且只认 MyAnimeList id。
 //
@@ -195,22 +212,52 @@ func aniSkip(ctx context.Context, m Meta) (*Result, error) {
 	}
 
 	var lastErr error
+	var fallbackRes *Result
 	for _, malID := range malIDs {
 		for _, epNo := range epCandidates {
-			res, err := queryAniSkipOnce(ctx, malID, epNo, m.RuntimeSecs)
+			res, err := queryAniSkipOnce(ctx, malID, epNo, m.RuntimeSecs, m.IsMovie)
 			if err != nil {
 				lastErr = err
 				continue
 			}
-			if res != nil && (res.Intro != nil || res.Outro != nil) {
+			if res == nil {
+				continue
+			}
+			if res.Intro != nil || res.Outro != nil {
 				return res, nil
 			}
+			if fallbackRes == nil && (res.fallbackIntro != nil || res.fallbackOutro != nil) {
+				fallbackRes = res
+			}
 		}
+	}
+	if fallbackRes != nil {
+		return fallbackRes, nil
 	}
 	return nil, lastErr
 }
 
-func queryAniSkipOnce(ctx context.Context, malID string, epNo int, runtimeSecs float64) (*Result, error) {
+type aniSkipPick struct {
+	seg     *Range
+	exact   bool
+	pure    bool
+	drift   float64
+}
+
+func betterAniSkipPick(cand aniSkipPick, cur *aniSkipPick) bool {
+	if cur == nil {
+		return true
+	}
+	if cand.exact != cur.exact {
+		return cand.exact
+	}
+	if cand.pure != cur.pure {
+		return cand.pure
+	}
+	return cand.drift < cur.drift
+}
+
+func queryAniSkipOnce(ctx context.Context, malID string, epNo int, runtimeSecs float64, isMovie bool) (*Result, error) {
 	q := url.Values{}
 	for _, t := range []string{"op", "ed", "mixed-op", "mixed-ed"} {
 		q.Add("types", t)
@@ -229,7 +276,8 @@ func queryAniSkipOnce(ctx context.Context, malID string, epNo int, runtimeSecs f
 				StartTime float64 `json:"startTime"`
 				EndTime   float64 `json:"endTime"`
 			} `json:"interval"`
-			SkipType string `json:"skipType"`
+			SkipType      string  `json:"skipType"`
+			EpisodeLength float64 `json:"episodeLength"`
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(b, &raw); err != nil {
@@ -238,37 +286,66 @@ func queryAniSkipOnce(ctx context.Context, malID string, epNo int, runtimeSecs f
 	if !raw.Found {
 		return nil, nil
 	}
-	out := &Result{}
-	var mixedOp, mixedEd *Range
+	var bestIntro, bestOutro *aniSkipPick
 	for _, r := range raw.Results {
-		seg := sane(&Range{r.Interval.StartTime, r.Interval.EndTime}, runtimeSecs)
+		isIntroType := r.SkipType == "op" || r.SkipType == "mixed-op"
+		isOutroType := r.SkipType == "ed" || r.SkipType == "mixed-ed"
+		if !isIntroType && !isOutroType {
+			continue
+		}
+		var seg *Range
+		if isIntroType {
+			seg = saneIntro(&Range{r.Interval.StartTime, r.Interval.EndTime}, runtimeSecs, isMovie)
+		} else {
+			seg = saneOutro(&Range{r.Interval.StartTime, r.Interval.EndTime}, runtimeSecs, isMovie)
+		}
 		if seg == nil {
 			continue
 		}
-		switch r.SkipType {
-		case "op":
-			if out.Intro == nil {
-				out.Intro = seg
+		drift := 0.0
+		exact := true
+		if runtimeSecs > 0 && r.EpisodeLength > 0 {
+			drift = math.Abs(r.EpisodeLength - runtimeSecs)
+			if drift > aniSkipFallbackDriftSecs {
+				continue
 			}
-		case "mixed-op":
-			if mixedOp == nil {
-				mixedOp = seg
+			exact = drift <= aniSkipExactDriftSecs
+		}
+		pick := aniSkipPick{
+			seg:   seg,
+			exact: exact,
+			pure:  r.SkipType == "op" || r.SkipType == "ed",
+			drift: drift,
+		}
+		if isIntroType {
+			if betterAniSkipPick(pick, bestIntro) {
+				p := pick
+				bestIntro = &p
 			}
-		case "ed":
-			if out.Outro == nil {
-				out.Outro = seg
-			}
-		case "mixed-ed":
-			if mixedEd == nil {
-				mixedEd = seg
+		} else {
+			if betterAniSkipPick(pick, bestOutro) {
+				p := pick
+				bestOutro = &p
 			}
 		}
 	}
-	if out.Intro == nil {
-		out.Intro = mixedOp
+	out := &Result{}
+	if bestIntro != nil {
+		if bestIntro.exact {
+			out.Intro = bestIntro.seg
+		} else {
+			out.fallbackIntro = bestIntro.seg
+		}
 	}
-	if out.Outro == nil {
-		out.Outro = mixedEd
+	if bestOutro != nil {
+		if bestOutro.exact {
+			out.Outro = bestOutro.seg
+		} else {
+			out.fallbackOutro = bestOutro.seg
+		}
+	}
+	if out.Intro == nil && out.Outro == nil && out.fallbackIntro == nil && out.fallbackOutro == nil {
+		return nil, nil
 	}
 	return out, nil
 }

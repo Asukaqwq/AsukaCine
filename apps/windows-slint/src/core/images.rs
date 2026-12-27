@@ -102,10 +102,10 @@ pub struct CoverToneColors {
 impl Default for CoverToneColors {
     fn default() -> Self {
         Self {
-            dark_top: slint::Color::from_rgb_u8(24, 30, 42),
-            dark_mid: slint::Color::from_rgb_u8(16, 20, 28),
-            light_top: slint::Color::from_rgb_u8(236, 240, 248),
-            light_mid: slint::Color::from_rgb_u8(246, 248, 252),
+            dark_top: slint::Color::from_rgb_u8(20, 20, 24),
+            dark_mid: slint::Color::from_rgb_u8(15, 15, 18),
+            light_top: slint::Color::from_rgb_u8(240, 240, 244),
+            light_mid: slint::Color::from_rgb_u8(245, 245, 247),
         }
     }
 }
@@ -171,7 +171,8 @@ impl DecodedImage {
     }
 
     /// 提取封面主色调并返回适配深/浅双主题的沉浸背景色组。
-    /// 优先加权有色彩饱和度且明暗适中的区域，再分别与深影院底色 / 浅柔和底色混色。
+    /// 采用 12 色相桶圆周加权算法（与 Android Tone.kt 一致），避免红蓝/橙青等多彩海报在 RGB 空间平均成浑浊灰，
+    /// 再将主色明度/饱和度收敛至影院沉浸区间并与中性炭黑 / 宣纸画廊底色融色。
     pub fn dominant_tone_colors(&self) -> CoverToneColors {
         let w = self.buf.width() as usize;
         let h = self.buf.height() as usize;
@@ -184,91 +185,116 @@ impl DecodedImage {
         let step_y = (h / 24).max(1);
         let pixels = self.buf.as_slice();
 
-        let mut r_sum = 0.0_f64;
-        let mut g_sum = 0.0_f64;
-        let mut b_sum = 0.0_f64;
-        let mut w_sum = 0.0_f64;
+        const BINS: usize = 12;
+        let mut bw = [0.0_f64; BINS];
+        let mut sin_h = [0.0_f64; BINS];
+        let mut cos_h = [0.0_f64; BINS];
+        let mut sum_s = [0.0_f64; BINS];
+        let mut sum_v = [0.0_f64; BINS];
+        let mut used = 0usize;
+        let mut total = 0usize;
 
         let mut y = 0usize;
         while y < h {
             let row_off = y * w;
             let mut x = 0usize;
             while x < w {
+                total += 1;
                 let p = pixels[row_off + x];
                 let rf = p.r as f64 / 255.0;
                 let gf = p.g as f64 / 255.0;
                 let bf = p.b as f64 / 255.0;
-                let max_c = rf.max(gf).max(bf);
-                let min_c = rf.min(gf).min(bf);
-                let chroma = max_c - min_c;
-                let lum = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+                let mx = rf.max(gf).max(bf);
+                let mn = rf.min(gf).min(bf);
+                let d = mx - mn;
+                let sat = if mx <= 1e-6 { 0.0 } else { d / mx };
+                let val = mx;
 
-                // 排除极黑/过曝噪点，优先提炼具有代表性的主色像素
-                let wt = if (0.10..=0.86).contains(&lum) {
-                    if chroma > 0.14 {
-                        0.4 + chroma * chroma * 6.0
+                if val >= 0.12 && sat >= 0.18 && d >= 1e-6 {
+                    let hue = if (mx - rf).abs() < 1e-9 {
+                        (60.0 * ((gf - bf) / d) + 360.0) % 360.0
+                    } else if (mx - gf).abs() < 1e-9 {
+                        60.0 * ((bf - rf) / d) + 120.0
                     } else {
-                        0.15
-                    }
-                } else {
-                    0.03
-                };
-                r_sum += rf * wt;
-                g_sum += gf * wt;
-                b_sum += bf * wt;
-                w_sum += wt;
+                        60.0 * ((rf - gf) / d) + 240.0
+                    };
+                    let bin = ((hue / 360.0) * (BINS as f64))
+                        .floor()
+                        .clamp(0.0, (BINS - 1) as f64) as usize;
+                    let weight = sat * val;
+                    let rad = hue * (std::f64::consts::PI / 180.0);
+                    bw[bin] += weight;
+                    sin_h[bin] += rad.sin() * weight;
+                    cos_h[bin] += rad.cos() * weight;
+                    sum_s[bin] += sat * weight;
+                    sum_v[bin] += val * weight;
+                    used += 1;
+                }
                 x += step_x;
             }
             y += step_y;
         }
 
-        if w_sum <= 0.001 {
+        if used < (total / 20).max(1) {
             return fallback;
         }
 
-        let mut rf = (r_sum / w_sum).clamp(0.0, 1.0);
-        let mut gf = (g_sum / w_sum).clamp(0.0, 1.0);
-        let mut bf = (b_sum / w_sum).clamp(0.0, 1.0);
-
-        // 将主色亮度收敛在均衡的影院色域区间，避免亮海报发白或暗海报全黑
-        let lum = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
-        if lum > 0.56 {
-            let s = 0.56 / lum;
-            rf *= s;
-            gf *= s;
-            bf *= s;
-        } else if lum > 0.02 && lum < 0.22 {
-            let s = (0.22 / lum).min(2.2);
-            rf = (rf * s).min(1.0);
-            gf = (gf * s).min(1.0);
-            bf = (bf * s).min(1.0);
+        let mut best = 0usize;
+        for i in 1..BINS {
+            if bw[i] > bw[best] {
+                best = i;
+            }
         }
+        if bw[best] <= 1e-6 {
+            return fallback;
+        }
+
+        let hue = (sin_h[best].atan2(cos_h[best]) * (180.0 / std::f64::consts::PI) + 360.0) % 360.0;
+        let sat = (sum_s[best] / bw[best]).clamp(0.42, 0.80);
+        let val = (sum_v[best] / bw[best]).clamp(0.36, 0.56);
+
+        let c = val * sat;
+        let hp = hue / 60.0;
+        let x_val = c * (1.0 - (hp % 2.0 - 1.0).abs());
+        let (r1, g1, b1) = match hp.floor() as i32 {
+            0 => (c, x_val, 0.0),
+            1 => (x_val, c, 0.0),
+            2 => (0.0, c, x_val),
+            3 => (0.0, x_val, c),
+            4 => (x_val, 0.0, c),
+            _ => (c, 0.0, x_val),
+        };
+        let m = val - c;
+        let rf = (r1 + m).clamp(0.0, 1.0);
+        let gf = (g1 + m).clamp(0.0, 1.0);
+        let bf = (b1 + m).clamp(0.0, 1.0);
 
         let lerp_u8 = |base: f64, tone: f64, t: f64| -> u8 {
             ((base + (tone - base) * t) * 255.0).round().clamp(0.0, 255.0) as u8
         };
-        let (br, bg, bb) = (14.0 / 255.0, 17.0 / 255.0, 23.0 / 255.0);
-        let (lr, lg, lb) = (242.0 / 255.0, 244.0 / 255.0, 248.0 / 255.0);
+        // Infuse 深邃影院暗阶 / 宣纸画廊浅阶：克制保留海报色相、避免内容区过亮与边栏割裂
+        let (br, bg, bb) = (15.0 / 255.0, 15.0 / 255.0, 18.0 / 255.0);
+        let (lr, lg, lb) = (245.0 / 255.0, 245.0 / 255.0, 247.0 / 255.0);
         CoverToneColors {
             dark_top: slint::Color::from_rgb_u8(
-                lerp_u8(br, rf, 0.42),
-                lerp_u8(bg, gf, 0.42),
-                lerp_u8(bb, bf, 0.42),
+                lerp_u8(br, rf, 0.40),
+                lerp_u8(bg, gf, 0.40),
+                lerp_u8(bb, bf, 0.40),
             ),
             dark_mid: slint::Color::from_rgb_u8(
-                lerp_u8(br, rf, 0.20),
-                lerp_u8(bg, gf, 0.20),
-                lerp_u8(bb, bf, 0.20),
+                lerp_u8(br, rf, 0.22),
+                lerp_u8(bg, gf, 0.22),
+                lerp_u8(bb, bf, 0.22),
             ),
             light_top: slint::Color::from_rgb_u8(
-                lerp_u8(lr, rf, 0.18),
-                lerp_u8(lg, gf, 0.18),
-                lerp_u8(lb, bf, 0.18),
+                lerp_u8(lr, rf, 0.24),
+                lerp_u8(lg, gf, 0.24),
+                lerp_u8(lb, bf, 0.24),
             ),
             light_mid: slint::Color::from_rgb_u8(
-                lerp_u8(lr, rf, 0.08),
-                lerp_u8(lg, gf, 0.08),
-                lerp_u8(lb, bf, 0.08),
+                lerp_u8(lr, rf, 0.11),
+                lerp_u8(lg, gf, 0.11),
+                lerp_u8(lb, bf, 0.11),
             ),
         }
     }
@@ -2089,6 +2115,19 @@ mod tests {
         let blue = make_solid(36, 96, 178).dominant_tone_colors();
         assert!(blue.dark_top.blue() > blue.dark_top.red() + 15);
         assert!(blue.light_top.blue() > blue.light_top.red());
+
+        // 互补色海报（60% 暖橙 + 40% 钴蓝）应通过 12 色相桶保留主暖橙而非平均成浑灰
+        let mut split_buf = SharedPixelBuffer::<Rgba8Pixel>::new(64, 36);
+        for (i, p) in split_buf.make_mut_slice().iter_mut().enumerate() {
+            let x = i % 64;
+            *p = if x < 39 {
+                Rgba8Pixel { r: 235, g: 115, b: 20, a: 255 }
+            } else {
+                Rgba8Pixel { r: 30, g: 95, b: 200, a: 255 }
+            };
+        }
+        let split = DecodedImage { buf: split_buf }.dominant_tone_colors();
+        assert!(split.dark_top.red() > split.dark_top.blue() + 25);
     }
 
     #[test]

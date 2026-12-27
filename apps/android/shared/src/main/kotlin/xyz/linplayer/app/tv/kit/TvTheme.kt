@@ -18,31 +18,31 @@ import androidx.compose.ui.unit.sp
  */
 
 /**
- * TV 画廊设计令牌：对齐桌面端 `windows-slint/ui/tokens.slint` 纯黑画廊美学。
- * 纯中性黑白灰阶 + 无彩色高对比纯白主操作/焦点 + 香槟金/翡翠绿/绯红语义色。
+ * TV 画廊设计令牌：与 Windows 端 & Android 手机端三端统一 Infuse 中性影院炭黑 + 暖琥珀橙（#F58220）。
+ * 焦点继续走高对比纯白通道，选中/进度/点缀走 Infuse 暖橙通道。
  */
 object TvC {
-    var bg = Color(0xFF000000)
-    var rail = Color(0xFF0A0A0A)
-    var surface1 = Color(0xFF141414)
-    var surface2 = Color(0xFF1F1F22)
-    var surface3 = Color(0xFF2A2A2E)
+    var bg = Color(0xFF0A0A0C)
+    var rail = Color(0xFF0E0E10)
+    var surface1 = Color(0xFF16161A)
+    var surface2 = Color(0xFF212126)
+    var surface3 = Color(0xFF2C2C32)
     var line = Color(0x1AFFFFFF)
     var lineStrong = Color(0x33FFFFFF)
     var fg = Color(0xFFF5F5F7)
-    var fg2 = Color(0xFFA1A1A6)
-    var fg3 = Color(0xFF6E6E73)
+    var fg2 = Color(0xFFA6A6AE)
+    var fg3 = Color(0xFF72727A)
     var focus = Color(0xFFFFFFFF)
-    var onFocus = Color(0xFF000000)
+    var onFocus = Color(0xFF0A0A0C)
     var primaryBg = Color(0xFFFFFFFF)
-    var primaryText = Color(0xFF000000)
-    var acc = Color(0xFFD9AE5F)
-    var accDim = Color(0x24D9AE5F)
-    var onAcc = Color(0xFF000000)
+    var primaryText = Color(0xFF0A0A0C)
+    var acc = Color(0xFFF58220)
+    var accDim = Color(0x28F58220)
+    var onAcc = Color(0xFFFFFFFF)
     var ok = Color(0xFF30D158)
-    var warn = Color(0xFFD9AE5F)
+    var warn = Color(0xFFFF9F0A)
     var bad = Color(0xFFFF453A)
-    var scrim = Color(0xCC000000)
+    var scrim = Color(0xCC0A0A0C)
 }
 
 /** §1.2 字阶两档。控件高度跟着字阶走,封面尺寸不跟。 */

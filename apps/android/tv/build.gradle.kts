@@ -23,7 +23,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "xyz.linplayer.app"
+        applicationId = "io.asuka.cine.tv"
         minSdk = 24
         targetSdk = 36
         versionName = lpVersion

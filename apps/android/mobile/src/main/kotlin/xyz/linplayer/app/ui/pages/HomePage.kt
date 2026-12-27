@@ -41,8 +41,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -311,7 +314,7 @@ fun HomePage(nav: NavController) {
     // 统一跟随全站深浅主题 + 封面动态主色柔和浸润（主色仅在 drawBehind 绘制阶段读取，零 60-120fps 整页重组）
     val c = Lp.colors
     val appIsDark = c.isDark
-    val heroToneState = rememberToneState(activeHeroBackdrop, if (appIsDark) Color(0xFF1A2232) else Color(0xFF6B84B0))
+    val heroToneState = rememberToneState(activeHeroBackdrop, if (appIsDark) Color(0xFF1A1A1E) else Color(0xFFE5E6EB))
     val baseBg = c.bg
     LpImmersive(topScrim = false, bar = {
         /* ☠ **胶囊必须由 Row 给它定宽**【用户定 2026-09-07】。
@@ -351,13 +354,13 @@ fun HomePage(nav: NavController) {
             },
             modifier = Modifier.fillMaxSize().drawBehind {
                 val heroTone = heroToneState.value
-                val topTone = androidx.compose.ui.graphics.lerp(baseBg, heroTone, if (appIsDark) 0.30f else 0.20f)
-                val midTone = androidx.compose.ui.graphics.lerp(baseBg, heroTone, if (appIsDark) 0.14f else 0.08f)
+                val topTone = androidx.compose.ui.graphics.lerp(baseBg, heroTone, if (appIsDark) 0.42f else 0.26f)
+                val midTone = androidx.compose.ui.graphics.lerp(baseBg, heroTone, if (appIsDark) 0.20f else 0.11f)
                 drawRect(
                     Brush.verticalGradient(
                         0.00f to topTone,
-                        0.62f to topTone,
-                        0.84f to midTone,
+                        0.58f to topTone,
+                        0.82f to midTone,
                         1.00f to baseBg,
                     )
                 )
@@ -368,7 +371,6 @@ fun HomePage(nav: NavController) {
                 Hero(
                     block = hero,
                     list = list,
-                    heroToneState = heroToneState,
                     onActiveBackdrop = { activeHeroBackdrop = it },
                     open = open,
                 )
@@ -455,7 +457,7 @@ private fun ServerChip(account: Account?, onClick: () -> Unit) {
         Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
             if (icon != null) androidx.compose.foundation.Image(
                 icon, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
-            ) else Icon(LpIcons.server, null, Modifier.size(17.dp), tint = chipFg)
+            ) else ServerBrandBadge(account, Modifier.size(20.dp))
         }
         Spacer(Modifier.width(7.dp))
         Text(
@@ -486,10 +488,18 @@ private fun ServerMenu(
 ) {
     LpMenu(open, onClose, Alignment.TopStart, androidx.compose.ui.unit.IntOffset(0, anchorH + 8)) {
         accounts.forEach { a ->
+            val aIcon = rememberServerIcon(a.id)
             LpMenuItem(
                 a.name, { onPick(a) },
                 sub = a.remark?.takeIf { it.isNotBlank() } ?: a.userName,
                 selected = a.isActive,
+                leading = {
+                    Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                        if (aIcon != null) androidx.compose.foundation.Image(
+                            aIcon, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+                        ) else ServerBrandBadge(a, Modifier.size(20.dp))
+                    }
+                },
             )
         }
         if (accounts.isNotEmpty()) Hairline(Modifier.padding(vertical = Sp.x6))
@@ -553,7 +563,6 @@ private fun RowBlock(
 private fun Hero(
     block: Block<List<Item>>,
     list: LazyListState,
-    heroToneState: androidx.compose.runtime.State<Color>,
     onActiveBackdrop: (String?) -> Unit,
     open: (Item) -> Unit,
 ) {
@@ -606,61 +615,52 @@ private fun Hero(
                     val cur = items[page]
                     val extRatings = rememberExternalRatings(app, cur.type, cur.tmdbId, cur.imdbId)
                     Box(Modifier.fillMaxSize().pressable({ open(cur) })) {
-                        NetImage(
-                            app.itemImageUrl(cur, "Backdrop", 720), null,
-                            Modifier.fillMaxSize(), corner = 0.dp, scale = ContentScale.Crop,
-                        )
-                        // 主题自适应柔和渐变：在 drawBehind 阶段读取 heroToneState，零整页重组
-                        val baseBg = c.bg
                         val isDark = c.isDark
+                        // 离屏 DstIn 柔化羽化底缘至 0% 不透明，剧照直接融进底层整页动态氛围背景，任意机高/滚动偏移 0 像素分界线
                         Box(
-                            Modifier.fillMaxSize().drawBehind {
-                                val toneBg = androidx.compose.ui.graphics.lerp(
-                                    baseBg,
-                                    heroToneState.value,
-                                    if (isDark) 0.30f else 0.20f,
-                                )
-                                drawRect(
-                                    if (isDark) {
-                                        Brush.verticalGradient(
-                                            0.00f to toneBg.copy(alpha = 0.44f),
-                                            0.16f to toneBg.copy(alpha = 0.12f),
-                                            0.38f to Color.Transparent,
-                                            0.64f to toneBg.copy(alpha = 0.72f),
-                                            0.85f to toneBg.copy(alpha = 0.94f),
-                                            1.00f to toneBg,
-                                        )
-                                    } else {
-                                        Brush.verticalGradient(
-                                            0.00f to toneBg.copy(alpha = 0.80f),
-                                            0.14f to toneBg.copy(alpha = 0.34f),
-                                            0.30f to Color.Transparent,
-                                            0.62f to toneBg.copy(alpha = 0.78f),
-                                            0.84f to toneBg.copy(alpha = 0.96f),
-                                            1.00f to toneBg,
+                            Modifier.fillMaxSize()
+                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                .drawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        brush = if (isDark) {
+                                            Brush.verticalGradient(
+                                                0.00f to Color.Black.copy(alpha = 0.62f),
+                                                0.18f to Color.Black,
+                                                0.44f to Color.Black,
+                                                0.68f to Color.Black.copy(alpha = 0.34f),
+                                                0.88f to Color.Transparent,
+                                                1.00f to Color.Transparent,
+                                            )
+                                        } else {
+                                            Brush.verticalGradient(
+                                                0.00f to Color.Black.copy(alpha = 0.34f),
+                                                0.14f to Color.Black.copy(alpha = 0.78f),
+                                                0.28f to Color.Black,
+                                                0.48f to Color.Black.copy(alpha = 0.86f),
+                                                0.68f to Color.Black.copy(alpha = 0.24f),
+                                                0.88f to Color.Transparent,
+                                                1.00f to Color.Transparent,
+                                            )
+                                        },
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                    if (wide) {
+                                        drawRect(
+                                            brush = Brush.horizontalGradient(
+                                                0.00f to Color.Black.copy(alpha = 0.14f),
+                                                0.36f to Color.Black.copy(alpha = 0.50f),
+                                                0.66f to Color.Black,
+                                                1.00f to Color.Black,
+                                            ),
+                                            blendMode = BlendMode.DstIn,
                                         )
                                     }
-                                )
-                            }
-                        )
-                        // 平板横屏追加左向影院暗角，左侧片名与简介高对比可读，右侧通透呈现剧照主体
-                        if (wide) {
-                            Box(
-                                Modifier.fillMaxSize().drawBehind {
-                                    val toneBg = androidx.compose.ui.graphics.lerp(
-                                        baseBg,
-                                        heroToneState.value,
-                                        if (isDark) 0.30f else 0.20f,
-                                    )
-                                    drawRect(
-                                        Brush.horizontalGradient(
-                                            0.00f to toneBg.copy(alpha = 0.88f),
-                                            0.36f to toneBg.copy(alpha = 0.56f),
-                                            0.64f to toneBg.copy(alpha = 0.14f),
-                                            1.00f to Color.Transparent,
-                                        )
-                                    )
-                                }
+                                },
+                        ) {
+                            NetImage(
+                                app.itemImageUrl(cur, "Backdrop", 720), null,
+                                Modifier.fillMaxSize(), corner = 0.dp, scale = ContentScale.Crop,
                             )
                         }
                         Column(

@@ -251,7 +251,17 @@ fun LpButton(
         BtnKind.Danger -> c.bad
         BtnKind.Ghost -> Color.Transparent
     }
-    val skin = if (kind == BtnKind.Ghost) Modifier.clip(shape) else Modifier.clip(shape).background(bg)
+    // Lucian UX/UI Prompt #001 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#001
+    // 主操作按钮叠一层克制的顶沿微折射高光与细边，提升玻璃胶囊质感
+    val skin = when (kind) {
+        BtnKind.Ghost -> Modifier.clip(shape)
+        BtnKind.Primary -> Modifier
+            .clip(shape)
+            .background(bg)
+            .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.Transparent, Color.Black.copy(alpha = 0.08f))))
+            .border(Dim.hairline, Color.White.copy(alpha = 0.24f), shape)
+        else -> Modifier.clip(shape).background(bg)
+    }
     val fg = when (kind) {
         BtnKind.Primary, BtnKind.Danger -> c.accFg
         BtnKind.Ghost -> c.acc
@@ -392,12 +402,9 @@ fun LpCell(
             color = c.fg2, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         when {
-            switch != null -> Switch(
-                checked = switch, onCheckedChange = onSwitch,
-                colors = SwitchDefaults.colors(
-                    checkedTrackColor = c.acc, checkedThumbColor = c.accFg,
-                    uncheckedTrackColor = c.s2, uncheckedBorderColor = Color.Transparent,
-                ),
+            switch != null -> LucianStretchySwitch(
+                checked = switch,
+                onCheckedChange = onSwitch,
                 modifier = Modifier.padding(start = Sp.x8),
             )
             arrow -> Icon(LpIcons.chevR, null, Modifier.padding(start = Sp.x6).size(18.dp), tint = c.fg3)
@@ -407,7 +414,7 @@ fun LpCell(
 
 // ---------------------------------------------------------------- 就地调节三件套
 
-/** 分段控件:2~4 个互斥选项,**就地生效不开弹窗**。 */
+/** 分段控件:2~4 个互斥选项,**就地生效不开弹窗**（升级为 Lucian #416 果冻拉伸滑块）。 */
 @Composable
 fun SegRow(
     label: String,
@@ -418,34 +425,15 @@ fun SegRow(
     sub: String? = null,
     icon: ImageVector? = null,
 ) {
-    val c = Lp.colors
+    val curIdx = options.indexOf(current).coerceAtLeast(0)
     Column(m.fillMaxWidth().padding(horizontal = Sp.x16, vertical = Sp.x12)) {
         RowHead(label, sub, icon)
         Spacer(Modifier.height(Sp.x10))
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(R.sm)).background(c.s2).padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            options.forEach { o ->
-                val on = o == current
-                Box(
-                    Modifier.weight(1f).heightIn(min = 36.dp)
-                        .clip(RoundedCornerShape(R.sm - 2.dp))
-                        .background(if (on) c.acc else Color.Transparent)
-                        .pressable({ if (!on) onPick(o) })
-                        .padding(vertical = Sp.x8),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        o,
-                        color = if (on) c.accFg else c.fg2,
-                        fontSize = 13.sp,
-                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
+        LucianSlidingSegmented(
+            options = options,
+            selectedIndex = curIdx,
+            onSelect = { idx -> options.getOrNull(idx)?.let(onPick) },
+        )
     }
 }
 
@@ -586,7 +574,7 @@ private object SharedShimmer {
         if (job == null && motionScale > 0f) {
             job = scope.launch {
                 var startNs = 0L
-                val durNs = (1_200_000_000f * motionScale).toLong().coerceAtLeast(1L)
+                val durNs = (1_250_000_000f * motionScale).toLong().coerceAtLeast(1L)
                 while (isActive) {
                     if (frameClock != null) {
                         frameClock.withFrameNanos { now ->
@@ -863,6 +851,7 @@ fun LpMenuItem(
     sub: String? = null,
     selected: Boolean = false,
     danger: Boolean = false,
+    leading: (@Composable () -> Unit)? = null,
 ) {
     val c = Lp.colors
     Row(
@@ -871,6 +860,10 @@ fun LpMenuItem(
             .padding(horizontal = Sp.x12, vertical = Sp.x2),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (leading != null) {
+            leading()
+            Spacer(Modifier.width(Sp.x8))
+        }
         Column(Modifier.weight(1f)) {
             Text(
                 label, color = when { danger -> c.bad; selected -> c.acc; else -> c.fg },

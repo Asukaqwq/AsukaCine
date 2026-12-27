@@ -1,5 +1,7 @@
 package xyz.linplayer.app.tv.kit
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.MarqueeAnimationMode
 import androidx.compose.foundation.background
@@ -55,6 +57,7 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
 
 /*
@@ -534,8 +537,9 @@ fun ProgressBar(
     preview: Float? = null, previewLabel: String = "",
     previewThumb: (@Composable BoxScope.() -> Unit)? = null,
 ) {
-    val barH = if (focused) 7.dp else 4.dp
-    val knob = if (focused) 20.dp else 13.dp
+    // Lucian UX/UI Prompt #017 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#017
+    val barH by animateDpAsState(if (focused) 7.dp else 4.dp, tween(220, easing = LpEasing.uxEase), label = "tvBarH")
+    val knob by animateDpAsState(if (focused) 20.dp else 13.dp, tween(280, easing = LpEasing.uxSpring), label = "tvKnob")
     val tall = preview != null && previewThumb != null
     val hasHeat = heat.size >= 2
     val baseH = if (hasHeat) 38.dp else 24.dp

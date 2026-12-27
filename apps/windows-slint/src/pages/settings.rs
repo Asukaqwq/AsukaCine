@@ -2495,9 +2495,9 @@ pub fn export_backup_file(ctx: &AppCtx) {
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         let Some(path) = win_chrome::save_file(
-            "导出 LinPlayer 配置备份（含凭据，请勿公开分享）",
-            "LinPlayer-backup.lpbak",
-            "LinPlayer 备份文件",
+            "导出 AsukaCine 配置备份（含凭据，请勿公开分享）",
+            "AsukaCine-backup.lpbak",
+            "AsukaCine 备份文件",
             "*.lpbak",
         ) else {
             return;
@@ -2526,7 +2526,7 @@ pub fn import_backup_file(ctx: &AppCtx) {
     std::thread::spawn(move || {
         let Some(path) = win_chrome::pick_file(
             "选择要合并导入的备份文件",
-            "LinPlayer 备份文件",
+            "AsukaCine / LinPlayer 备份文件",
             "*.lpbak",
         ) else {
             return;

@@ -10,6 +10,7 @@ package segments
 
 import (
 	"context"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,11 @@ type Result struct {
 	Outro *Range `json:"outro"`
 	// From 片头和片尾各自来自哪个源,用于界面上说清楚数据的出处。
 	From string `json:"from"`
+
+	// 片长存在轻度偏差（如 AniSkip 8~30s 剪辑版差值）的降级候选：
+	// 不抢占高置信度主源，只有所有后续源都未命中时才用来补齐。
+	fallbackIntro *Range
+	fallbackOutro *Range
 }
 
 // source 一个数据源。查不到返回 (nil, nil) —— **查不到不是错误**,
@@ -90,9 +96,13 @@ func keyOf(m Meta) string {
 	if m.PreferAnime {
 		pa = "1"
 	}
+	rt := 0
+	if m.RuntimeSecs > 0 {
+		rt = int(math.Round(m.RuntimeSecs))
+	}
 	return strings.Join([]string{
 		m.IMDb, m.TMDb, m.TVDb, m.MAL,
-		itoa(m.Season), itoa(m.Episode), itoa(m.AbsEpisode), pa,
+		itoa(m.Season), itoa(m.Episode), itoa(m.AbsEpisode), pa, itoa(rt),
 	}, "|")
 }
 
@@ -114,6 +124,19 @@ func Lookup(ctx context.Context, m Meta) *Result {
 
 	out := &Result{}
 	var from []string
+	var fallbackIntro, fallbackOutro *Range
+	var fallbackIntroSrc, fallbackOutroSrc string
+	addFrom := func(name string) {
+		if name == "" {
+			return
+		}
+		for _, ex := range from {
+			if ex == name {
+				return
+			}
+		}
+		from = append(from, name)
+	}
 	for _, s := range sourcesFor(m) {
 		if out.Intro != nil && out.Outro != nil {
 			break
@@ -134,8 +157,25 @@ func Lookup(ctx context.Context, m Meta) *Result {
 			out.Outro, hit = r.Outro, true
 		}
 		if hit {
-			from = append(from, s.name)
+			addFrom(s.name)
 		}
+		if fallbackIntro == nil && r.fallbackIntro != nil {
+			fallbackIntro, fallbackIntroSrc = r.fallbackIntro, s.name
+		}
+		if fallbackOutro == nil && r.fallbackOutro != nil {
+			fallbackOutro, fallbackOutroSrc = r.fallbackOutro, s.name
+		}
+	}
+	if out.Intro == nil && fallbackIntro != nil {
+		out.Intro = fallbackIntro
+		addFrom(fallbackIntroSrc)
+	}
+	if out.Outro == nil && fallbackOutro != nil {
+		out.Outro = fallbackOutro
+		addFrom(fallbackOutroSrc)
+	}
+	if out.Intro != nil && out.Outro != nil && out.Intro.End >= out.Outro.Start {
+		out.Outro = nil
 	}
 	out.From = strings.Join(from, " + ")
 
@@ -167,7 +207,7 @@ func Clear() {
 	cacheMu.Unlock()
 }
 
-// sane 挡掉明显不合理的区间。
+// sane 挡掉明显不合理的区间（基础起止与片长校验）。
 //
 // ★ 众投数据里出现过 start>end、负数、比片长还长的条目 ——
 // 照单全收的结果是「点跳过之后跳到片尾」或者直接跳出片长,而那不报错。
@@ -181,6 +221,60 @@ func sane(r *Range, runtimeSecs float64) *Range {
 	// 短于 3 秒的段跳不跳都一样,而按钮弹一下反而打扰
 	if r.End-r.Start < 3 {
 		return nil
+	}
+	return r
+}
+
+// saneIntro 片头语义校验：拦截众投错标在后半段（如 17:18~18:48）或过长的异常“片头”。
+func saneIntro(r *Range, runtimeSecs float64, isMovie bool) *Range {
+	if sane(r, runtimeSecs) == nil {
+		return nil
+	}
+	dur := r.End - r.Start
+	maxDur := 300.0 // 剧集/动画片头上限 5 分钟（与 emby/chapters.go IntroRange 一致）
+	maxStartRatio := 0.40
+	maxEndRatio := 0.50
+	if isMovie {
+		maxDur = 600.0
+		maxStartRatio = 0.30
+		maxEndRatio = 0.40
+	}
+	if dur > maxDur {
+		return nil
+	}
+	if runtimeSecs > 0 {
+		if dur > runtimeSecs*0.35 {
+			return nil
+		}
+		if r.Start >= runtimeSecs*maxStartRatio || r.End > runtimeSecs*maxEndRatio {
+			return nil
+		}
+	} else if r.Start > 900 {
+		return nil
+	}
+	return r
+}
+
+// saneOutro 片尾语义校验：拦截众投错标在前半段或过长的异常“片尾”。
+func saneOutro(r *Range, runtimeSecs float64, isMovie bool) *Range {
+	if sane(r, runtimeSecs) == nil {
+		return nil
+	}
+	dur := r.End - r.Start
+	maxDur := 600.0 // 剧集/动画片尾上限 10 分钟
+	if isMovie {
+		maxDur = 1800.0 // 电影演职员表上限 30 分钟
+	}
+	if dur > maxDur {
+		return nil
+	}
+	if runtimeSecs > 0 {
+		if dur > runtimeSecs*0.40 {
+			return nil
+		}
+		if r.Start < runtimeSecs*0.60 {
+			return nil
+		}
 	}
 	return r
 }

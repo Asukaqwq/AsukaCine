@@ -1,6 +1,7 @@
 import { Theme, ServerItemData, ServerLineItem, BatchPreviewItem } from "../tokens.slint";
 import {
-    CinemaInput, AccentButton, GlassButton, SegmentedControl, CinemaToggle, CircleIconButton, SmoothScroll
+    CinemaInput, AccentButton, GlassButton, SegmentedControl, CinemaToggle, CircleIconButton, SmoothScroll,
+    ServerBrandIcon
 } from "../components.slint";
 
 // 服务器管理 + 添加服务器 + 线路测速/同步 + 编辑重登 + 批量添加(UI_PC.md §7.5 & §7.6)
@@ -437,19 +438,36 @@ export component ServersPage inherits Rectangle {
                     animate background { duration: Theme.dur-fast; }
 
                     HorizontalLayout {
-                        padding-left: 16px;
+                        padding-left: 14px;
                         padding-right: 14px;
                         spacing: 12px;
 
-                        // 连通状态点(严格区分 up=绿 / down=红 / unknown=灰)
+                        // 品牌图标方块（极空间 / Emby / Jellyfin / Plex / 飞牛 / UHD / 自定义图）+ 角落连通状态点
                         VerticalLayout {
                             alignment: center;
                             Rectangle {
-                                width: 9px;
-                                height: 9px;
-                                border-radius: 5px;
-                                background: srv.status == "up" ? Theme.success
-                                    : (srv.status == "down" ? Theme.danger : Theme.text-muted);
+                                width: 42px;
+                                height: 42px;
+                                border-radius: 12px;
+                                background: srv.brand == "zspace" ? (Theme.dark ? #1677FF24 : #E6F2FF)
+                                    : srv.brand == "emby" ? (Theme.dark ? #52B54B24 : #E7F6E6)
+                                    : srv.brand == "jellyfin" ? (Theme.dark ? #AA5CC324 : #F3E8F9)
+                                    : srv.brand == "plex" ? (Theme.dark ? #E5A00D24 : #FFF4DB)
+                                    : srv.brand == "fnos" ? (Theme.dark ? #4A7CFF24 : #E8EEFF)
+                                    : srv.brand == "uhd" ? (Theme.dark ? #E2B65924 : #FBF2DC)
+                                    : Theme.surface-pill;
+                                ServerBrandIcon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    brand: srv.brand;
+                                    custom-icon: srv.icon;
+                                    has-custom-icon: srv.has-icon;
+                                    icon-size: 26px;
+                                    status: srv.status;
+                                    active: srv.active;
+                                    show-status-dot: true;
+                                    dot-ring: srv.active ? Theme.surface-hover : Theme.surface-card;
+                                }
                             }
                         }
 
@@ -465,6 +483,28 @@ export component ServersPage inherits Rectangle {
                                     font-size: 14.5px;
                                     font-weight: 600;
                                     vertical-alignment: center;
+                                }
+                                if srv.brand == "zspace" || srv.brand == "emby" || srv.brand == "jellyfin" || srv.brand == "plex" || srv.brand == "fnos": Rectangle {
+                                    height: 19px;
+                                    y: 1px;
+                                    width: self.preferred-width;
+                                    border-radius: 5px;
+                                    background: Theme.surface-pill;
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        Text {
+                                            text: srv.brand == "zspace" ? "极空间"
+                                                : srv.brand == "emby" ? "Emby"
+                                                : srv.brand == "jellyfin" ? "Jellyfin"
+                                                : srv.brand == "plex" ? "Plex"
+                                                : "飞牛影视";
+                                            color: Theme.text-secondary;
+                                            font-size: 10px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
                                 }
                                 if srv.source-kind == "uhd": Rectangle {
                                     height: 19px;

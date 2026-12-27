@@ -69,7 +69,7 @@ class PlaybackService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var foregroundStarted: Boolean = false
-    private var curTitle: String = "LinPlayer"
+    private var curTitle: String = "AsukaCine"
     private var curDurationMs: Long = 0L
     private var curPosMs: Long = 0L
     private var curArtBitmap: Bitmap? = null
@@ -174,7 +174,7 @@ class PlaybackService : Service() {
         durationMs: Long = curDurationMs,
         forceNotify: Boolean = false,
     ) {
-        val resolvedTitle = title.ifBlank { "LinPlayer" }
+        val resolvedTitle = title.ifBlank { "AsukaCine" }
         val pausedChanged = paused != lastPaused
         val nowMs = SystemClock.elapsedRealtime()
         curTitle = resolvedTitle
@@ -190,7 +190,7 @@ class PlaybackService : Service() {
             lastMetaArtBitmap = curArtBitmap
             val meta = MediaMetadataCompat.Builder()
                 .putString(MediaMetadataCompat.METADATA_KEY_TITLE, resolvedTitle)
-                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "LinPlayer")
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "AsukaCine")
             if (curDurationMs > 0L) {
                 meta.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, curDurationMs)
             }
@@ -481,7 +481,7 @@ class PlaybackService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val b = NotificationCompat.Builder(this, CHANNEL)
-            .setContentTitle(title.ifBlank { "LinPlayer" })
+            .setContentTitle(title.ifBlank { "AsukaCine" })
             .setContentText(if (paused) "已暂停" else "后台播放中")
             .setSmallIcon(if (paused) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
             .setContentIntent(open)

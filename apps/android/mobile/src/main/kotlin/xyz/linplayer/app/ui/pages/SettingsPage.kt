@@ -999,7 +999,7 @@ private fun BackupPanel() {
             onClick = { withSettings = !withSettings })
         Hairline()
         LpCell("导出到文件", sub = "选个位置存下来,PC 端能直接读", onClick = {
-            save.launch("LinPlayer-备份-" + System.currentTimeMillis() + ".lpbak")
+            save.launch("AsukaCine-备份-" + System.currentTimeMillis() + ".lpbak")
         })
         Hairline()
         LpCell("从文件还原", sub = "合并:这台机器上原有的服务器保留", onClick = {

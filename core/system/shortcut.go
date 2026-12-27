@@ -40,12 +40,21 @@ type ShortcutStatus struct {
 	Exe string `json:"exe"`
 }
 
+func shortcutFileName(exe string) string {
+	base := filepath.Base(exe)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	if strings.TrimSpace(stem) == "" {
+		return "AsukaCine.lnk"
+	}
+	return stem + ".lnk"
+}
+
 func shortcutStatus() ShortcutStatus {
 	exe, _ := os.Executable()
 	if runtime.GOOS != "windows" {
 		return ShortcutStatus{Exe: exe}
 	}
-	p := filepath.Join(desktopDir(), "LinPlayer.lnk")
+	p := filepath.Join(desktopDir(), shortcutFileName(exe))
 	st := ShortcutStatus{Supported: true, Path: p, Exe: exe}
 	if _, err := os.Stat(p); err != nil {
 		return st
@@ -183,7 +192,7 @@ func registerShortcutCommands() {
 		if err != nil {
 			return nil, bus.NewErr(bus.EInternal, "找不到程序自己的位置: %v", err)
 		}
-		p := filepath.Join(desktopDir(), "LinPlayer.lnk")
+		p := filepath.Join(desktopDir(), shortcutFileName(exe))
 		if err := writeLnk(p, exe); err != nil {
 			return nil, bus.NewErr(bus.EInternal, "写不出快捷方式: %v", err)
 		}

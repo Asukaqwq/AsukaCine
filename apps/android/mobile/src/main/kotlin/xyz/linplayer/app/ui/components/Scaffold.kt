@@ -211,8 +211,8 @@ fun rememberScrolled(state: androidx.compose.foundation.lazy.grid.LazyGridState)
 }
 
 /**
- * VidHub 悬浮磨砂胶囊 4 栏底栏：首页 / 媒体库 / 收藏 / 设置。
- * 悬浮于内容上方同一视觉层级：封面主色沉浸页下采用柔和烟灰磨砂玻璃，常规浅色页切为通透白玻璃。
+ * Infuse 悬浮磨砂胶囊 4 栏底栏：首页 / 媒体库 / 收藏 / 设置。
+ * 纯正中性炭黑 / 通透白玻璃基底，选中态融入暖琥珀橙与弹性胶囊动效。
  */
 @Composable
 fun LpTabBar(current: Int, coverTonedSurface: Boolean = false, onPick: (Int) -> Unit) {
@@ -220,8 +220,8 @@ fun LpTabBar(current: Int, coverTonedSurface: Boolean = false, onPick: (Int) -> 
     val useLightInk = c.isDark
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val dockShape = RoundedCornerShape(28.dp)
-    val dockBg = if (c.isDark) Color(0xDC1C1E24) else Color(0xECFFFFFF)
-    val dockBorder = if (useLightInk) Color.White.copy(alpha = 0.16f) else c.line
+    val dockBg = if (c.isDark) Color(0xE216161A) else Color(0xF0FFFFFF)
+    val dockBorder = if (useLightInk) Color.White.copy(alpha = 0.14f) else c.line
 
     Box(
         Modifier
@@ -260,8 +260,8 @@ fun LpTabBar(current: Int, coverTonedSurface: Boolean = false, onPick: (Int) -> 
 fun LpSideRail(current: Int, coverTonedSurface: Boolean = false, onPick: (Int) -> Unit) {
     val c = Lp.colors
     val useLightInk = c.isDark
-    val railBg = if (c.isDark) Color(0xFF14161C) else c.s1
-    val dividerColor = if (useLightInk) Color.White.copy(alpha = 0.10f) else c.line
+    val railBg = if (c.isDark) Color(0xFF101013) else c.s1
+    val dividerColor = if (useLightInk) Color.White.copy(alpha = 0.09f) else c.line
     val topPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val botPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -297,9 +297,9 @@ private fun RailTab(
     onClick: () -> Unit,
 ) {
     val c = Lp.colors
-    val activeTint = if (useDark) Color.White else c.acc
+    val activeTint = c.acc
     val inactiveTint = if (useDark) Color.White.copy(alpha = 0.56f) else c.fg3
-    val pillBg = if (useDark) Color.White.copy(alpha = 0.14f) else c.accDim
+    val pillBg = if (useDark) c.acc.copy(alpha = 0.16f) else c.accDim
     val z = animateFloatAsState(if (on) 1f else 0f, LpSpring.bouncy(), label = "railTabOn")
     val shape = RoundedCornerShape(14.dp)
     Box(
@@ -355,9 +355,9 @@ private fun Tab(
     onClick: () -> Unit,
 ) {
     val c = Lp.colors
-    val activeTint = if (useDark) Color.White else c.acc
+    val activeTint = c.acc
     val inactiveTint = if (useDark) Color.White.copy(alpha = 0.56f) else c.fg3
-    val pillBg = if (useDark) Color.White.copy(alpha = 0.15f) else c.accDim
+    val pillBg = if (useDark) c.acc.copy(alpha = 0.17f) else c.accDim
     val z = animateFloatAsState(if (on) 1f else 0f, LpSpring.bouncy(), label = "tabOn")
     Column(
         m.fillMaxSize().pressable(onClick),

@@ -1,14 +1,63 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 
 use linplayer_core::LinPlayerCommands;
 use serde_json::{Value, json};
-use slint::{Image, Model, ModelRc, SharedString, VecModel};
+use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
 use crate::core::Session;
 use crate::{BatchPreviewItem, ServerItemData, ServerLineItem, win_chrome};
 
 use super::{AppCtx, home, str_field};
+
+/// 根据服务器名称、备注、地址与类型识别品牌，用于展示对应影视服务器图标。
+pub fn detect_server_brand(
+    name: &str,
+    remark: &str,
+    url: &str,
+    source_kind: &str,
+    plugin_server_type: &str,
+) -> &'static str {
+    let kind = source_kind.trim().to_ascii_lowercase();
+    if kind == "uhd" {
+        return "uhd";
+    }
+    let hay = format!(
+        "{} {} {} {}",
+        name.to_lowercase(),
+        remark.to_lowercase(),
+        url.to_lowercase(),
+        plugin_server_type.to_lowercase()
+    );
+    if hay.contains("极空间")
+        || hay.contains("极影视")
+        || hay.contains("zspace")
+        || hay.contains("zconnect")
+        || hay.contains("zos.")
+        || hay.contains("zvideo")
+    {
+        return "zspace";
+    }
+    if hay.contains("jellyfin") {
+        return "jellyfin";
+    }
+    if hay.contains("plex") {
+        return "plex";
+    }
+    if hay.contains("飞牛") || hay.contains("fnos") || hay.contains("trim") {
+        return "fnos";
+    }
+    if kind == "emby" || hay.contains("emby") {
+        return "emby";
+    }
+    "generic"
+}
+
+fn is_local_custom_icon(icon_url: &str) -> bool {
+    let s = icon_url.trim();
+    !s.is_empty() && !s.starts_with("http://") && !s.starts_with("https://")
+}
 
 #[derive(Clone)]
 struct AccountMeta {
@@ -17,6 +66,8 @@ struct AccountMeta {
     username: String,
     remark: String,
     source_kind: String,
+    brand: String,
+    icon_url: String,
     lines: Vec<(String, String)>, // (name, url)
     active_line: usize,
     allow_insecure_tls: bool,
@@ -36,10 +87,23 @@ fn parse_accounts(list: &Value) -> Vec<AccountMeta> {
         };
         let username = str_field(item, "user_name");
         let remark = str_field(item, "remark");
+        let icon_url = str_field(item, "icon_url");
         let source_kind = {
             let k = str_field(item, "source_kind");
             if k.is_empty() { "emby".into() } else { k }
         };
+        let plugin_server_type = item
+            .get("plugin")
+            .map(|p| str_field(p, "server_type"))
+            .unwrap_or_default();
+        let brand = detect_server_brand(
+            &name,
+            &remark,
+            &server,
+            &source_kind,
+            &plugin_server_type,
+        )
+        .to_string();
         let active_line = item.get("active_line").and_then(Value::as_u64).unwrap_or(0) as usize;
         let allow_insecure_tls = item
             .get("allow_insecure_tls")
@@ -71,6 +135,8 @@ fn parse_accounts(list: &Value) -> Vec<AccountMeta> {
             username,
             remark,
             source_kind,
+            brand,
+            icon_url,
             lines,
             active_line,
             allow_insecure_tls,
@@ -138,13 +204,20 @@ fn refresh_accounts_inner(ctx: &AppCtx, allow_auto_nav: bool) {
 
         let mut active_name = String::new();
         let mut active_kind = "emby".to_string();
+        let mut active_brand = "emby".to_string();
         for a in &accounts {
             if a.active {
                 active_name = a.name.clone();
                 active_kind = a.source_kind.clone();
+                active_brand = a.brand.clone();
             }
         }
         let accounts_for_ui = accounts.clone();
+        let custom_icon_targets: Vec<(String, String, bool)> = accounts
+            .iter()
+            .filter(|a| is_local_custom_icon(&a.icon_url))
+            .map(|a| (a.server.clone(), a.icon_url.clone(), a.active))
+            .collect();
 
         let mut active_session: Option<Session> = ctx
             .core
@@ -176,6 +249,7 @@ fn refresh_accounts_inner(ctx: &AppCtx, allow_auto_nav: bool) {
                         username: SharedString::from(a.username.as_str()),
                         remark: SharedString::from(a.remark.as_str()),
                         source_kind: SharedString::from(a.source_kind.as_str()),
+                        brand: SharedString::from(a.brand.as_str()),
                         line_count: a.lines.len().max(1) as i32,
                         allow_insecure_tls: a.allow_insecure_tls,
                         status: SharedString::from("unknown"),
@@ -186,12 +260,18 @@ fn refresh_accounts_inner(ctx: &AppCtx, allow_auto_nav: bool) {
                     })
                     .collect();
                 ui.set_servers_list(ModelRc::from(Rc::new(VecModel::from(rows))));
+                ui.set_server_brand(SharedString::from(active_brand.as_str()));
+                ui.set_server_has_icon(false);
                 if !has_active && auto_gate {
                     super::set_active_route_kind("servers");
                     ui.set_current_route("servers".into());
                 }
             }
         });
+
+        if !custom_icon_targets.is_empty() {
+            load_custom_server_icons(&ctx, custom_icon_targets);
+        }
 
         if has_active && auto_gate {
             home::load(&ctx);
@@ -894,4 +974,96 @@ pub fn test_connection(ctx: &AppCtx, url: String) {
             }
         }
     });
+}
+
+/// 仅为用户手动上传了本地图标的服务器异步解码并贴入模型与顶栏；其余服务器直接零耗时展示矢量品牌图标。
+fn load_custom_server_icons(ctx: &AppCtx, targets: Vec<(String, String, bool)>) {
+    let ui_weak = ctx.ui.clone();
+    std::thread::spawn(move || {
+        let mut decoded: Vec<(String, u32, u32, Vec<u8>, bool)> = Vec::new();
+        for (server_id, path, is_active) in targets {
+            if !Path::new(&path).is_file() {
+                continue;
+            }
+            let Ok(img) = image::open(&path) else {
+                continue;
+            };
+            let resized = if img.width() > 96 || img.height() > 96 {
+                img.thumbnail(96, 96)
+            } else {
+                img
+            };
+            let rgba = resized.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            if w > 0 && h > 0 {
+                decoded.push((server_id, w, h, rgba.into_raw(), is_active));
+            }
+        }
+        if decoded.is_empty() {
+            return;
+        }
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let model = ui.get_servers_list();
+            for (server_id, w, h, raw, is_active) in decoded {
+                let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&raw, w, h);
+                let slint_img = Image::from_rgba8(buf);
+                if is_active {
+                    ui.set_server_icon(slint_img.clone());
+                    ui.set_server_has_icon(true);
+                }
+                if let Some(vm) = model.as_any().downcast_ref::<VecModel<ServerItemData>>() {
+                    for i in 0..vm.row_count() {
+                        if let Some(mut row) = vm.row_data(i) {
+                            if row.id.as_str() == server_id {
+                                row.icon = slint_img.clone();
+                                row.has_icon = true;
+                                vm.set_row_data(i, row);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::detect_server_brand;
+
+    #[test]
+    fn detects_server_brands_accurately() {
+        assert_eq!(
+            detect_server_brand("极影视", "", "http://192.168.1.10:5055", "emby", ""),
+            "zspace"
+        );
+        assert_eq!(
+            detect_server_brand("家里NAS", "极空间主力", "https://demo.zconnect.cn", "emby", ""),
+            "zspace"
+        );
+        assert_eq!(
+            detect_server_brand("paul_电报服", "", "https://paul.example.com", "emby", ""),
+            "emby"
+        );
+        assert_eq!(
+            detect_server_brand("Media", "", "https://jf.example.com", "emby", "jellyfin"),
+            "jellyfin"
+        );
+        assert_eq!(
+            detect_server_brand("Plex Home", "", "https://plex.example.com", "emby", ""),
+            "plex"
+        );
+        assert_eq!(
+            detect_server_brand("飞牛影视", "", "http://192.168.1.8:8005", "emby", ""),
+            "fnos"
+        );
+        assert_eq!(
+            detect_server_brand("任意服", "", "https://uhd.example.com", "uhd", ""),
+            "uhd"
+        );
+    }
 }
