@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,18 +16,48 @@ import (
 /*
 报错栈映射回 TS 行号(SPEC 16.5,D81)。
 
-☠ 这件事一直是「产物在、功能不在」:`lp build` 产 `main.js.map`、`lp pack` 打进包,
-  而**没有任何消费方**。作者看到的栈是 `main.js:1:2931` —— 整个插件打成一个文件,
-  那个位置对他毫无用处,而调试面板的「报错栈」那一栏就写着要映射。
-
-判据不是「有没有 .map 文件」,是**真抛一次错,看栈里是不是源文件名**。
+用最小内联 TypeScript 插件现编现测，避免依赖已移除的上游官方插件目录。
 */
-func TestSourceMap报错栈映射回TS行号(t *testing.T) {
-	root := repoRoot(t)
-	dir := filepath.Join(root, "plugins", "devtools")
-	if _, err := os.Stat(filepath.Join(dir, "src")); err != nil {
-		t.Fatal("仓库里没有 plugins/devtools/src —— 它是首发官方插件,不在就是真出事了")
+func writeTempSourceMapPlugin(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "src"), 0o755); err != nil {
+		t.Fatal(err)
 	}
+	const manifest = `{
+  "id": "alice/sm",
+  "name": "SourceMap Test",
+  "version": "0.1.0",
+  "description": "Inline TypeScript fixture for sourcemap stack mapping tests.",
+  "minAppVersion": "2.0.0",
+  "license": "AGPL-3.0",
+  "activation": { "load": "lazy", "lifetime": "idle" },
+  "main": "dist/main.js"
+}`
+	const src = `import { definePlugin } from '@linplayer/plugin-sdk'
+
+export function boomFromTS(msg: string): string {
+  const tag = 'sm:' + msg
+  return tag
+}
+
+definePlugin({
+  activate() {
+    ;(globalThis as any).__smBoom = boomFromTS
+  },
+})
+`
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "src", "main.ts"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestSourceMap报错栈映射回TS行号(t *testing.T) {
+	dir := writeTempSourceMapPlugin(t)
 	paths.SetRoot(t.TempDir())
 	if _, err := config.Load(); err != nil {
 		t.Fatal(err)
@@ -35,14 +66,13 @@ func TestSourceMap报错栈映射回TS行号(t *testing.T) {
 	h.Start("windows", "2.0.0")
 	t.Cleanup(h.Shutdown)
 	if _, err := h.DevLoad(dir); err != nil {
-		t.Fatalf("加载开发者工具失败: %v", err)
+		t.Fatalf("加载测试插件失败: %v", err)
 	}
 
-	l, err := h.get("linplayer/devtools", "test")
+	l, err := h.get("alice/sm", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 在插件的模块作用域里抛一次:栈里会带打包后的位置
 	_, err = l.rt.Eval(context.Background(), 5*time.Second, "x.js",
 		`(function 故意抛的() { throw new Error('用来看栈'); })()`)
 	if err == nil {
@@ -54,22 +84,26 @@ func TestSourceMap报错栈映射回TS行号(t *testing.T) {
 	}
 }
 
-// 映射本身:拿仓库里真的那份 sourcemap,查一个已知位置。
 func TestSourceMap能把打包位置换成源位置(t *testing.T) {
-	/* ☠ 不许「没 build 过就跳过」。`dist/` 是 gitignore 的,于是在干净检出
-	   与 CI 上这条**永远跳过** —— 而它量的正是 D81:报错栈里的
-	   `main.js:1:2931` 能不能换回作者写的 `src/panel.tsx:88:12`。
-	   跳过的那一版里,sourcemap 产出来了却没有消费方,没人会知道。
-	   改成**当场编一次**:Build 是 lp build 用的同一条路。 */
-	root := repoRoot(t)
-	dir := filepath.Join(root, "plugins", "devtools")
+	dir := writeTempSourceMapPlugin(t)
 	res, err := Build(dir)
 	if err != nil {
-		t.Fatalf("编 plugins/devtools 失败: %v", err)
+		t.Fatalf("编测试插件失败: %v", err)
 	}
 	if len(res.SourceMap) == 0 {
 		t.Fatal("编出来了但没有 sourcemap —— D81 的那条路从源头就断了")
 	}
+	targetLine := 0
+	for i, line := range strings.Split(string(res.JS), "\n") {
+		if strings.Contains(line, "sm:") {
+			targetLine = i + 1
+			break
+		}
+	}
+	if targetLine == 0 {
+		t.Fatal("编译产物里未找到测试标记行")
+	}
+
 	paths.SetRoot(t.TempDir())
 	if _, err := config.Load(); err != nil {
 		t.Fatal(err)
@@ -80,16 +114,15 @@ func TestSourceMap能把打包位置换成源位置(t *testing.T) {
 	if _, err := h.DevLoad(dir); err != nil {
 		t.Fatal(err)
 	}
-	l, err := h.get("linplayer/devtools", "test")
+	l, err := h.get("alice/sm", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 产物是多行的(esbuild 默认不压缩):挑一行真有映射段的位置
-	got := l.rt.MapStack("at 某函数 (main.js:120:10)")
+	got := l.rt.MapStack(fmt.Sprintf("at boomFromTS (main.js:%d:4)", targetLine))
 	if strings.Contains(got, "main.js") {
 		t.Fatalf("没映射:%s —— sourcemap 产出来了却没有消费方", got)
 	}
-	if !strings.Contains(got, "src/") && !strings.Contains(got, "lp-sdk") {
+	if !strings.Contains(got, "src/main.ts") {
 		t.Fatalf("映射结果不像源文件:%s", got)
 	}
 }

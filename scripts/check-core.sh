@@ -23,8 +23,6 @@ source "$ROOT/scripts/env.sh"
 fail=0
 step() { echo; echo "===== $* ====="; }
 
-# TVBox 全链路测试要用插件内置的 drpy 引擎:缺了就拉(配了上游地址时),拉不到直接算这一关红
-bash "$ROOT/scripts/fetch-drpy.sh" || fail=$((fail + 1))
 step "1. go vet + go test"
 # ★ libmpv 要在 DLL 搜索路径上:core/player 是 cgo 包,它的测试二进制起不来就是
 #   0xc0000135(找不到 DLL),而那个错误看起来像「测试失败」而不是「环境不对」。
@@ -55,12 +53,7 @@ step "5. 差分对账(vs 黄金实现)"
 ( cd "$ROOT/core" && go run ./cmd/diffcheck ) || fail=$((fail + 1))
 
 step "6. lp check(真跑一次 CLI)"
-# ★ 只比 schema 的测试(TestSchemaCopiesInSync)看不见 CLI 本身 —— 它还要打包、解压、
-#   起运行时、跑 activate、对贡献点。这一关跑的是**真的 lp check**,不是它的某个函数。
-( cd "$ROOT/core" && go run ./cmd/lp check "$ROOT/plugins/tvbox" ) || fail=$((fail + 1))
-
-# ☠ **反向用例不许省**:只跑「好包应该绿」的话,check 里任何一条判据被注释掉都照样全绿。
-#   这里故意给一个 id 不合规的 manifest,lp check 必须非零退出。
+# ★ 反向用例:故意给一个 id 不合规的 manifest,lp check 必须非零退出。
 BADDIR="$(mktemp -d)"
 cat > "$BADDIR/manifest.json" <<'BAD'
 { "id": "NotAValid Id", "name": "坏包", "version": "1.0.0", "main": "index.js" }

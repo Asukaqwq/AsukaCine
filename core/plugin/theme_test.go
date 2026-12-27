@@ -2,8 +2,6 @@ package plugin
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -152,56 +150,6 @@ func TestWallpaper切换要当场发事件(t *testing.T) {
 		}
 		return false
 	})
-}
-
-/*
-官方示范主题(D546:各端一套)。
-
-☠ 判据是**三端各有一个、而且真的能被各自那一端选到**。只查目录在不在是不够的:
-
-	`platform` 写错的话包在,列表里却一个都不出现,用户看到的是「官方主题呢?」。
-*/
-func TestTheme官方示范主题三端各一套(t *testing.T) {
-	want := map[string]string{
-		"theme-midnight":       "desktop",
-		"theme-midnight-phone": "android",
-		"theme-midnight-tv":    "android_tv",
-	}
-	for dir, platform := range want {
-		t.Run(dir, func(t *testing.T) {
-			paths.SetRoot(t.TempDir())
-			if _, err := config.Load(); err != nil {
-				t.Fatal(err)
-			}
-			h := ResetForTest()
-			h.Start("windows", "2.0.0")
-			t.Cleanup(h.Shutdown)
-			if _, err := h.DevLoad(filepath.Join(repoRoot(t), "plugins", dir)); err != nil {
-				t.Fatalf("加载失败: %v", err)
-			}
-			list := h.Themes(platform)
-			if len(list) != 1 {
-				t.Fatalf("%s 端拿到 %d 个主题,应当是 1 —— platform 写错的话包在、列表里却没有", platform, len(list))
-			}
-			th := list[0]
-			if platform == "desktop" {
-				if len(th.Axaml) == 0 {
-					t.Error("桌面主题没给样式文件,壳没东西可加载")
-				}
-			} else if th.JSON == "" {
-				t.Error("手机 / TV 主题没给 JSON,壳没东西可解释")
-			}
-			// 文件要真在包里:路径写错的表现是「选了没变化」
-			for _, rel := range append(append([]string{}, th.Axaml...), th.JSON) {
-				if rel == "" {
-					continue
-				}
-				if _, err := os.Stat(filepath.Join(th.Dir, filepath.FromSlash(rel))); err != nil {
-					t.Errorf("主题声明了 %s,包里却没有:%v", rel, err)
-				}
-			}
-		})
-	}
 }
 
 /*

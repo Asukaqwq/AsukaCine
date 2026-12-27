@@ -1,7 +1,6 @@
 package plugin
 
 import (
-	"path/filepath"
 	"testing"
 
 	"linplayer/core/config"
@@ -17,32 +16,24 @@ import (
   在壳那边是看不出来的(它们只会以为没有插件声明)。
 */
 func TestPlayerSurfaces把直播插件的覆盖层列出来(t *testing.T) {
-	paths.SetRoot(t.TempDir())
-	if _, err := config.Load(); err != nil {
-		t.Fatal(err)
-	}
-	h := ResetForTest()
-	h.Start("windows", "2.0.0")
-	t.Cleanup(h.Shutdown)
-	if _, err := h.DevLoad(filepath.Join(repoRoot(t), "plugins", "live")); err != nil {
-		t.Fatal(err)
-	}
+	const extra = `,"main":"main.js","contributes":{"pages":[{"id":"live","title":"直播"}],"sidebar":[{"id":"live","title":"直播","page":"live"}],"playerOverlays":[{"id":"osd","interactive":true}]}`
+	h := installAndRestart2(t, extra)
 
 	overlays := h.PlayerSurfaces("overlay")
 	var hit *PlayerSurface
 	for i := range overlays {
-		if overlays[i].PluginID == "linplayer/live" && overlays[i].ID == "osd" {
+		if overlays[i].PluginID == "alice/demo" && overlays[i].ID == "osd" {
 			hit = &overlays[i]
 		}
 	}
 	if hit == nil {
-		t.Fatalf("直播插件的 osd 覆盖层没被列出来:%+v", overlays)
+		t.Fatalf("插件的 osd 覆盖层没被列出来:%+v", overlays)
 	}
 	if !hit.Interactive {
-		t.Error("直播 OSD 声明了 interactive,表里却是 false —— 壳会把它做成点击穿透,频道列表点不动")
+		t.Error("OSD 声明了 interactive,表里却是 false —— 壳会把它做成点击穿透,频道列表点不动")
 	}
 
-	// 侧栏入口同理:列不出来的话侧栏里没有「直播」
+	// 侧栏入口同理:列不出来的话侧栏里没有入口
 	side := h.SidebarEntries()
 	found := false
 	for _, e := range side {
