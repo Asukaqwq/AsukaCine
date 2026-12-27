@@ -18,10 +18,14 @@ import (
 	"linplayer/core/bus"
 	"linplayer/core/config"
 	"linplayer/core/httpx"
+	"linplayer/core/net/prefetch"
 	"linplayer/core/player"
 	"linplayer/core/source"
 	"linplayer/core/source/local"
+	"linplayer/core/source/quark"
 )
+
+var quarkBackend = quark.New()
 
 // RegisterCommands 由 core/commands 调用。
 func RegisterCommands() {
@@ -34,15 +38,18 @@ func RegisterCommands() {
 	bus.Register("source.search", cmdSearch)
 	bus.Register("source.play", cmdPlay)
 	bus.Register("source.watchdog", cmdWatchdog)
+	bus.Register("source.quarkQrStart", cmdQuarkQRStart)
+	bus.Register("source.quarkQrPoll", cmdQuarkQRPoll)
 }
 
 // registerBackends 登记已移植的后端。
 //
-// ★ 还没移植的源(网盘系、SMB、FTP、资源站)**不在这里**。
+// ★ 还没移植的源(其他网盘系、SMB、FTP、资源站)**不在这里**。
 // 它们对应的账号在配置里照样留着(config 那边 rest 原样透传),
 // 只是暂时点不开 —— 而不是「升级之后账号没了」。
 func registerBackends() {
 	source.Register(local.New())
+	source.Register(quarkBackend)
 }
 
 // ---------------------------------------------------------------------------
@@ -66,6 +73,23 @@ func activeSource() (source.Kind, *source.Server, error) {
 	return kind, srv, nil
 }
 
+// sourceFor 根据可选 server_id 取文件浏览型源；server_id 为空时取当前活跃源。
+func sourceFor(serverID string) (source.Kind, *source.Server, error) {
+	id := strings.TrimSpace(serverID)
+	if id == "" {
+		return activeSource()
+	}
+	a := config.Current().Find(id)
+	if a == nil || !a.IsFileBrowse() {
+		return "", nil, bus.NewErr(bus.EAuth, "找不到指定的文件源: %s", id)
+	}
+	kind := source.Kind(a.SourceKind())
+	srv := sourceServerOf(*a)
+	if srv == nil {
+		return "", nil, bus.NewErr(bus.EAuth, "这个源的连接信息不完整,请重新登录一次")
+	}
+	return kind, srv, nil
+}
 // backendFor 取后端。没有就说清楚是「还没支持」而不是一句「失败」。
 func backendFor(k source.Kind) (source.Backend, error) {
 	b, ok := source.Get(k)
@@ -135,12 +159,36 @@ func cmdLogin(ctx context.Context, seq int64, a map[string]any) (any, error) {
 	baseURL := strings.TrimSpace(str(a, "base_url"))
 	username, password := str(a, "username"), str(a, "password")
 	cookie := str(a, "cookie")
+	displayName := strings.TrimSpace(str(a, "name"))
 
 	// ★ 夸克 Cookie 模式**没有 base_url**(固定云端 API),用 kind 名做稳定 id。
 	//   这个字符串的形状不能改:老账号已经拿它当主键存在用户配置里了。
 	id := baseURL
 	if id == "" {
 		id = kind.LegacyDebugLabel()
+	}
+
+	b, err := backendFor(kind)
+	if err != nil {
+		return nil, err
+	}
+
+	if kind == source.KindQuark {
+		cookie = quark.NormalizeCookie(cookie)
+		if cookie == "" {
+			return nil, bus.NewErr(bus.EAuth, "请填写夸克网盘 Cookie")
+		}
+		if nick, merged, ferr := quarkBackend.FetchAccountInfo(ctx, client(), cookie); ferr == nil {
+			if merged != "" {
+				cookie = merged
+			}
+			if username == "" && nick != "" {
+				username = nick
+			}
+		}
+		if displayName == "" {
+			displayName = "夸克网盘"
+		}
 	}
 
 	srv := &source.Server{ID: id, BaseURL: baseURL, Extra: map[string]string{}}
@@ -152,6 +200,7 @@ func cmdLogin(ctx context.Context, seq int64, a map[string]any) (any, error) {
 	}
 	if cookie != "" {
 		srv.Token = &cookie
+		srv.Extra["cookie"] = cookie
 	}
 	if ex, ok := a["extra"].(map[string]any); ok {
 		for k, v := range ex {
@@ -161,10 +210,6 @@ func cmdLogin(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		}
 	}
 
-	b, err := backendFor(kind)
-	if err != nil {
-		return nil, err
-	}
 	// 验证这个源确实能用:根目录列得出来才落盘。
 	if _, err := b.ListDir(ctx, client(), srv, ""); err != nil {
 		return nil, classify(err)
@@ -176,17 +221,26 @@ func cmdLogin(ctx context.Context, seq int64, a map[string]any) (any, error) {
 	if acc.UserName == "" {
 		acc.UserName = kind.LegacyDebugLabel()
 	}
+	if displayName != "" {
+		acc.Name = displayName
+	}
 	acc.SetRestValue("source_kind", string(kind))
 	acc.SetRestValue("source", srv)
 	c.Upsert(acc)
+	persistRotated(b, srv)
 	if err := c.Save(); err != nil {
 		return nil, bus.NewErr(bus.EInternal, "配置保存失败: %v", err)
 	}
-	return nil, nil
+	return map[string]any{
+		"server_id":   srv.ID,
+		"server_name": acc.DisplayName(),
+		"username":    acc.UserName,
+		"source_kind": string(kind),
+	}, nil
 }
 
 func cmdListDir(ctx context.Context, seq int64, a map[string]any) (any, error) {
-	kind, srv, err := activeSource()
+	kind, srv, err := sourceFor(str(a, "server_id"))
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +260,7 @@ func cmdListDir(ctx context.Context, seq int64, a map[string]any) (any, error) {
 }
 
 func cmdSearch(ctx context.Context, seq int64, a map[string]any) (any, error) {
-	kind, srv, err := activeSource()
+	kind, srv, err := sourceFor(str(a, "server_id"))
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +287,7 @@ func cmdSearch(ctx context.Context, seq int64, a map[string]any) (any, error) {
 }
 
 func cmdPlay(ctx context.Context, seq int64, a map[string]any) (any, error) {
-	kind, srv, err := activeSource()
+	kind, srv, err := sourceFor(str(a, "server_id"))
 	if err != nil {
 		return nil, err
 	}
@@ -246,13 +300,14 @@ func cmdPlay(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		return nil, bus.NewErr(bus.EInvalid, "缺少 entry_id")
 	}
 	e := &source.Entry{ID: entryID, Name: str(a, "entry_name"), IsVideo: true}
-	// raw 透传源原始数据(ani-rss 的外挂字幕等靠它)
+	// raw 透传源原始数据(夸克 pdir_fid 自动挂同目录字幕 / ani-rss 外挂字幕等靠它)
 	if raw, ok := a["raw"]; ok && raw != nil {
 		if bs, err := json.Marshal(raw); err == nil {
 			e.Raw = bs
 		}
 	}
-	resolved, err := b.ResolvePlay(ctx, client(), srv, e, "")
+	qualityID := str(a, "quality_id")
+	resolved, err := b.ResolvePlay(ctx, client(), srv, e, qualityID)
 	persistRotated(b, srv)
 	if err != nil {
 		return nil, classify(err)
@@ -270,8 +325,89 @@ func cmdPlay(ctx context.Context, seq int64, a map[string]any) (any, error) {
 		}
 		subs = append(subs, embySub{URL: s.URL, Title: t})
 	}
-	return player.PlaySource(resolved.URL, e.Name, num(a, "resume_secs"),
-		resolved.HTTPHeaders, ua, toEmbySubs(subs))
+
+	// 短效直链（如夸克原画直链）在本地多线程预取代理遇到 403/过期时自动重解析换链。
+	var resignFn prefetch.ResignWithHeadersFn
+	if kind == source.KindQuark {
+		resignQuality := qualityID
+		if resolved.SelectedQualityID != nil && *resolved.SelectedQualityID != "" {
+			resignQuality = *resolved.SelectedQualityID
+		}
+		entrySnap := *e
+		srvSnap := *srv
+		resignFn = func(rctx context.Context) (string, map[string]string) {
+			rp, rerr := b.ResolvePlay(rctx, client(), &srvSnap, &entrySnap, resignQuality)
+			persistRotated(b, &srvSnap)
+			if rerr != nil || rp == nil {
+				return "", nil
+			}
+			return rp.URL, rp.HTTPHeaders
+		}
+	}
+
+	res, err := player.PlaySourceWithProxy(ctx, resolved.URL, e.Name, num(a, "resume_secs"),
+		resolved.HTTPHeaders, ua, toEmbySubs(subs), resignFn)
+	if err != nil {
+		return nil, err
+	}
+	qualities := resolved.Qualities
+	if qualities == nil {
+		qualities = []source.PlayQuality{}
+	}
+	res["qualities"] = qualities
+	if resolved.SelectedQualityID != nil {
+		res["selected_quality_id"] = *resolved.SelectedQualityID
+	} else {
+		res["selected_quality_id"] = ""
+	}
+	res["resolved_title"] = resolved.Title
+	return res, nil
+}
+
+func cmdQuarkQRStart(ctx context.Context, seq int64, a map[string]any) (any, error) {
+	sess, err := quarkBackend.QRStart(ctx, client())
+	if err != nil {
+		return nil, classify(err)
+	}
+	return sess, nil
+}
+
+func cmdQuarkQRPoll(ctx context.Context, seq int64, a map[string]any) (any, error) {
+	token := str(a, "token")
+	reqID := str(a, "request_id")
+	res, err := quarkBackend.QRPoll(ctx, client(), token, reqID)
+	if err != nil {
+		return nil, classify(err)
+	}
+	if res.State != "confirmed" {
+		return map[string]any{
+			"state":   res.State,
+			"message": res.Message,
+		}, nil
+	}
+	loginArgs := map[string]any{
+		"kind":     string(source.KindQuark),
+		"base_url": "",
+		"username": res.Nickname,
+		"password": "",
+		"cookie":   res.Cookie,
+		"name":     str(a, "name"),
+	}
+	saved, err := cmdLogin(ctx, seq, loginArgs)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{
+		"state":    "confirmed",
+		"message":  res.Message,
+		"nickname": res.Nickname,
+	}
+	if m, ok := saved.(map[string]any); ok {
+		for k, v := range m {
+			out[k] = v
+		}
+	}
+	return out, nil
 }
 
 // cmdWatchdog 直链过期看门狗:播放层每隔一阵问一次「这条流还活着吗」。
@@ -309,6 +445,10 @@ func persistRotated(b source.Backend, srv *source.Server) {
 	}
 	for k, v := range updates {
 		srv.Extra[k] = v
+		if k == "cookie" && v != "" {
+			ck := v
+			srv.Token = &ck
+		}
 	}
 	c := config.Current()
 	if acc := c.Find(srv.ID); acc != nil {

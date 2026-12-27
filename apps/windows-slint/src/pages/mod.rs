@@ -1,3 +1,4 @@
+pub mod browse;
 pub mod detail;
 pub mod downloads;
 pub mod favorites;
@@ -118,6 +119,7 @@ impl AppCtx {
     pub fn set_session(&self, s: Option<Session>) {
         let has = s.is_some();
         let is_uhd = s.as_ref().map(|x| x.is_uhd()).unwrap_or(false);
+        let is_file_browse = s.as_ref().map(|x| x.is_file_browse()).unwrap_or(false);
         let name = s
             .as_ref()
             .map(|x| x.server_name.clone())
@@ -144,25 +146,28 @@ impl AppCtx {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_has_server(has);
                 ui.set_is_uhd_server(is_uhd);
+                ui.set_is_file_browse(is_file_browse);
                 ui.set_server_name(name.into());
             }
         });
 
-        // 异步探测当前用户权限(emby.permissions: is_admin / can_download)
+        // 异步探测当前用户权限(emby.permissions: is_admin / can_download)；文件浏览型源跳过 Emby 探测
         if let Some(sess) = s {
-            let c = self.clone();
-            std::thread::spawn(move || {
-                if let Ok(perm) = c.core.emby_permissions(sess.to_args()) {
-                    let admin = perm.get("is_admin").and_then(Value::as_bool).unwrap_or(false);
-                    let dl = perm.get("can_download").and_then(Value::as_bool).unwrap_or(true);
-                    if let Ok(mut g) = c.is_admin.write() {
-                        *g = admin;
+            if !sess.is_file_browse() {
+                let c = self.clone();
+                std::thread::spawn(move || {
+                    if let Ok(perm) = c.core.emby_permissions(sess.to_args()) {
+                        let admin = perm.get("is_admin").and_then(Value::as_bool).unwrap_or(false);
+                        let dl = perm.get("can_download").and_then(Value::as_bool).unwrap_or(true);
+                        if let Ok(mut g) = c.is_admin.write() {
+                            *g = admin;
+                        }
+                        if let Ok(mut g) = c.can_download.write() {
+                            *g = dl;
+                        }
                     }
-                    if let Ok(mut g) = c.can_download.write() {
-                        *g = dl;
-                    }
-                }
-            });
+                });
+            }
         }
     }
 

@@ -1,0 +1,426 @@
+import { Theme, BrowseEntryData, BrowseCrumbData } from "../tokens.slint";
+import {
+    CinemaInput, AccentButton, GlassButton, SegmentedControl, CircleIconButton,
+    SmoothScroll, ServerBrandIcon
+} from "../components.slint";
+
+// 网盘 / 文件浏览页（夸克网盘直挂：自然排序目录树 + 全盘搜索 + 原画多线程/云端转码偏好 + 本地续播标签）
+export component BrowsePage inherits Rectangle {
+    in property <string> server-name: "夸克网盘";
+    in property <string> server-brand: "quark";
+    in property <image> server-icon;
+    in property <bool> server-has-icon: false;
+
+    in property <bool> loading: false;
+    in property <string> error-text: "";
+    in property <bool> auth-error: false;
+    in property <[BrowseCrumbData]> crumbs;
+    in property <[BrowseEntryData]> entries;
+    in-out property <string> search-query: "";
+    in property <string> active-search-query: "";
+    in property <int> preferred-quality-idx: 0; // 0 = 原画直链优先, 1 = 云端转码优先
+
+    callback open-dir(string, string);
+    callback jump-crumb(int);
+    callback go-up();
+    callback play-entry(string);
+    callback search-submit(string);
+    callback clear-search();
+    callback refresh();
+    callback change-quality-pref(int);
+    callback open-servers();
+
+    background: transparent;
+
+    SmoothScroll {
+        width: 100%;
+        height: 100%;
+        content-width: root.width;
+        content-height: col.preferred-height + 80px;
+
+        col := VerticalLayout {
+            x: 36px;
+            width: max(0px, root.width - 72px);
+            height: self.preferred-height;
+            alignment: start;
+            padding-top: Theme.page-top-pad + 24px;
+            padding-bottom: 56px;
+            spacing: 18px;
+
+            // ── 顶部标题栏：品牌图标 + 名称 + 默认流偏好 + 网盘搜索 ──
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 16px;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+
+                    VerticalLayout {
+                        alignment: center;
+                        ServerBrandIcon {
+                            brand: root.server-brand;
+                            custom-icon: root.server-icon;
+                            has-custom-icon: root.server-has-icon;
+                            icon-size: 30px;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.server-name != "" ? root.server-name : "夸克网盘";
+                                color: Theme.text;
+                                font-size: 24px;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                            }
+                            if !root.loading && root.error-text == "": Rectangle {
+                                width: cnt-lbl.preferred-width + 16px;
+                                height: 22px;
+                                y: 5px;
+                                border-radius: 11px;
+                                background: Theme.dark ? #FFFFFF14 : #0000000D;
+                                cnt-lbl := Text {
+                                    text: root.entries.length + " 项";
+                                    color: Theme.text-secondary;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    width: 100%;
+                                    height: 100%;
+                                }
+                            }
+                        }
+                        Text {
+                            text: root.active-search-query != ""
+                                ? ("网盘搜索结果：「" + root.active-search-query + "」")
+                                : "目录直连播放 · 播中可在右侧「版本」热切原画直链与云端转码清晰度";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+
+                    VerticalLayout {
+                        alignment: center;
+                        width: 248px;
+                        SegmentedControl {
+                            options: ["原画多线程", "云端转码优先"];
+                            active-index: root.preferred-quality-idx;
+                            selected(i) => { root.change-quality-pref(i); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        width: 230px;
+                        CinemaInput {
+                            text <=> root.search-query;
+                            placeholder: "搜网盘文件（回车）...";
+                            accepted => { root.search-submit(root.search-query); }
+                        }
+                    }
+
+                    if root.active-search-query != "": VerticalLayout {
+                        alignment: center;
+                        GlassButton {
+                            label: "清除搜索";
+                            btn-height: 36px;
+                            clicked => {
+                                root.search-query = "";
+                                root.clear-search();
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        CircleIconButton {
+                            icon: @image-url("../icons/refresh.svg");
+                            size: 36px;
+                            icon-size: 15px;
+                            clicked => { root.refresh(); }
+                        }
+                    }
+                }
+            }
+
+            // ── 面包屑路径条 ───────────────────────────────────────────
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+
+                if root.crumbs.length > 1 || root.active-search-query != "": GlassButton {
+                    label: "← 返回上级";
+                    btn-height: 30px;
+                    clicked => { root.go-up(); }
+                }
+
+                for c[idx] in root.crumbs: HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+
+                    if idx > 0: Text {
+                        text: "/";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        width: crumb-txt.preferred-width + 18px;
+                        height: 30px;
+                        border-radius: 8px;
+                        background: idx == root.crumbs.length - 1 && root.active-search-query == ""
+                            ? (Theme.dark ? #FFFFFF16 : #00000010)
+                            : (crumb-ta.has-hover ? (Theme.dark ? #FFFFFF10 : #0000000A) : transparent);
+                        animate background { duration: 120ms; }
+
+                        crumb-txt := Text {
+                            text: c.label;
+                            color: idx == root.crumbs.length - 1 && root.active-search-query == ""
+                                ? Theme.text
+                                : Theme.text-secondary;
+                            font-size: 12.5px;
+                            font-weight: idx == root.crumbs.length - 1 ? 600 : 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            width: 100%;
+                            height: 100%;
+                        }
+
+                        crumb-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.jump-crumb(idx); }
+                        }
+                    }
+                }
+            }
+
+            // ── 列表主体卡片 ───────────────────────────────────────────
+            Rectangle {
+                height: root.loading ? 240px
+                    : (root.error-text != "" ? 220px
+                    : (root.entries.length == 0 ? 220px : (root.entries.length * 54px + 12px)));
+                border-radius: Theme.radius-lg;
+                background: Theme.surface-card;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                clip: true;
+
+                if root.loading: VerticalLayout {
+                    alignment: center;
+                    spacing: 10px;
+                    Text {
+                        text: "正在读取夸克网盘目录...";
+                        color: Theme.text-secondary;
+                        font-size: 14px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "仅按需请求当前目录，不后台扫描刮削";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                if !root.loading && root.error-text != "": VerticalLayout {
+                    alignment: center;
+                    spacing: 12px;
+                    padding: 28px;
+                    Text {
+                        text: root.error-text;
+                        color: Theme.text;
+                        font-size: 14px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        AccentButton {
+                            label: "重试";
+                            btn-height: 36px;
+                            clicked => { root.refresh(); }
+                        }
+                        if root.auth-error: GlassButton {
+                            label: "重新扫码 / 更新 Cookie";
+                            btn-height: 36px;
+                            clicked => { root.open-servers(); }
+                        }
+                    }
+                }
+
+                if !root.loading && root.error-text == "" && root.entries.length == 0: VerticalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    Text {
+                        text: root.active-search-query != "" ? "未搜到匹配的网盘文件" : "当前文件夹为空";
+                        color: Theme.text-secondary;
+                        font-size: 14px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: root.active-search-query != "" ? "换个关键词试试，或清除搜索返回目录" : "这个目录下还没有子文件夹或视频文件";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                if !root.loading && root.error-text == "" && root.entries.length > 0: list-col := VerticalLayout {
+                    width: 100%;
+                    alignment: start;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 0px;
+
+                    for item[idx] in root.entries: Rectangle {
+                        height: 54px;
+                        background: row-ta.pressed
+                            ? (Theme.dark ? #FFFFFF16 : #00000012)
+                            : (row-ta.has-hover ? (Theme.dark ? #FFFFFF0C : #00000008) : transparent);
+                        animate background { duration: 100ms; }
+
+                        if idx > 0: Rectangle {
+                            x: 56px;
+                            y: 0;
+                            width: max(0px, parent.width - 72px);
+                            height: 1px;
+                            background: Theme.border-subtle;
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 18px;
+                            spacing: 12px;
+                            alignment: space-between;
+
+                            HorizontalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 12px;
+                                alignment: start;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 32px;
+                                        height: 32px;
+                                        border-radius: 9px;
+                                        background: item.is-dir
+                                            ? (Theme.dark ? #F59E0B24 : #F59E0B1C)
+                                            : (item.is-video
+                                                ? (Theme.dark ? #FF7A1822 : #FF7A181A)
+                                                : (Theme.dark ? #FFFFFF10 : #0000000A));
+                                        Image {
+                                            source: item.is-dir
+                                                ? @image-url("../icons/folder.svg")
+                                                : (item.is-video
+                                                    ? @image-url("../icons/play.svg")
+                                                    : @image-url("../icons/list.svg"));
+                                            width: 15px;
+                                            height: 15px;
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            colorize: item.is-dir
+                                                ? #F59E0B
+                                                : (item.is-video ? Theme.accent : Theme.text-muted);
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: item.name;
+                                        color: (item.is-dir || item.is-video) ? Theme.text : Theme.text-muted;
+                                        font-size: 13.5px;
+                                        font-weight: item.is-dir ? 600 : 500;
+                                        overflow: elide;
+                                    }
+                                    if item.subtitle-text != "": Text {
+                                        text: item.subtitle-text;
+                                        color: Theme.text-muted;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: end;
+
+                                if item.has-progress: VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: prog-lbl.preferred-width + 14px;
+                                        height: 22px;
+                                        border-radius: 11px;
+                                        background: Theme.dark ? #FF7A1826 : #FF7A181E;
+                                        prog-lbl := Text {
+                                            text: item.progress-text;
+                                            color: Theme.accent;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            width: 100%;
+                                            height: 100%;
+                                        }
+                                    }
+                                }
+
+                                if item.size-text != "": VerticalLayout {
+                                    alignment: center;
+                                    Text {
+                                        text: item.size-text;
+                                        color: Theme.text-muted;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                if item.is-dir: VerticalLayout {
+                                    alignment: center;
+                                    Image {
+                                        source: @image-url("../icons/chevron-right.svg");
+                                        width: 14px;
+                                        height: 14px;
+                                        colorize: Theme.text-muted;
+                                    }
+                                }
+                            }
+                        }
+
+                        row-ta := TouchArea {
+                            mouse-cursor: (item.is-dir || item.is-video) ? pointer : default;
+                            clicked => {
+                                if item.is-dir {
+                                    root.open-dir(item.id, item.name);
+                                } else if item.is-video {
+                                    root.play-entry(item.id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

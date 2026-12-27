@@ -9,13 +9,97 @@ package player
 //	③ 上报走源自己的 ReportProgress(有服务端观看记录的源才有),不是 Emby 三件套
 
 import (
+	"context"
+	"strings"
 	"time"
 
 	"linplayer/core/bus"
 	"linplayer/core/config"
 	"linplayer/core/emby"
 	"linplayer/core/history"
+	"linplayer/core/net/prefetch"
 )
+
+func isDirectHTTPMediaURL(raw string) bool {
+	u := strings.ToLower(strings.TrimSpace(raw))
+	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		return false
+	}
+	pathPart := u
+	if i := strings.IndexAny(pathPart, "?#"); i >= 0 {
+		pathPart = pathPart[:i]
+	}
+	if strings.HasSuffix(pathPart, ".m3u8") || strings.HasSuffix(pathPart, ".mpd") {
+		return false
+	}
+	return true
+}
+
+func isHLSURL(raw string) bool {
+	u := strings.ToLower(strings.TrimSpace(raw))
+	pathPart := u
+	if i := strings.IndexAny(pathPart, "?#"); i >= 0 {
+		pathPart = pathPart[:i]
+	}
+	return strings.HasSuffix(pathPart, ".m3u8") || strings.HasSuffix(pathPart, ".mpd")
+}
+
+// PlaySourceWithProxy 起播源地址；若为 HTTP(S) 非 HLS 直链（如夸克原画直链），自动走本地多线程
+// Range 预取代理（带逐流 Cookie/Referer/UA 透传与短链失效重签），失败则无缝回退直连。
+func PlaySourceWithProxy(ctx context.Context, url, title string, resumeSecs float64,
+	headers map[string]string, ua string, subs []emby.ExternalSub,
+	onInvalid prefetch.ResignWithHeadersFn) (map[string]any, error) {
+	if r := ensureMpv(); r != 0 {
+		return nil, bus.NewErr(bus.EInternal, mpvDownMsg)
+	}
+	if !waitRenderCtx(5 * time.Second) {
+		return nil, bus.NewErr(bus.EInternal,
+			"视频通道未就绪:UI 还没调 lp_gl_init。起播必须排在它之后(SPEC §7.2 约束 6)")
+	}
+
+	prefs := config.Current().PrefsOf()
+	setShaderScope("")
+	applyPlaybackDefaults(prefs, false, false)
+
+	playTarget := url
+	playHeaders := headers
+	playUA := ua
+	streamMode := "direct"
+	if isHLSURL(url) {
+		closeSharedProxy()
+		streamMode = "hls"
+	} else if isDirectHTTPMediaURL(url) {
+		if h := proxyForSource(ctx, url, prefs, ua, headers, onInvalid); h != nil {
+			playTarget = h.URL
+			playHeaders = nil
+			playUA = ""
+			streamMode = "proxy"
+		}
+	} else {
+		closeSharedProxy()
+	}
+
+	currentMu.Lock()
+	current = nil
+	pendingSubs = nil
+	currentCtx = nil
+	for _, s := range subs {
+		pendingSubs = append(pendingSubs, s)
+	}
+	currentMu.Unlock()
+
+	bus.Logf("info", "SOURCE PLAY %s mode=%s resume=%.1f headers=%d subs=%d", title, streamMode, resumeSecs, len(playHeaders), len(subs))
+
+	if err := loadWith(playTarget, resumeSecs, playHeaders, playUA); err != nil {
+		return nil, bus.NewErr(bus.EInternal, "%v", err)
+	}
+
+	return map[string]any{
+		"resume_secs":   resumeSecs,
+		"external_subs": len(subs),
+		"stream_mode":   streamMode,
+	}, nil
+}
 
 // PlaySource 起播一条已经解析好的源地址。
 //

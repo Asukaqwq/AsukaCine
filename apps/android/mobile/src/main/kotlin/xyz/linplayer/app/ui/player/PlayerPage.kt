@@ -221,6 +221,18 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var srcSwitch by remember { mutableStateOf(false) }
 
     // 页内连播/切集状态：不退回详情页即可直接切上一集/下一集/跳过片尾自动连播
+    val fileSrcObj = remember(route.fileSrc) {
+        route.fileSrc?.let { runCatching { kotlinx.serialization.json.Json.parseToJsonElement(it).obj() }.getOrNull() }
+    }
+    val isFileBrowse = fileSrcObj != null
+    val fileServerId = remember(fileSrcObj) { fileSrcObj.str("server_id").orEmpty() }
+    var fileQualityPref by remember(route.itemId, fileSrcObj) {
+        mutableStateOf(fileSrcObj.str("quality_id")?.ifBlank { "original" } ?: "original")
+    }
+    var sourceQualities by remember(route.itemId) {
+        mutableStateOf<List<Triple<String, String?, String>>>(emptyList())
+    }
+
     var activeItemId by remember(route.itemId) { mutableStateOf(route.itemId) }
     var activeTitle by remember(route.itemId) { mutableStateOf(route.title) }
     var activeVersionId by remember(route.itemId) { mutableStateOf(route.versionId) }
@@ -228,7 +240,12 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var activeSeriesId by remember(route.itemId) { mutableStateOf<String?>(null) }
     var activeSeriesName by remember(route.itemId) { mutableStateOf<String?>(null) }
     var exitCommitted by remember(route.itemId) { mutableStateOf(false) }
-    var seasonEpisodes by remember(route.itemId) { mutableStateOf<List<xyz.linplayer.app.data.Item>>(emptyList()) }
+    var seasonEpisodes by remember(route.itemId) {
+        mutableStateOf(
+            if (isFileBrowse) xyz.linplayer.app.ui.pages.SourceBrowseQueue.toItems()
+            else emptyList()
+        )
+    }
     var switchingEpisode by remember(route.itemId) { mutableStateOf(false) }
     var pendingWatchedId by remember(route.itemId) { mutableStateOf<String?>(null) }
     var pendingWatchedDur by remember(route.itemId) { mutableStateOf(0.0) }
@@ -250,7 +267,9 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
        用户上一集打开过,这一集进来面板上写着「已打开」,却一条弹幕都没取。
        表现就是「不会自动加载弹幕」,而且看上去还像是开着的。
        ★ 挂在 activeItemId 上:换一集就重来一遍。匹配不上不弹错(九成片子没弹幕)。 */
-    LaunchedEffect(activeItemId) { startDanmakuFor(app, activeItemId) }
+    LaunchedEffect(activeItemId) {
+        if (!isFileBrowse) startDanmakuFor(app, activeItemId)
+    }
     /** 跟手 seek 的预览值。**松手才发命令** —— 跟着滑发是每帧一条,把核心层的 seek 闩打乱。 */
     var seekPreview by remember { mutableStateOf<Double?>(null) }
     var dragStartPos by remember { mutableDoubleStateOf(0.0) }
@@ -288,14 +307,20 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             val reported = if (dur > 0 && pos >= dur - 2) dur else pos
             if (everMoved || reported > 0.5) {
                 exitCommitted = true
-                app.updatePlaybackProgressLocal(
-                    itemId = activeItemId,
-                    seasonId = activeSeasonId,
-                    posSecs = reported,
-                    durSecs = dur,
-                    seriesId = activeSeriesId,
-                )
-                app.notifyInvalidate("library")
+                if (isFileBrowse) {
+                    xyz.linplayer.app.ui.pages.SourceProgressStore.saveProgress(
+                        ctx, "quark:$activeItemId", reported, dur,
+                    )
+                } else {
+                    app.updatePlaybackProgressLocal(
+                        itemId = activeItemId,
+                        seasonId = activeSeasonId,
+                        posSecs = reported,
+                        durSecs = dur,
+                        seriesId = activeSeriesId,
+                    )
+                    app.notifyInvalidate("library")
+                }
             }
         }
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -307,8 +332,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
        播到一半用户去设置里改了内核,回来时这一片的状态机会当场换一套
        —— 位置、时长、暂停三个值来源全变,而 ExoPlayer 手里根本没有这一片。
        所以设置页那一行明说「退出当前播放再进才生效」。 */
-    // 数据源播放只走 mpv:取流、解析、请求头都在核心层,ExoPlayer 那条路拿不到这些
-    val engine = remember { if (route.src != null) "mpv" else route.engine ?: xyz.linplayer.app.data.UiPrefs.engine.value }
+    // 数据源与网盘浏览源播放只走 mpv:取流、解析、请求头与多线程预取都在核心层,ExoPlayer 拿不到这些
+    val engine = remember { if (route.src != null || isFileBrowse) "mpv" else route.engine ?: xyz.linplayer.app.data.UiPrefs.engine.value }
     /* 字幕样式要在**画第一句字幕之前**就位。晚一步的表现是「进来先按默认样式画几句,
        打开一次面板才变过来」—— 而用户明明上一集就调好了。
        只读一次:它落在核心层配置里,一次会话内不会自己变。 */
@@ -337,7 +362,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var srcAr by remember(route.itemId) { mutableFloatStateOf(route.ar) }
     // 优先复用详情页已落盘的本地持久化缓存（0ms 拿整季分集与标题，零重复请求极空间）
     LaunchedEffect(activeItemId) {
-        if (route.src != null) {
+        if (route.src != null || isFileBrowse) {
             PlaybackService.updateArtwork("", emptyList())
             return@LaunchedEffect
         }
@@ -422,7 +447,11 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         if (switchingEpisode || ep.id == activeItemId) return
         val outgoingPos = clock.position.doubleValue
         val outgoingId = activeItemId
-        if (markCurrentWatched) {
+        if (isFileBrowse) {
+            xyz.linplayer.app.ui.pages.SourceProgressStore.saveProgress(
+                ctx, "quark:$outgoingId", outgoingPos, duration, finished = markCurrentWatched,
+            )
+        } else if (markCurrentWatched) {
             pendingWatchedId = outgoingId
             pendingWatchedDur = duration
             // 播完/跳过片尾自动连播切下一集时，0ms 原地把上一集标为已看并清零断点，退回详情页立刻亮绿勾
@@ -469,7 +498,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         panel = null
         activeVersionId = null
         val epTag = "S${ep.seasonNo ?: 1}E${ep.episodeNo ?: 1}"
-        activeTitle = listOfNotNull(
+        activeTitle = if (isFileBrowse) ep.name else listOfNotNull(
             activeSeriesName?.takeIf { it.isNotBlank() },
             epTag,
             ep.name.takeIf { it.isNotBlank() },
@@ -638,6 +667,35 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                     put("item_id", activeItemId)
                     put("engine", engine)
                     activeVersionId?.let { put("media_source_id", it) }
+                }
+                if (isFileBrowse) {
+                    val savedResume = xyz.linplayer.app.ui.pages.SourceProgressStore.getProgress(ctx, "quark:$activeItemId")
+                    val rawEl = xyz.linplayer.app.ui.pages.SourceBrowseQueue.rawById[activeItemId]
+                    val payload = buildMap<String, kotlinx.serialization.json.JsonElement> {
+                        if (fileServerId.isNotEmpty()) put("server_id", kotlinx.serialization.json.JsonPrimitive(fileServerId))
+                        put("entry_id", kotlinx.serialization.json.JsonPrimitive(activeItemId))
+                        put("entry_name", kotlinx.serialization.json.JsonPrimitive(activeTitle))
+                        put("resume_secs", kotlinx.serialization.json.JsonPrimitive(savedResume))
+                        put("quality_id", kotlinx.serialization.json.JsonPrimitive(fileQualityPref))
+                        if (rawEl != null) put("raw", rawEl)
+                    }
+                    val resp = app.call("source.play", kotlinx.serialization.json.JsonObject(payload)).obj()
+                    val selQ = resp.str("selected_quality_id").orEmpty()
+                    if (selQ.isNotEmpty()) {
+                        activeVersionId = selQ
+                        fileQualityPref = selQ
+                    }
+                    sourceQualities = resp?.get("qualities").arr().mapNotNull { qe ->
+                        val qo = qe.obj() ?: return@mapNotNull null
+                        val qid = qo.str("id") ?: return@mapNotNull null
+                        val qlbl = qo.str("label") ?: qid
+                        val badge = if (qid == "original") "原画" else "转码"
+                        Triple(qid, badge, qlbl)
+                    }
+                    if (speed != 1.0) {
+                        runCatching { app.call("player.setSpeed", args("speed" to speed)) }
+                    }
+                    return@runCatching
                 }
                 val src = if (activeItemId == route.itemId) {
                     route.src?.let { kotlinx.serialization.json.Json.parseToJsonElement(it).obj() }
@@ -878,8 +936,12 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         while (true) {
             delay(10_000)
             val curP = clock.position.doubleValue
-            if (!paused && curP > 0) runCatching {
-                app.call("emby.reportProgress", args("pos" to curP, "paused" to paused))
+            if (!paused && curP > 0) {
+                if (isFileBrowse) {
+                    xyz.linplayer.app.ui.pages.SourceProgressStore.saveProgress(ctx, "quark:$activeItemId", curP, duration)
+                } else runCatching {
+                    app.call("emby.reportProgress", args("pos" to curP, "paused" to paused))
+                }
             }
         }
     }
@@ -897,22 +959,28 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             // 兜底提交：若未通过 leave() 提前提交（例如系统关闭/通知栏停止），在 onDispose 时补写本地缓存
             var resolvedSeason = finalSeason
             if (!latestExitCommitted && (latestEverMoved || finalReported > 0.5)) {
-                resolvedSeason = app.updatePlaybackProgressLocal(
-                    itemId = finalId,
-                    seasonId = finalSeason,
-                    posSecs = finalReported,
-                    durSecs = finalDur,
-                    seriesId = finalSeries,
-                )
-                app.notifyInvalidate("library")
+                if (isFileBrowse) {
+                    xyz.linplayer.app.ui.pages.SourceProgressStore.saveProgress(ctx, "quark:$finalId", finalReported, finalDur)
+                } else {
+                    resolvedSeason = app.updatePlaybackProgressLocal(
+                        itemId = finalId,
+                        seasonId = finalSeason,
+                        posSecs = finalReported,
+                        durSecs = finalDur,
+                        seriesId = finalSeries,
+                    )
+                    app.notifyInvalidate("library")
+                }
             }
             // ★ 走 app.bg 不走 scope:后者正在被取消,launch 出去的活一件都不跑
             app.bg.launch {
                 runCatching {
                     app.call("player.stopPlayback", args("pos" to finalReported))
                 }
-                // 上报完成后标记单集与整季分集缓存为待后台 SWR 静默校对（不删本地缓存，0 闪烁；不再重复触发第二次 library 刷新）
-                app.invalidateItemMeta(finalId, resolvedSeason)
+                if (!isFileBrowse) {
+                    // 上报完成后标记单集与整季分集缓存为待后台 SWR 静默校对（不删本地缓存，0 闪烁；不再重复触发第二次 library 刷新）
+                    app.invalidateItemMeta(finalId, resolvedSeason)
+                }
             }
         }
     }
@@ -1612,6 +1680,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 speed = speed,
                 episodes = seasonEpisodes,
                 activeVersionId = activeVersionId,
+                externalVersions = if (isFileBrowse) sourceQualities else null,
                 pluginPanel = pluginPanels.firstOrNull { p ->
                     xyz.linplayer.app.ui.plugin.pluginPanelKind(p) == it
                 },
@@ -1619,7 +1688,10 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 onOpen = { k -> panel = k },
                 onSpeed = { v -> speed = v; doSpeed(v) },
                 onPickEpisode = { ep ->
-                    switchToEpisode(ep, toastMsg = "正在切换 · S${ep.seasonNo ?: 1}E${ep.episodeNo ?: 1}")
+                    switchToEpisode(
+                        ep,
+                        toastMsg = if (isFileBrowse) "正在切换 · ${ep.name}" else "正在切换 · S${ep.seasonNo ?: 1}E${ep.episodeNo ?: 1}",
+                    )
                 },
                 onPickVersion = { verId ->
                     activeVersionId = verId
@@ -1627,6 +1699,33 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                     panel = null
                     scope.launch {
                         runCatching {
+                            if (isFileBrowse) {
+                                fileQualityPref = verId
+                                val rawEl = xyz.linplayer.app.ui.pages.SourceBrowseQueue.rawById[activeItemId]
+                                val payload = buildMap<String, kotlinx.serialization.json.JsonElement> {
+                                    if (fileServerId.isNotEmpty()) put("server_id", kotlinx.serialization.json.JsonPrimitive(fileServerId))
+                                    put("entry_id", kotlinx.serialization.json.JsonPrimitive(activeItemId))
+                                    put("entry_name", kotlinx.serialization.json.JsonPrimitive(activeTitle))
+                                    put("resume_secs", kotlinx.serialization.json.JsonPrimitive(keepPos))
+                                    put("quality_id", kotlinx.serialization.json.JsonPrimitive(verId))
+                                    if (rawEl != null) put("raw", rawEl)
+                                }
+                                val resp = app.call("source.play", kotlinx.serialization.json.JsonObject(payload)).obj()
+                                val selQ = resp.str("selected_quality_id").orEmpty()
+                                if (selQ.isNotEmpty()) {
+                                    activeVersionId = selQ
+                                    fileQualityPref = selQ
+                                }
+                                sourceQualities = resp?.get("qualities").arr().mapNotNull { qe ->
+                                    val qo = qe.obj() ?: return@mapNotNull null
+                                    val qid = qo.str("id") ?: return@mapNotNull null
+                                    val qlbl = qo.str("label") ?: qid
+                                    Triple(qid, if (qid == "original") "原画" else "转码", qlbl)
+                                }
+                                if (speed != 1.0) app.call("player.setSpeed", args("speed" to speed))
+                                app.toast("已切换播放流", ToastKind.Ok)
+                                return@runCatching
+                            }
                             val r = app.call(
                                 "player.play",
                                 args("item_id" to activeItemId, "media_source_id" to verId, "engine" to engine),

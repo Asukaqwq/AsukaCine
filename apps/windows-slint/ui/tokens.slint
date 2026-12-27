@@ -526,3 +526,20 @@ export struct UhdWatchPartyMemberItem {
     status: string,
     is-host: bool,
 }
+
+// ── 网盘 / 文件浏览源数据模型 ────────────────────────────────────────
+export struct BrowseEntryData {
+    id: string,
+    name: string,
+    is-dir: bool,
+    is-video: bool,
+    size-text: string,
+    subtitle-text: string,
+    progress-text: string,
+    has-progress: bool,
+}
+
+export struct BrowseCrumbData {
+    dir-id: string,
+    label: string,
+}

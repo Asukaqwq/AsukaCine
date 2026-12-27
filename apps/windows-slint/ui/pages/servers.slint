@@ -20,11 +20,21 @@ export component ServersPage inherits Rectangle {
     in-out property <bool> batch-modal-open: false;
     in property <[BatchPreviewItem]> batch-preview-items;
 
-    private property <int> source-tab: 0; // 0 = Emby, 1 = UHD, 2 = 本地文件夹
+    private property <int> source-tab: 0; // 0 = Emby, 1 = UHD, 2 = 夸克网盘, 3 = 本地文件夹
     private property <string> form-name: "";
     private property <string> form-url: "";
     private property <string> form-user: "";
     private property <string> form-pass: "";
+
+    // 夸克网盘登录表单（扫码登录 + 粘贴 Cookie 登录）
+    private property <int> quark-login-mode: 0; // 0 = 扫码登录, 1 = 粘贴 Cookie
+    private property <string> quark-name: "";
+    private property <string> quark-cookie: "";
+    in property <image> quark-qr-image;
+    in property <bool> quark-qr-has-image: false;
+    in property <string> quark-qr-status: "";
+    in property <string> quark-qr-state: ""; // "" | "waiting" | "scanned" | "confirmed" | "expired" | "error"
+    in property <bool> quark-qr-loading: false;
 
     // UHD 登录表单（支持 API 规定的账号密码 & 网页授权 / 8 位登录码；默认官方入口无需手填地址）
     private property <int> uhd-login-mode: 0; // 0 = 账号密码, 1 = 8 位登录码 / 网页授权
@@ -62,6 +72,9 @@ export component ServersPage inherits Rectangle {
     callback add-uhd-server(string, string, string, string);
     callback add-uhd-code(string, string, string);
     callback open-uhd-authorize(string);
+    callback quark-qr-start(string);
+    callback quark-qr-cancel();
+    callback add-quark-cookie(string, string);
     callback test-connection(string);
     callback select-server(string);
     callback remove-server(string);
@@ -111,7 +124,7 @@ export component ServersPage inherits Rectangle {
                         font-weight: 800;
                     }
                     Text {
-                        text: "支持多 Emby 账号、UHD 原生模式、多线路测速切换、批量导入与本机文件夹";
+                        text: "支持多 Emby 账号、UHD 原生模式、夸克网盘直挂、多线路测速切换与本机文件夹";
                         color: Theme.text-muted;
                         font-size: 12.5px;
                     }
@@ -149,9 +162,17 @@ export component ServersPage inherits Rectangle {
                     spacing: 16px;
 
                     SegmentedControl {
-                        options: ["Emby 服务器", "UHD", "本地文件夹"];
+                        options: ["Emby 服务器", "UHD", "夸克网盘", "本地文件夹"];
                         active-index: root.source-tab;
-                        selected(i) => { root.source-tab = i; }
+                        selected(i) => {
+                            if root.source-tab == 2 && i != 2 {
+                                root.quark-qr-cancel();
+                            }
+                            root.source-tab = i;
+                            if i == 2 && root.quark-login-mode == 0 && !root.quark-qr-has-image && !root.quark-qr-loading {
+                                root.quark-qr-start(root.quark-name);
+                            }
+                        }
                     }
 
                     if root.source-tab == 0: VerticalLayout {
@@ -401,6 +422,190 @@ export component ServersPage inherits Rectangle {
                     }
 
                     if root.source-tab == 2: VerticalLayout {
+                        alignment: start;
+                        spacing: 14px;
+
+                        SegmentedControl {
+                            options: ["夸克 App 扫码登录", "粘贴 Cookie 登录"];
+                            active-index: root.quark-login-mode;
+                            selected(i) => {
+                                if root.quark-login-mode == 0 && i != 0 {
+                                    root.quark-qr-cancel();
+                                }
+                                root.quark-login-mode = i;
+                                if i == 0 && !root.quark-qr-has-image && !root.quark-qr-loading {
+                                    root.quark-qr-start(root.quark-name);
+                                }
+                            }
+                        }
+
+                        if root.quark-login-mode == 0: VerticalLayout {
+                            alignment: start;
+                            spacing: 12px;
+
+                            Text {
+                                text: "打开手机「夸克 App」扫描下方二维码确认登录，自动获取完整会话并直挂网盘目录（不刮削、零中转，支持原画多线程预取与云端转码热切）。";
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 18px;
+                                alignment: start;
+
+                                // 白色圆角二维码卡片（深浅主题均高对比易扫）
+                                Rectangle {
+                                    width: 184px;
+                                    height: 184px;
+                                    border-radius: 14px;
+                                    background: #FFFFFF;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    clip: true;
+
+                                    if root.quark-qr-has-image: Image {
+                                        source: root.quark-qr-image;
+                                        x: 8px;
+                                        y: 8px;
+                                        width: parent.width - 16px;
+                                        height: parent.height - 16px;
+                                        image-fit: contain;
+                                    }
+
+                                    if !root.quark-qr-has-image: VerticalLayout {
+                                        alignment: center;
+                                        padding: 16px;
+                                        Text {
+                                            text: root.quark-qr-loading ? "正在生成二维码..." : "点击右侧生成二维码";
+                                            color: #52525B;
+                                            font-size: 12px;
+                                            horizontal-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    if root.quark-qr-state == "expired": Rectangle {
+                                        width: 100%;
+                                        height: 100%;
+                                        background: #000000A8;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            spacing: 8px;
+                                            Text {
+                                                text: "二维码已过期";
+                                                color: #FFFFFF;
+                                                font-size: 13px;
+                                                font-weight: 700;
+                                                horizontal-alignment: center;
+                                            }
+                                            Text {
+                                                text: "点击刷新重新生成";
+                                                color: #E4E4E7;
+                                                font-size: 11px;
+                                                horizontal-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 12px;
+
+                                    VerticalLayout {
+                                        alignment: start;
+                                        spacing: 6px;
+                                        Text { text: "显示名称（可选）"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
+                                        CinemaInput { text <=> root.quark-name; placeholder: "留空默认显示：夸克网盘"; }
+                                    }
+
+                                    if root.quark-qr-status != "": Text {
+                                        text: root.quark-qr-status;
+                                        color: root.quark-qr-state == "scanned" || root.quark-qr-state == "confirmed"
+                                            ? Theme.accent
+                                            : (root.quark-qr-state == "error" || root.quark-qr-state == "expired"
+                                                ? #F87171 : Theme.text-secondary);
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        wrap: word-wrap;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        AccentButton {
+                                            label: root.quark-qr-loading ? "正在获取..." : (root.quark-qr-has-image ? "刷新二维码" : "生成二维码");
+                                            enabled: !root.quark-qr-loading;
+                                            btn-height: 36px;
+                                            clicked => { root.quark-qr-start(root.quark-name); }
+                                        }
+                                        if root.quark-qr-has-image && (root.quark-qr-state == "waiting" || root.quark-qr-state == "scanned"): GlassButton {
+                                            label: "停止轮询";
+                                            btn-height: 36px;
+                                            clicked => { root.quark-qr-cancel(); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.quark-login-mode == 1: VerticalLayout {
+                            alignment: start;
+                            spacing: 12px;
+
+                            Text {
+                                text: "在浏览器打开 pan.quark.cn 登录后，按 F12 → Network 任意请求 → 复制请求头中的 Cookie（带或不带 \"Cookie:\" 前缀均可）粘贴到下方。Cookie 仅保存在本机 userdata/config.json。";
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+
+                            VerticalLayout {
+                                alignment: start;
+                                spacing: 6px;
+                                Text { text: "夸克 Cookie"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
+                                CinemaInput {
+                                    text <=> root.quark-cookie;
+                                    placeholder: "__pus=...; __puus=...; __uid=...";
+                                    accepted => {
+                                        if !root.busy && root.quark-cookie != "" {
+                                            root.add-quark-cookie(root.quark-name, root.quark-cookie);
+                                        }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: start;
+                                spacing: 6px;
+                                Text { text: "显示名称（可选）"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
+                                CinemaInput { text <=> root.quark-name; placeholder: "留空默认显示：夸克网盘"; }
+                            }
+
+                            if root.status-text != "": Text {
+                                text: root.status-text;
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                padding-top: 2px;
+                                AccentButton {
+                                    label: root.busy ? "正在验证夸克 Cookie..." : "验证并挂载夸克网盘";
+                                    enabled: !root.busy && root.quark-cookie != "";
+                                    horizontal-stretch: 1;
+                                    btn-height: 38px;
+                                    clicked => {
+                                        root.add-quark-cookie(root.quark-name, root.quark-cookie);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.source-tab == 3: VerticalLayout {
                         alignment: start;
                         spacing: 14px;
                         Text {

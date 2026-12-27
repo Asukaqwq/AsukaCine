@@ -87,6 +87,7 @@ fun PlayerPanel(
     speed: Double = 1.0,
     episodes: List<Item> = emptyList(),
     activeVersionId: String? = null,
+    externalVersions: List<Triple<String, String?, String>>? = null,
     pluginPanel: xyz.linplayer.app.ui.plugin.PlayerSurfaceInfo? = null,
     pluginPanels: List<xyz.linplayer.app.ui.plugin.PlayerSurfaceInfo> = emptyList(),
     onOpen: (String) -> Unit = {},
@@ -210,6 +211,7 @@ fun PlayerPanel(
                                     duration = duration,
                                     displayHz = displayHz,
                                     activeVersionId = activeVersionId,
+                                    externalVersions = externalVersions,
                                     showStats = showStats,
                                     sleepTimerMode = sleepTimerMode,
                                     pluginPanels = pluginPanels,
@@ -251,6 +253,7 @@ private fun VideoTabContent(
     duration: Double,
     displayHz: Float,
     activeVersionId: String?,
+    externalVersions: List<Triple<String, String?, String>>? = null,
     showStats: Boolean,
     sleepTimerMode: String,
     pluginPanels: List<xyz.linplayer.app.ui.plugin.PlayerSurfaceInfo>,
@@ -268,34 +271,40 @@ private fun VideoTabContent(
     var interpEcoMode by remember(itemId, exo) { mutableStateOf("balanced") }
     var introEnd by remember(itemId) { mutableStateOf(0) }
     var outroLen by remember(itemId) { mutableStateOf(0) }
-    var versions by remember(itemId) { mutableStateOf<List<Triple<String, String?, String>>>(emptyList()) }
+    var versions by remember(itemId, externalVersions) {
+        mutableStateOf(externalVersions ?: emptyList())
+    }
     var shaders by remember(itemId, exo) { mutableStateOf<List<Triple<String, String?, String>>>(emptyList()) }
     var curShader by remember(itemId, exo) { mutableStateOf<String?>(null) }
     var interps by remember(itemId, exo) { mutableStateOf<List<Triple<String, String?, String>>>(emptyList()) }
     var curInterp by remember(itemId, exo) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(itemId, exo) {
+    LaunchedEffect(itemId, exo, externalVersions) {
         val pf = runCatching { app.call("player.getPlaybackPrefs") }.getOrNull().obj()
         skipIntro = pf.bool("skip_intro")
         skipOutro = pf.bool("skip_outro")
         skipAuto = pf.bool("skip_auto")
         interpEcoMode = pf.str("interp_eco_mode")?.ifBlank { "balanced" } ?: "balanced"
 
-        val sr = runCatching { app.call("player.getSkipRange", args("item_id" to itemId)) }.getOrNull().obj()
-        val r = sr?.get("range").obj()
-        if (r != null) {
-            introEnd = (r.dbl("intro_end") ?: 0.0).toInt().coerceAtLeast(0)
-            outroLen = (r.dbl("outro_len") ?: 0.0).toInt().coerceAtLeast(0)
-        }
+        if (externalVersions != null) {
+            versions = externalVersions
+        } else {
+            val sr = runCatching { app.call("player.getSkipRange", args("item_id" to itemId)) }.getOrNull().obj()
+            val r = sr?.get("range").obj()
+            if (r != null) {
+                introEnd = (r.dbl("intro_end") ?: 0.0).toInt().coerceAtLeast(0)
+                outroLen = (r.dbl("outro_len") ?: 0.0).toInt().coerceAtLeast(0)
+            }
 
-        val m = runCatching { app.call("emby.itemMedia", args("item_id" to itemId)) }.getOrNull()
-        versions = m.arr().mapNotNull {
-            val o = it.obj() ?: return@mapNotNull null
-            Triple(
-                o.str("id") ?: return@mapNotNull null,
-                if (o.bool("preferred")) "推荐" else null,
-                o.str("name") ?: "版本",
-            )
+            val m = runCatching { app.call("emby.itemMedia", args("item_id" to itemId)) }.getOrNull()
+            versions = m.arr().mapNotNull {
+                val o = it.obj() ?: return@mapNotNull null
+                Triple(
+                    o.str("id") ?: return@mapNotNull null,
+                    if (o.bool("preferred")) "推荐" else null,
+                    o.str("name") ?: "版本",
+                )
+            }
         }
 
         if (exo == null) {

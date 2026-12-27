@@ -33,10 +33,12 @@ const (
 	// KindLocal 本机文件夹(用户用系统选择器挑的那个目录)。不是网盘 —— 拖个
 	// 文件进来就能看,是播放器的基础能力,故在裁剪中保留。
 	KindLocal Kind = "local"
+	// KindQuark 夸克网盘直挂源（支持扫码登录与 Cookie 登录、原画直链与云端转码流切换）。
+	KindQuark Kind = "quark"
 )
 
 // Builtin 全部内置源,顺序固定。
-var Builtin = []Kind{KindEmby, KindLocal}
+var Builtin = []Kind{KindEmby, KindLocal, KindQuark}
 
 // pluginPrefix 插件贡献的源统一形如 `plugin:com.example.foo/mysrc`。
 const pluginPrefix = "plugin:"
@@ -263,6 +265,56 @@ func SortEntries(entries []Entry) {
 			return a.IsDir
 		}
 		return strings.ToLower(a.Name) < strings.ToLower(b.Name)
+	})
+}
+
+// NaturalLess 大小写不敏感的自然序比较（如 P2 < P10、EP02 < EP10），适合网盘分 P/合集视频。
+func NaturalLess(a, b string) bool {
+	al := strings.ToLower(a)
+	bl := strings.ToLower(b)
+	i, j := 0, 0
+	for i < len(al) && j < len(bl) {
+		da := al[i] >= '0' && al[i] <= '9'
+		db := bl[j] >= '0' && bl[j] <= '9'
+		if da && db {
+			i0, j0 := i, j
+			for i < len(al) && al[i] >= '0' && al[i] <= '9' {
+				i++
+			}
+			for j < len(bl) && bl[j] >= '0' && bl[j] <= '9' {
+				j++
+			}
+			na := strings.TrimLeft(al[i0:i], "0")
+			nb := strings.TrimLeft(bl[j0:j], "0")
+			if len(na) != len(nb) {
+				return len(na) < len(nb)
+			}
+			if na != nb {
+				return na < nb
+			}
+			// 数值相等时，前导零更短的排前（保持确定性）
+			if (i - i0) != (j - j0) {
+				return (i - i0) < (j - j0)
+			}
+			continue
+		}
+		if al[i] != bl[j] {
+			return al[i] < bl[j]
+		}
+		i++
+		j++
+	}
+	return len(al) < len(bl)
+}
+
+// SortEntriesNatural 文件夹在前、按自然序排序。
+func SortEntriesNatural(entries []Entry) {
+	sort.SliceStable(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if a.IsDir != b.IsDir {
+			return a.IsDir
+		}
+		return NaturalLess(a.Name, b.Name)
 	})
 }
 

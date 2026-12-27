@@ -75,6 +75,16 @@ struct PlaybackClock {
     sleep_timer_deadline: Option<Instant>,
 }
 
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct SourceSiblingSpec {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub size_text: String,
+    #[serde(default)]
+    pub raw: Value,
+}
+
 #[derive(Clone, Default)]
 struct ActivePlayItem {
     item_id: String,
@@ -83,6 +93,12 @@ struct ActivePlayItem {
     season_id: String,
     local_path: String,
     sibling_ids: Vec<String>,
+    source_server_id: String,
+    source_entry_id: String,
+    source_entry_name: String,
+    source_entry_raw: Value,
+    source_quality_id: String,
+    source_siblings: Vec<SourceSiblingSpec>,
 }
 
 impl ActivePlayItem {
@@ -169,7 +185,7 @@ pub struct PlaybackExitSync {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PlayerLaunchSpec {
-    pub mode: String, // "item" | "downloaded" | "local_file"
+    pub mode: String, // "item" | "downloaded" | "local_file" | "source_entry"
     pub item_id: String,
     pub resume_override: f64,
     pub download_id: String,
@@ -184,6 +200,18 @@ pub struct PlayerLaunchSpec {
     pub init_prefs: Option<PlayerLaunchPrefs>,
     #[serde(default)]
     pub result_path: String,
+    #[serde(default)]
+    pub source_server_id: String,
+    #[serde(default)]
+    pub source_entry_id: String,
+    #[serde(default)]
+    pub source_entry_name: String,
+    #[serde(default)]
+    pub source_entry_raw: Value,
+    #[serde(default)]
+    pub source_quality_id: String,
+    #[serde(default)]
+    pub source_siblings: Vec<SourceSiblingSpec>,
 }
 
 impl PlayerLaunchSpec {
@@ -260,6 +288,12 @@ impl PlayerLaunchSpec {
                 .unwrap_or_default(),
             init_prefs,
             result_path: String::new(),
+            source_server_id: String::new(),
+            source_entry_id: String::new(),
+            source_entry_name: String::new(),
+            source_entry_raw: Value::Null,
+            source_quality_id: String::new(),
+            source_siblings: Vec::new(),
         }
     }
 }
@@ -943,20 +977,47 @@ impl PlayerController {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_step_episode(move |delta| {
-                let target_id = {
+                let (target_id, source_next) = {
                     let act = ctrl_c.active_item.read().unwrap();
-                    if let Some(pos) = act.sibling_ids.iter().position(|id| id == &act.item_id) {
-                        let next = pos as isize + delta as isize;
-                        if next >= 0 && (next as usize) < act.sibling_ids.len() {
-                            Some(act.sibling_ids[next as usize].clone())
-                        } else {
-                            None
-                        }
+                    if !act.source_entry_id.is_empty() {
+                        let next_sib = act
+                            .source_siblings
+                            .iter()
+                            .position(|s| s.id == act.source_entry_id)
+                            .and_then(|pos| {
+                                let next = pos as isize + delta as isize;
+                                if next >= 0 && (next as usize) < act.source_siblings.len() {
+                                    Some((
+                                        act.source_server_id.clone(),
+                                        act.source_siblings[next as usize].clone(),
+                                        act.source_quality_id.clone(),
+                                        act.source_siblings.clone(),
+                                    ))
+                                } else {
+                                    None
+                                }
+                            });
+                        (None, next_sib)
                     } else {
-                        None
+                        let emby_next = act
+                            .sibling_ids
+                            .iter()
+                            .position(|id| id == &act.item_id)
+                            .and_then(|pos| {
+                                let next = pos as isize + delta as isize;
+                                if next >= 0 && (next as usize) < act.sibling_ids.len() {
+                                    Some(act.sibling_ids[next as usize].clone())
+                                } else {
+                                    None
+                                }
+                            });
+                        (emby_next, None)
                     }
                 };
-                if let Some(tid) = target_id {
+                if let Some((srv_id, sib, qid, sibs)) = source_next {
+                    ctrl_c.save_current_source_progress(&ctx, false);
+                    ctrl_c.play_source_entry_at(&ctx, srv_id, sib.id, sib.name, sib.raw, qid, sibs, None);
+                } else if let Some(tid) = target_id {
                     ctrl_c.record_outgoing_episode_progress(&ctx, false);
                     ctrl_c.play_item(&ctx, tid);
                 } else {
@@ -969,6 +1030,30 @@ impl PlayerController {
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_play_episode_id(move |id| {
                 let id_s: String = id.into();
+                let source_pick = {
+                    let act = ctrl_c.active_item.read().unwrap();
+                    if !act.source_entry_id.is_empty() {
+                        act.source_siblings
+                            .iter()
+                            .find(|s| s.id == id_s)
+                            .cloned()
+                            .map(|sib| {
+                                (
+                                    act.source_server_id.clone(),
+                                    sib,
+                                    act.source_quality_id.clone(),
+                                    act.source_siblings.clone(),
+                                )
+                            })
+                    } else {
+                        None
+                    }
+                };
+                if let Some((srv_id, sib, qid, sibs)) = source_pick {
+                    ctrl_c.save_current_source_progress(&ctx, false);
+                    ctrl_c.play_source_entry_at(&ctx, srv_id, sib.id, sib.name, sib.raw, qid, sibs, None);
+                    return;
+                }
                 ctrl_c.record_outgoing_episode_progress(&ctx, false);
                 ctrl_c.mark_active_drawer_episode(&ctx, &id_s);
                 ctrl_c.play_item(&ctx, id_s);
@@ -1477,16 +1562,35 @@ impl PlayerController {
             });
         }
 
-        // 版本切换 / 线路测速与切换
+        // 版本切换 / 线路测速与切换（网盘模式下直接热切原画直链 / 云端转码清晰度）
         {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_select_version(move |ms_id| {
+                let q_str = ms_id.to_string();
+                let cur_pos = ctrl_c.clock.lock().unwrap().base_pos;
+                let source_ctx = {
+                    let act = ctrl_c.active_item.read().unwrap();
+                    if !act.source_entry_id.is_empty() {
+                        Some((
+                            act.source_server_id.clone(),
+                            act.source_entry_id.clone(),
+                            act.source_entry_name.clone(),
+                            act.source_entry_raw.clone(),
+                            act.source_siblings.clone(),
+                        ))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((srv_id, eid, ename, eraw, sibs)) = source_ctx {
+                    ctrl_c.play_source_entry_at(&ctx, srv_id, eid, ename, eraw, q_str, sibs, Some(cur_pos));
+                    return;
+                }
                 if let Ok(mut g) = ctx.selected_media_source_id.write() {
-                    *g = ms_id.to_string();
+                    *g = q_str;
                 }
                 let item_id = ctrl_c.active_item.read().unwrap().item_id.clone();
-                let cur_pos = ctrl_c.clock.lock().unwrap().base_pos;
                 if !item_id.is_empty() {
                     ctrl_c.play_item_at(&ctx, item_id, cur_pos);
                 }
@@ -2695,26 +2799,47 @@ impl PlayerController {
                     let c_eof = ctx_sub.clone();
                     let ctrl_eof = Arc::clone(&ctrl_c);
                     std::thread::spawn(move || {
-                        ctrl_eof.record_current_sync_item(dur, dur, true);
-                        let _ = c_eof.core.emby_report_progress(json!({
-                            "pos": dur,
-                            "paused": true,
-                        }));
-                        let (cur_id, next_id) = {
+                        let (is_source, source_next, cur_id, next_id) = {
                             let act = ctrl_eof.active_item.read().unwrap();
-                            let nid = act
-                                .sibling_ids
-                                .iter()
-                                .position(|id| id == &act.item_id)
-                                .and_then(|p| act.sibling_ids.get(p + 1).cloned());
-                            (act.item_id.clone(), nid)
+                            if !act.source_entry_id.is_empty() {
+                                let ns = act
+                                    .source_siblings
+                                    .iter()
+                                    .position(|s| s.id == act.source_entry_id)
+                                    .and_then(|p| act.source_siblings.get(p + 1).cloned())
+                                    .map(|sib| {
+                                        (
+                                            act.source_server_id.clone(),
+                                            sib,
+                                            act.source_quality_id.clone(),
+                                            act.source_siblings.clone(),
+                                        )
+                                    });
+                                (true, ns, String::new(), None)
+                            } else {
+                                let nid = act
+                                    .sibling_ids
+                                    .iter()
+                                    .position(|id| id == &act.item_id)
+                                    .and_then(|p| act.sibling_ids.get(p + 1).cloned());
+                                (false, None, act.item_id.clone(), nid)
+                            }
                         };
-                        if !cur_id.is_empty() {
-                            if let Some(sess) = c_eof.current_session() {
-                                let _ = c_eof.core.emby_set_played(sess.to_args_with(json!({
-                                    "item_id": cur_id,
-                                    "played": true,
-                                })));
+                        if is_source {
+                            ctrl_eof.save_current_source_progress(&c_eof, true);
+                        } else {
+                            ctrl_eof.record_current_sync_item(dur, dur, true);
+                            let _ = c_eof.core.emby_report_progress(json!({
+                                "pos": dur,
+                                "paused": true,
+                            }));
+                            if !cur_id.is_empty() {
+                                if let Some(sess) = c_eof.current_session() {
+                                    let _ = c_eof.core.emby_set_played(sess.to_args_with(json!({
+                                        "item_id": cur_id,
+                                        "played": true,
+                                    })));
+                                }
                             }
                         }
                         let stop_after_ep = {
@@ -2738,6 +2863,12 @@ impl PlayerController {
                                 }
                             });
                             c_eof.toast("睡眠定时：本集已播完，已停止连播", false);
+                        } else if let Some((srv_id, sib, qid, sibs)) = source_next {
+                            let c2 = c_eof.clone();
+                            let ctrl2 = Arc::clone(&ctrl_eof);
+                            let _ = slint::invoke_from_event_loop(move || {
+                                ctrl2.play_source_entry_at(&c2, srv_id, sib.id, sib.name, sib.raw, qid, sibs, Some(0.0));
+                            });
                         } else if let Some(nid) = next_id {
                             let c2 = c_eof.clone();
                             let ctrl2 = Arc::clone(&ctrl_eof);
@@ -3347,6 +3478,234 @@ impl PlayerController {
             if let Ok(meta) = std::fs::metadata(&path) {
                 dm_in["file_size"] = json!(meta.len() as i64);
             }
+            if let Ok(items) = ctx_bg.core.danmaku_auto_load(json!({ "input": dm_in })) {
+                ctrl_bg.apply_danmaku_items(&ctx_bg, items);
+            }
+        });
+    }
+
+    fn save_current_source_progress(&self, ctx: &AppCtx, finished: bool) {
+        let local_key = self
+            .active_item
+            .read()
+            .ok()
+            .map(|a| a.local_path.clone())
+            .unwrap_or_default();
+        if local_key.is_empty() {
+            return;
+        }
+        let (pos, dur) = {
+            let ck = self.clock.lock().unwrap();
+            (ck.base_pos, ck.duration)
+        };
+        let save_pos = if finished || (dur > 30.0 && pos / dur >= 0.92) {
+            0.0
+        } else {
+            pos
+        };
+        ctx.save_local_progress(&local_key, save_pos);
+    }
+
+    /// 播放网盘/文件浏览源视频（夸克直链多线程预取 + 云端转码热切 + 同目录连播 + 本地断点续播）。
+    pub fn play_source_entry(
+        self: &Arc<Self>,
+        ctx: &AppCtx,
+        server_id: String,
+        entry_id: String,
+        entry_name: String,
+        entry_raw: Value,
+        quality_id: String,
+        siblings: Vec<SourceSiblingSpec>,
+    ) {
+        if !self.is_standalone() {
+            let mut spec = PlayerLaunchSpec::from_ctx(ctx, "source_entry");
+            spec.source_server_id = server_id;
+            spec.source_entry_id = entry_id;
+            spec.source_entry_name = entry_name.clone();
+            spec.source_entry_raw = entry_raw;
+            spec.source_quality_id = quality_id;
+            spec.source_siblings = siblings;
+            if let Some(ref mut lp) = spec.init_prefs {
+                lp.initial_title = entry_name;
+                lp.initial_subtitle = "夸克网盘".to_string();
+            }
+            if let Err(e) = spawn_player_window(ctx, &spec) {
+                ctx.toast(format!("打开独立播放窗口失败: {e}"), true);
+            }
+            return;
+        }
+        self.play_source_entry_at(ctx, server_id, entry_id, entry_name, entry_raw, quality_id, siblings, None);
+    }
+
+    pub fn play_source_entry_at(
+        self: &Arc<Self>,
+        ctx: &AppCtx,
+        server_id: String,
+        entry_id: String,
+        entry_name: String,
+        entry_raw: Value,
+        quality_id: String,
+        siblings: Vec<SourceSiblingSpec>,
+        resume_override: Option<f64>,
+    ) {
+        let Some((_, bind_handle)) = self.prepare_surface(ctx) else {
+            return;
+        };
+        let progress_key = format!("quark:{entry_id}");
+        let resume_secs = resume_override.unwrap_or_else(|| ctx.get_local_progress(&progress_key));
+        let stem = Path::new(&entry_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&entry_name)
+            .to_string();
+
+        {
+            let mut ck = self.clock.lock().unwrap();
+            ck.eof_handled = false;
+        }
+        {
+            let mut act = self.active_item.write().unwrap();
+            act.item_id.clear();
+            act.server.clear();
+            act.series_id.clear();
+            act.season_id.clear();
+            act.sibling_ids.clear();
+            act.local_path = progress_key;
+            act.source_server_id = server_id.clone();
+            act.source_entry_id = entry_id.clone();
+            act.source_entry_name = entry_name.clone();
+            act.source_entry_raw = entry_raw.clone();
+            act.source_quality_id = quality_id.clone();
+            act.source_siblings = siblings.clone();
+        }
+
+        let cur_idx = siblings
+            .iter()
+            .position(|s| s.id == entry_id)
+            .map(|i| i as i32)
+            .unwrap_or(-1);
+        let sib_total = siblings.len() as i32;
+        let sibs_ui = siblings;
+        let cur_eid_ui = entry_id.clone();
+
+        let ov_weak = self.overlay.clone();
+        let host_weak = self.host_ui.clone();
+        let title_ui = entry_name.clone();
+        let dm_query_default = stem.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(hw) = host_weak.as_ref().and_then(|w| w.upgrade()) {
+                hw.set_window_title(title_ui.clone().into());
+            }
+            if let Some(ov) = ov_weak.upgrade() {
+                let drawer_rows: Vec<EpisodeItemData> = sibs_ui
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| EpisodeItemData {
+                        id: SharedString::from(s.id.as_str()),
+                        index_label: SharedString::from(format!("P{}", i + 1)),
+                        name: SharedString::from(s.name.as_str()),
+                        overview: SharedString::new(),
+                        duration: SharedString::from(s.size_text.as_str()),
+                        progress: 0.0,
+                        played: false,
+                        current: s.id == cur_eid_ui,
+                        thumb: Image::default(),
+                        has_thumb: false,
+                    })
+                    .collect();
+                ov.set_media_title(title_ui.into());
+                ov.set_media_subtitle("夸克网盘 · 正在解析播放地址...".into());
+                ov.set_drawer_episodes(ModelRc::from(Rc::new(VecModel::from(drawer_rows))));
+                ov.set_drawer_ep_total(sib_total);
+                ov.set_drawer_ep_page(0);
+                ov.set_drawer_current_ep_index(cur_idx);
+                if !dm_query_default.is_empty() {
+                    ov.set_dm_search_input(dm_query_default.into());
+                }
+            }
+        });
+
+        let ctx_bg = ctx.clone();
+        let ctrl_bg = Arc::clone(self);
+        std::thread::spawn(move || {
+            if let Some(h) = bind_handle {
+                let _ = h.join();
+            }
+            let res = ctx_bg.core.source_play(json!({
+                "server_id": server_id,
+                "entry_id": entry_id,
+                "entry_name": entry_name,
+                "resume_secs": resume_secs,
+                "quality_id": quality_id,
+                "raw": entry_raw,
+            }));
+            let val = match res {
+                Ok(v) => v,
+                Err(e) => {
+                    ctx_bg.toast(e.advice(), true);
+                    let c2 = ctx_bg.clone();
+                    let ctrl2 = Arc::clone(&ctrl_bg);
+                    let _ = slint::invoke_from_event_loop(move || ctrl2.stop(&c2));
+                    return;
+                }
+            };
+
+            let selected_q = str_field(&val, "selected_quality_id");
+            let stream_mode = str_field(&val, "stream_mode");
+            if !selected_q.is_empty() {
+                if let Ok(mut act) = ctrl_bg.active_item.write() {
+                    act.source_quality_id = selected_q.clone();
+                }
+            }
+
+            let mut selected_label = String::new();
+            let mut q_rows: Vec<StreamChoiceData> = Vec::new();
+            if let Some(arr) = val.get("qualities").and_then(Value::as_array) {
+                for q in arr {
+                    let qid = str_field(q, "id");
+                    let qlbl = str_field(q, "label");
+                    if qid.is_empty() {
+                        continue;
+                    }
+                    let is_sel = qid == selected_q;
+                    if is_sel {
+                        selected_label = qlbl.clone();
+                    }
+                    let sub = if qid == "original" {
+                        "多线程 Range 预取 · 无损原画".to_string()
+                    } else {
+                        "云端 HLS 转码流 · 起播/拖动快".to_string()
+                    };
+                    q_rows.push(StreamChoiceData {
+                        id: SharedString::from(qid),
+                        label: SharedString::from(qlbl),
+                        sublabel: SharedString::from(sub),
+                        active: is_sel,
+                    });
+                }
+            }
+            let sub_line = match (selected_label.is_empty(), stream_mode.as_str()) {
+                (false, "proxy") => format!("夸克网盘 · {selected_label}"),
+                (false, "hls") => format!("夸克网盘 · {selected_label} (HLS)"),
+                (false, _) => format!("夸克网盘 · {selected_label}"),
+                (true, "proxy") => "夸克网盘 · 原画多线程预取".to_string(),
+                (true, "hls") => "夸克网盘 · 云端转码流".to_string(),
+                (true, _) => "夸克网盘 · 直连播放".to_string(),
+            };
+            let ov_w = ctrl_bg.overlay.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ov) = ov_w.upgrade() {
+                    ov.set_media_subtitle(sub_line.into());
+                    ov.set_version_choices(ModelRc::from(Rc::new(VecModel::from(q_rows))));
+                }
+            });
+
+            if resume_secs > 15.0 && resume_override.is_none() {
+                ctrl_bg.show_resume_prompt(resume_secs);
+            }
+            std::thread::sleep(Duration::from_millis(450));
+            ctrl_bg.refresh_tracks(&ctx_bg);
+            let dm_in = json!({ "title": stem, "file_name": entry_name });
             if let Ok(items) = ctx_bg.core.danmaku_auto_load(json!({ "input": dm_in })) {
                 ctrl_bg.apply_danmaku_items(&ctx_bg, items);
             }

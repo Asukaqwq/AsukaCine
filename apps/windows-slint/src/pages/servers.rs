@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use linplayer_core::LinPlayerCommands;
 use serde_json::{Value, json};
@@ -9,7 +11,9 @@ use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, 
 use crate::core::Session;
 use crate::{BatchPreviewItem, ServerItemData, ServerLineItem, win_chrome};
 
-use super::{AppCtx, home, str_field};
+use super::{AppCtx, browse, home, str_field};
+
+static QUARK_QR_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// 根据服务器名称、备注、地址与类型识别品牌，用于展示对应影视服务器图标。
 pub fn detect_server_brand(
@@ -23,6 +27,9 @@ pub fn detect_server_brand(
     if kind == "uhd" {
         return "uhd";
     }
+    if kind == "quark" {
+        return "quark";
+    }
     let hay = format!(
         "{} {} {} {}",
         name.to_lowercase(),
@@ -30,6 +37,9 @@ pub fn detect_server_brand(
         url.to_lowercase(),
         plugin_server_type.to_lowercase()
     );
+    if hay.contains("夸克") || hay.contains("quark") {
+        return "quark";
+    }
     if hay.contains("极空间")
         || hay.contains("极影视")
         || hay.contains("zspace")
@@ -202,11 +212,13 @@ fn refresh_accounts_inner(ctx: &AppCtx, allow_auto_nav: bool) {
             .map(|v| parse_accounts(&v))
             .unwrap_or_default();
 
+        let mut active_acc: Option<AccountMeta> = None;
         let mut active_name = String::new();
         let mut active_kind = "emby".to_string();
         let mut active_brand = "emby".to_string();
         for a in &accounts {
             if a.active {
+                active_acc = Some(a.clone());
                 active_name = a.name.clone();
                 active_kind = a.source_kind.clone();
                 active_brand = a.brand.clone();
@@ -219,11 +231,23 @@ fn refresh_accounts_inner(ctx: &AppCtx, allow_auto_nav: bool) {
             .map(|a| (a.server.clone(), a.icon_url.clone(), a.active))
             .collect();
 
-        let mut active_session: Option<Session> = ctx
-            .core
-            .emby_current_session(json!({}))
-            .ok()
-            .and_then(|cur| Session::from_account_json(&cur));
+        let is_active_file_browse = active_kind != "emby" && active_kind != "uhd";
+        let mut active_session: Option<Session> = if is_active_file_browse {
+            active_acc.as_ref().map(|a| Session {
+                server: a.server.clone(),
+                account_server: a.server.clone(),
+                token: String::new(),
+                user_id: a.username.clone(),
+                device_id: "linplayer-desktop".to_string(),
+                server_name: a.name.clone(),
+                source_kind: a.source_kind.clone(),
+            })
+        } else {
+            ctx.core
+                .emby_current_session(json!({}))
+                .ok()
+                .and_then(|cur| Session::from_account_json(&cur))
+        };
         if let Some(ref mut s) = active_session {
             if !active_name.is_empty() {
                 s.server_name = active_name;
@@ -234,6 +258,10 @@ fn refresh_accounts_inner(ctx: &AppCtx, allow_auto_nav: bool) {
         }
 
         let has_active = active_session.is_some();
+        let active_is_fb = active_session
+            .as_ref()
+            .map(|s| s.is_file_browse())
+            .unwrap_or(false);
         ctx.set_session(active_session);
 
         let auto_gate = allow_auto_nav && std::env::var("LP_START_ROUTE").is_err();
@@ -265,6 +293,9 @@ fn refresh_accounts_inner(ctx: &AppCtx, allow_auto_nav: bool) {
                 if !has_active && auto_gate {
                     super::set_active_route_kind("servers");
                     ui.set_current_route("servers".into());
+                } else if has_active && active_is_fb && auto_gate {
+                    super::set_active_route_kind("browse");
+                    ui.set_current_route("browse".into());
                 }
             }
         });
@@ -274,7 +305,11 @@ fn refresh_accounts_inner(ctx: &AppCtx, allow_auto_nav: bool) {
         }
 
         if has_active && auto_gate {
-            home::load(&ctx);
+            if active_is_fb {
+                browse::load_root(&ctx);
+            } else {
+                home::load(&ctx);
+            }
         }
 
         // 异步探测各台服务器连通性(区分 up / down / unknown, UI_PC.md §7.5)
@@ -518,10 +553,308 @@ pub fn select_server(ctx: &AppCtx, server_id: String) {
         .account_set_active_server(json!({ "server_id": server_id }))
     {
         Ok(_) => {
+            let accounts = ctx
+                .core
+                .account_list_accounts(json!({}))
+                .map(|v| parse_accounts(&v))
+                .unwrap_or_default();
+            let is_fb = accounts
+                .iter()
+                .find(|a| a.active)
+                .map(|a| a.source_kind != "emby" && a.source_kind != "uhd")
+                .unwrap_or(false);
             refresh_accounts(&ctx);
-            ctx.navigate("home");
+            if is_fb {
+                ctx.navigate("browse");
+            } else {
+                ctx.navigate("home");
+            }
         }
         Err(e) => ctx.toast(e.advice(), true),
+    });
+}
+
+fn decode_base64_standard(input: &str) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if clean.is_empty() || clean.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    for chunk in clean.chunks_exact(4) {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Some(out)
+}
+
+pub fn cancel_quark_qr(ctx: &AppCtx) {
+    QUARK_QR_GEN.fetch_add(1, Ordering::SeqCst);
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_quark_qr_loading(false);
+            if ui.get_quark_qr_state().as_str() == "waiting"
+                || ui.get_quark_qr_state().as_str() == "scanned"
+            {
+                ui.set_quark_qr_state("".into());
+                ui.set_quark_qr_status("已停止轮询，需要时可重新生成二维码".into());
+            }
+        }
+    });
+}
+
+pub fn start_quark_qr(ctx: &AppCtx, name: String) {
+    let qr_gen = QUARK_QR_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_quark_qr_loading(true);
+            ui.set_quark_qr_state("".into());
+            ui.set_quark_qr_status("正在向夸克认证中心获取登录二维码...".into());
+        }
+    });
+
+    let ctx_bg = ctx.clone();
+    std::thread::spawn(move || {
+        let res = ctx_bg.core.call("source.quarkQrStart", json!({}));
+        if QUARK_QR_GEN.load(Ordering::SeqCst) != qr_gen {
+            return;
+        }
+        let val = match res {
+            Ok(v) => v,
+            Err(e) => {
+                let msg = e.advice();
+                let ui_w = ctx_bg.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_w.upgrade() {
+                        ui.set_quark_qr_loading(false);
+                        ui.set_quark_qr_state("error".into());
+                        ui.set_quark_qr_status(msg.into());
+                    }
+                });
+                return;
+            }
+        };
+
+        let token = str_field(&val, "token");
+        let req_id = str_field(&val, "request_id");
+        let png_b64 = str_field(&val, "qr_png_base64");
+        let decoded = decode_base64_standard(&png_b64)
+            .and_then(|raw| image::load_from_memory(&raw).ok())
+            .map(|img| {
+                let rgba = img.to_rgba8();
+                (rgba.width(), rgba.height(), rgba.into_raw())
+            });
+
+        let Some((w, h, raw_rgba)) = decoded else {
+            let ui_w = ctx_bg.ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_w.upgrade() {
+                    ui.set_quark_qr_loading(false);
+                    ui.set_quark_qr_state("error".into());
+                    ui.set_quark_qr_status("二维码图片解码失败，请点击重试".into());
+                }
+            });
+            return;
+        };
+
+        let ui_w = ctx_bg.ui.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&raw_rgba, w, h);
+                ui.set_quark_qr_image(Image::from_rgba8(buf));
+                ui.set_quark_qr_has_image(true);
+                ui.set_quark_qr_loading(false);
+                ui.set_quark_qr_state("waiting".into());
+                ui.set_quark_qr_status("请使用手机「夸克 App」扫码并确认登录".into());
+            }
+        });
+
+        // 每 2 秒轮询一次扫码状态，最多 90 次（3 分钟）
+        for _ in 0..90 {
+            for _ in 0..20 {
+                if QUARK_QR_GEN.load(Ordering::SeqCst) != qr_gen {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if QUARK_QR_GEN.load(Ordering::SeqCst) != qr_gen {
+                return;
+            }
+            match ctx_bg.core.call(
+                "source.quarkQrPoll",
+                json!({
+                    "token": token,
+                    "request_id": req_id,
+                    "name": name,
+                }),
+            ) {
+                Ok(v) => {
+                    if QUARK_QR_GEN.load(Ordering::SeqCst) != qr_gen {
+                        return;
+                    }
+                    let st = str_field(&v, "state");
+                    let msg = str_field(&v, "message");
+                    match st.as_str() {
+                        "confirmed" => {
+                            let nick = str_field(&v, "nickname");
+                            let tip = if nick.is_empty() {
+                                "夸克网盘扫码登录成功".to_string()
+                            } else {
+                                format!("夸克网盘已挂载（{nick}）")
+                            };
+                            let ui_ok = ctx_bg.ui.clone();
+                            let tip_ui = tip.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = ui_ok.upgrade() {
+                                    ui.set_quark_qr_state("confirmed".into());
+                                    ui.set_quark_qr_status(tip_ui.into());
+                                }
+                            });
+                            ctx_bg.toast(tip, false);
+                            refresh_accounts(&ctx_bg);
+                            ctx_bg.navigate("browse");
+                            return;
+                        }
+                        "expired" => {
+                            let ui_exp = ctx_bg.ui.clone();
+                            let m = if msg.is_empty() {
+                                "二维码已过期，请点击刷新".to_string()
+                            } else {
+                                msg
+                            };
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = ui_exp.upgrade() {
+                                    ui.set_quark_qr_state("expired".into());
+                                    ui.set_quark_qr_status(m.into());
+                                }
+                            });
+                            return;
+                        }
+                        "scanned" => {
+                            let ui_sc = ctx_bg.ui.clone();
+                            let m = if msg.is_empty() {
+                                "已扫码，请在手机夸克 App 点击确认登录".to_string()
+                            } else {
+                                msg
+                            };
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = ui_sc.upgrade() {
+                                    ui.set_quark_qr_state("scanned".into());
+                                    ui.set_quark_qr_status(m.into());
+                                }
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                Err(e) => {
+                    if QUARK_QR_GEN.load(Ordering::SeqCst) != qr_gen {
+                        return;
+                    }
+                    let msg = e.advice();
+                    let ui_err = ctx_bg.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_err.upgrade() {
+                            ui.set_quark_qr_state("error".into());
+                            ui.set_quark_qr_status(msg.into());
+                        }
+                    });
+                    return;
+                }
+            }
+        }
+        if QUARK_QR_GEN.load(Ordering::SeqCst) == qr_gen {
+            let ui_to = ctx_bg.ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_to.upgrade() {
+                    ui.set_quark_qr_state("expired".into());
+                    ui.set_quark_qr_status("二维码已超时，请点击刷新".into());
+                }
+            });
+        }
+    });
+}
+
+pub fn add_quark_cookie(ctx: &AppCtx, name: String, cookie: String) {
+    cancel_quark_qr(ctx);
+    let ck = cookie.trim().to_string();
+    if ck.is_empty() {
+        ctx.toast("请粘贴夸克 Cookie", true);
+        return;
+    }
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_servers_busy(true);
+            ui.set_servers_status("正在验证夸克网盘 Cookie...".into());
+        }
+    });
+    let ctx_bg = ctx.clone();
+    std::thread::spawn(move || {
+        let res = ctx_bg.core.source_login(json!({
+            "kind": "quark",
+            "base_url": "",
+            "username": "",
+            "password": "",
+            "cookie": ck,
+            "name": name.trim(),
+        }));
+        match res {
+            Ok(v) => {
+                let nick = str_field(&v, "username");
+                let tip = if nick.is_empty() || nick.eq_ignore_ascii_case("quark") {
+                    "已挂载夸克网盘".to_string()
+                } else {
+                    format!("已挂载夸克网盘（{nick}）")
+                };
+                let ui_ok = ctx_bg.ui.clone();
+                let tip_ui = tip.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_ok.upgrade() {
+                        ui.set_servers_busy(false);
+                        ui.set_servers_status(tip_ui.into());
+                    }
+                });
+                ctx_bg.toast(tip, false);
+                refresh_accounts(&ctx_bg);
+                ctx_bg.navigate("browse");
+            }
+            Err(e) => {
+                let msg = e.advice();
+                let ui_err = ctx_bg.ui.clone();
+                let msg2 = msg.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_err.upgrade() {
+                        ui.set_servers_busy(false);
+                        ui.set_servers_status(msg2.into());
+                    }
+                });
+                ctx_bg.toast(msg, true);
+            }
+        }
     });
 }
 
@@ -1064,6 +1397,10 @@ mod tests {
         assert_eq!(
             detect_server_brand("任意服", "", "https://uhd.example.com", "uhd", ""),
             "uhd"
+        );
+        assert_eq!(
+            detect_server_brand("夸克网盘", "", "Quark", "quark", ""),
+            "quark"
         );
     }
 }

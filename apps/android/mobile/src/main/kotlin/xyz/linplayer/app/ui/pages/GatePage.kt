@@ -1,5 +1,9 @@
 package xyz.linplayer.app.ui.pages
 
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,8 +15,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -22,10 +29,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -74,6 +90,18 @@ fun GatePage(onDone: suspend () -> Unit, embedded: Boolean = false) {
     var pluginForms by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     /** null = Emby;否则是选中的插件服务器类型。 */
     var kind by remember { mutableStateOf<JsonObject?>(null) }
+    /** true = 内置夸克网盘直挂模式（支持扫码 + 粘贴 Cookie）。 */
+    var quarkSelected by remember { mutableStateOf(false) }
+    var quarkMode by remember { mutableStateOf(0) } // 0 = 扫码, 1 = Cookie
+    var quarkName by remember { mutableStateOf("") }
+    var quarkCookie by remember { mutableStateOf("") }
+    var quarkQrBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var quarkQrToken by remember { mutableStateOf<String?>(null) }
+    var quarkQrReqId by remember { mutableStateOf<String?>(null) }
+    var quarkQrState by remember { mutableStateOf("") }
+    var quarkQrStatus by remember { mutableStateOf("") }
+    var quarkQrBusy by remember { mutableStateOf(false) }
+    var quarkQrReload by remember { mutableStateOf(0) }
     val pluginValues = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
     /* 多行字段的「从文件读入」:插件读不到本地文件(宿主不给它 file://),
        所以导入一份 vod.json / m3u 只能是壳把文件读出来填进输入框。
@@ -113,6 +141,80 @@ fun GatePage(onDone: suspend () -> Unit, embedded: Boolean = false) {
     // 打开就把光标放进第一个要填的框:这一屏只有一件事可做,
     // 还要用户先点一下输入框,那一下点击是白让人做的
     LaunchedEffect(Unit) { focus.requestFocus() }
+
+    // 夸克扫码会话拉取 + 每 2 秒轮询（离开该 Tab 或关闭页面自动随协程取消，零后台浪费）
+    LaunchedEffect(quarkSelected, quarkMode, quarkQrReload) {
+        if (!quarkSelected || quarkMode != 0) return@LaunchedEffect
+        quarkQrBusy = true
+        quarkQrState = ""
+        quarkQrStatus = "正在生成夸克登录二维码..."
+        quarkQrBitmap = null
+        quarkQrToken = null
+        quarkQrReqId = null
+        val started = runCatching { app.call("source.quarkQrStart") }.getOrElse { e ->
+            quarkQrBusy = false
+            quarkQrState = "error"
+            quarkQrStatus = (e as? CoreException)?.advice ?: (e.message ?: "获取二维码失败")
+            return@LaunchedEffect
+        }.obj()
+        val tok = started.str("token").orEmpty()
+        val reqId = started.str("request_id").orEmpty()
+        val pngB64 = started.str("qr_png_base64").orEmpty()
+        val bmp = runCatching {
+            val raw = Base64.decode(pngB64, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(raw, 0, raw.size)?.asImageBitmap()
+        }.getOrNull()
+        quarkQrBusy = false
+        if (tok.isEmpty() || reqId.isEmpty() || bmp == null) {
+            quarkQrState = "error"
+            quarkQrStatus = "二维码解码失败，请点击刷新"
+            return@LaunchedEffect
+        }
+        quarkQrBitmap = bmp
+        quarkQrToken = tok
+        quarkQrReqId = reqId
+        quarkQrState = "waiting"
+        quarkQrStatus = "请用另一台设备夸克 App 扫码，或截图后在夸克 App 扫一扫导入"
+
+        repeat(90) {
+            delay(2_000)
+            val polled = runCatching {
+                app.call("source.quarkQrPoll", JsonObject(mapOf(
+                    "token" to JsonPrimitive(tok),
+                    "request_id" to JsonPrimitive(reqId),
+                    "name" to JsonPrimitive(quarkName.trim()),
+                )))
+            }.getOrElse { e ->
+                quarkQrState = "error"
+                quarkQrStatus = (e as? CoreException)?.advice ?: (e.message ?: "扫码状态查询失败")
+                return@LaunchedEffect
+            }.obj()
+            val st = polled.str("state").orEmpty()
+            val msg = polled.str("message").orEmpty()
+            when (st) {
+                "confirmed" -> {
+                    quarkQrState = "confirmed"
+                    val nick = polled.str("nickname").orEmpty()
+                    val tip = if (nick.isNotEmpty()) "夸克网盘已挂载（$nick）" else "夸克网盘扫码登录成功"
+                    quarkQrStatus = tip
+                    app.toast(tip, xyz.linplayer.app.data.ToastKind.Ok)
+                    onDone()
+                    return@LaunchedEffect
+                }
+                "expired" -> {
+                    quarkQrState = "expired"
+                    quarkQrStatus = msg.ifEmpty { "二维码已过期，请点击刷新" }
+                    return@LaunchedEffect
+                }
+                "scanned" -> {
+                    quarkQrState = "scanned"
+                    quarkQrStatus = msg.ifEmpty { "已扫码，请在夸克 App 点击确认登录" }
+                }
+            }
+        }
+        quarkQrState = "expired"
+        quarkQrStatus = "二维码已超时，请点击刷新"
+    }
 
     // 真机自检:`am start ... -e lp_login "<地址>|<用户>|<密码>"` 直接填好并点登录
     LaunchedEffect(Unit) {
@@ -158,14 +260,136 @@ fun GatePage(onDone: suspend () -> Unit, embedded: Boolean = false) {
     val body = @Composable {
         Column(Modifier.fillMaxWidth().imePadding()) {
             H1("连接到你的媒体服务器")
-            if (pluginForms.isNotEmpty()) {
-                Spacer(Modifier.height(Sp.x10))
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Sp.x6)) {
-                    xyz.linplayer.app.ui.components.ToneChip("Emby", on = kind == null) { kind = null }
-                    pluginForms.forEach { f -> xyz.linplayer.app.ui.components.ToneChip(f.str("label") ?: "", on = kind == f) { kind = f; pluginValues.clear() } }
+            Spacer(Modifier.height(Sp.x10))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Sp.x6)) {
+                xyz.linplayer.app.ui.components.ToneChip("Emby", on = !quarkSelected && kind == null) {
+                    quarkSelected = false
+                    kind = null
+                    hint = null
+                }
+                xyz.linplayer.app.ui.components.ToneChip("夸克网盘", on = quarkSelected) {
+                    quarkSelected = true
+                    kind = null
+                    hint = null
+                }
+                pluginForms.forEach { f ->
+                    xyz.linplayer.app.ui.components.ToneChip(f.str("label") ?: "", on = !quarkSelected && kind == f) {
+                        quarkSelected = false
+                        kind = f
+                        pluginValues.clear()
+                        hint = null
+                    }
                 }
             }
             Spacer(Modifier.height(Sp.x6))
+            if (quarkSelected) {
+                Dim2("直挂夸克网盘目录，不刮削、零中转；支持原画多线程预取与云端转码热切。")
+                Spacer(Modifier.height(Sp.x12))
+                Row(horizontalArrangement = Arrangement.spacedBy(Sp.x8)) {
+                    xyz.linplayer.app.ui.components.ToneChip("夸克 App 扫码", on = quarkMode == 0) {
+                        quarkMode = 0
+                        hint = null
+                    }
+                    xyz.linplayer.app.ui.components.ToneChip("粘贴 Cookie", on = quarkMode == 1) {
+                        quarkMode = 1
+                        hint = null
+                    }
+                }
+                Spacer(Modifier.height(Sp.x16))
+                if (quarkMode == 0) {
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(
+                            Modifier.size(210.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White)
+                                .padding(10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val bmp = quarkQrBitmap
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp,
+                                    contentDescription = "夸克登录二维码",
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Fit,
+                                )
+                            } else {
+                                Text(
+                                    if (quarkQrBusy) "正在生成二维码..." else "点击下方刷新二维码",
+                                    color = Color(0xFF52525B),
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                            if (quarkQrState == "expired") {
+                                Box(
+                                    Modifier.fillMaxSize()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.Black.copy(alpha = 0.68f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        "二维码已过期\n点击下方刷新",
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(Sp.x12))
+                        if (quarkQrStatus.isNotEmpty()) {
+                            Dim2(quarkQrStatus)
+                            Spacer(Modifier.height(Sp.x12))
+                        }
+                        LpField(quarkName, { quarkName = it }, "留空默认显示：夸克网盘", label = "显示名称（可选）")
+                        Spacer(Modifier.height(Sp.x12))
+                        LpButton(
+                            if (quarkQrBusy) "正在生成..." else "刷新二维码",
+                            { quarkQrReload++ },
+                            Modifier.fillMaxWidth(),
+                            loading = quarkQrBusy,
+                        )
+                    }
+                } else {
+                    Dim2("在浏览器登录 pan.quark.cn，复制请求头中的 Cookie 粘贴到下方（仅保存在本机配置）。")
+                    Spacer(Modifier.height(Sp.x12))
+                    LpField(quarkCookie, { quarkCookie = it }, "__pus=...; __puus=...; __uid=...", label = "夸克 Cookie", lines = 4)
+                    Spacer(Modifier.height(Sp.x12))
+                    LpField(quarkName, { quarkName = it }, "留空默认显示：夸克网盘", label = "显示名称（可选）")
+                    hint?.let { Spacer(Modifier.height(Sp.x12)); Dim2(it) }
+                    Spacer(Modifier.height(Sp.x16))
+                    LpButton("验证并挂载夸克网盘", {
+                        keyboard?.hide()
+                        val ck = quarkCookie.trim()
+                        if (ck.isEmpty()) {
+                            hint = "请粘贴夸克 Cookie"
+                            return@LpButton
+                        }
+                        run {
+                            val r = app.call("source.login", JsonObject(mapOf(
+                                "kind" to JsonPrimitive("quark"),
+                                "base_url" to JsonPrimitive(""),
+                                "username" to JsonPrimitive(""),
+                                "password" to JsonPrimitive(""),
+                                "cookie" to JsonPrimitive(ck),
+                                "name" to JsonPrimitive(quarkName.trim()),
+                            ))).obj()
+                            val nick = r.str("username").orEmpty()
+                            val tip = if (nick.isNotEmpty() && !nick.equals("quark", ignoreCase = true)) {
+                                "已挂载夸克网盘（$nick）"
+                            } else "已挂载夸克网盘"
+                            app.toast(tip, xyz.linplayer.app.data.ToastKind.Ok)
+                            onDone()
+                        }
+                    }, Modifier.fillMaxWidth(), loading = busy)
+                }
+                return@Column
+            }
             val pk = kind
             if (pk != null) {
                 Dim2("由插件「${pk.str("plugin_name") ?: ""}」提供。")

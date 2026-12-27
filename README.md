@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v1.0.0-E63946?style=flat" alt="Version">
+  <img src="https://img.shields.io/badge/Version-v1.1.0-E63946?style=flat" alt="Version">
   <img src="https://img.shields.io/badge/Windows-x64%20Native-0078D4?style=flat" alt="Windows">
   <img src="https://img.shields.io/badge/Android-arm64--v8a-3DDC84?style=flat" alt="Android">
   <img src="https://img.shields.io/badge/Telemetry-Zero-16A34A?style=flat" alt="Zero Telemetry">
@@ -33,9 +33,10 @@
 - **细腻物理微动效**：顶栏、分段器、开关、收藏反馈、播放/暂停形变与跳过胶囊均采用克制的弹簧微动效，桌面端与移动端体验统一。
 - **多源影视信息展示**：行内呈现 IMDb、Trakt、烂番茄、爆米花、TMDB、MAL 评分，自动补全剧集简介、分集剧照与演职员信息；Android 平板横屏提供独立侧边导航与双栏布局。
 
-### 多平台媒体源管理
-- **广泛兼容**：原生支持 **Emby**、**极空间（极影视）**、**Jellyfin**、**Plex**、**飞牛影视（fnOS）**、**UHD** 以及本地文件夹直播与拖入播放。
-- **品牌识别与多线路切换**：顶栏快切面板与服务器列表自动识别平台品牌图标（支持上传自定义图标），支持多线路延迟测速、故障切换、跨服聚合搜索与隐藏指定媒体库。
+### 多平台媒体源管理与网盘直挂
+- **广泛兼容**：原生支持 **Emby**、**极空间（极影视）**、**Jellyfin**、**Plex**、**飞牛影视（fnOS）**、**UHD**、**夸克网盘直连挂载**以及本地文件夹直播与拖入播放。
+- **夸克网盘原生直连**：支持 **夸克 App 扫码登录** 与 **粘贴 Cookie 登录**（会话动态令牌自动轮换持久），按需列目录自然序浏览与全盘搜索（不扫盘、不刮削）；提供 **原画直链（本地多线程 Range 预取 + 短链自动续期）** 与 **云端转码流（4K / 2K / 1080P / 720P）** 播中一键热切，支持同目录合集连播、同名外挂字幕自动加载与本地断点续播。
+- **品牌识别与多线路切换**：顶栏快切面板与服务器列表自动识别平台品牌图标（含极空间、夸克网盘等官方图标，并支持上传自定义图标），支持多线路延迟测速、故障切换、跨服聚合搜索与隐藏指定媒体库。
 
 ### 高画质与实时补帧引擎
 - **Windows 桌面端**：
@@ -72,7 +73,7 @@
 
 ```text
 AsukaCine
-├── core/                  # Go 共享核心（Emby/UHD 客户端、流预读、跳过识别、配置与备份）
+├── core/                  # Go 共享核心（Emby/UHD/夸克网盘后端、多线程流预读、跳过识别、配置与备份）
 ├── bindings/              # Rust / Kotlin 跨语言命令绑定
 ├── apps/windows-slint/    # Windows 原生桌面客户端（Rust + Slint + libmpv + VapourSynth）
 ├── apps/android/          # Android 手机 / 平板 / TV 原生客户端（Kotlin + Compose + libmpv/FXFG）

@@ -1,7 +1,15 @@
 package xyz.linplayer.app.ui.pages
 
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -9,25 +17,48 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.NavController
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import xyz.linplayer.app.data.Account
 import xyz.linplayer.app.data.Block
+import xyz.linplayer.app.data.Item
 import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.ToastKind
 import xyz.linplayer.app.data.arr
@@ -42,100 +73,257 @@ import xyz.linplayer.app.ui.components.Dim3
 import xyz.linplayer.app.ui.components.EmptyState
 import xyz.linplayer.app.ui.components.ErrorState
 import xyz.linplayer.app.ui.components.Hairline
+import xyz.linplayer.app.ui.components.LocalTabClearance
 import xyz.linplayer.app.ui.components.LpButton
 import xyz.linplayer.app.ui.components.LpDialog
 import xyz.linplayer.app.ui.components.LpField
 import xyz.linplayer.app.ui.components.LpIconButton
+import xyz.linplayer.app.ui.components.LpMenu
+import xyz.linplayer.app.ui.components.LpMenuItem
 import xyz.linplayer.app.ui.components.LpScaffold
 import xyz.linplayer.app.ui.components.OptRow
 import xyz.linplayer.app.ui.components.Skeleton
+import xyz.linplayer.app.ui.components.ToneChip
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.rememberScrolled
+import xyz.linplayer.app.ui.theme.Dim
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpIcons
+import xyz.linplayer.app.ui.theme.LpR as R
 import xyz.linplayer.app.ui.theme.Sp
 
+/** 网盘/文件源本地断点续播与默认流偏好存储（按 fid 本地持久化，零网络开销）。 */
+object SourceProgressStore {
+    private const val PREF_NAME = "asukacine_source_progress"
+    private const val KEY_QUALITY_PREF = "_quark_quality_pref"
+
+    fun getProgress(ctx: Context, key: String): Double {
+        if (key.isBlank()) return 0.0
+        val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return prefs.getFloat("p:$key", 0f).toDouble().coerceAtLeast(0.0)
+    }
+
+    fun saveProgress(ctx: Context, key: String, posSecs: Double, durSecs: Double = 0.0, finished: Boolean = false) {
+        if (key.isBlank()) return
+        val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val reset = finished || (durSecs > 30.0 && posSecs / durSecs >= 0.92)
+        if (reset || posSecs < 5.0) {
+            prefs.edit().remove("p:$key").apply()
+        } else {
+            prefs.edit().putFloat("p:$key", posSecs.toFloat()).apply()
+        }
+    }
+
+    fun getQualityPref(ctx: Context): String {
+        val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val v = prefs.getString(KEY_QUALITY_PREF, "original") ?: "original"
+        return if (v == "transcode") "transcode" else "original"
+    }
+
+    fun setQualityPref(ctx: Context, mode: String) {
+        val clean = if (mode == "transcode") "transcode" else "original"
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_QUALITY_PREF, clean).apply()
+    }
+}
+
+data class SourceEntryMeta(
+    val id: String,
+    val name: String,
+    val isDir: Boolean,
+    val isVideo: Boolean,
+    val size: Long?,
+    val raw: JsonElement?,
+)
+
+/** 同目录视频列表与元数据内存交接箱（供 BrowsePage → PlayerPage 支持上下集、选集抽屉与同目录字幕）。 */
+object SourceBrowseQueue {
+    @Volatile var serverId: String = ""
+    @Volatile var kind: String = ""
+    @Volatile var qualityPref: String = "original"
+    @Volatile var siblings: List<SourceEntryMeta> = emptyList()
+    @Volatile var rawById: Map<String, JsonElement> = emptyMap()
+
+    fun set(serverId: String, kind: String, qualityPref: String, videos: List<SourceEntryMeta>) {
+        this.serverId = serverId
+        this.kind = kind
+        this.qualityPref = qualityPref
+        this.siblings = videos
+        this.rawById = videos.mapNotNull { e -> e.raw?.let { e.id to it } }.toMap()
+    }
+
+    fun toItems(): List<Item> = siblings.mapIndexed { idx, e ->
+        Item(
+            id = e.id,
+            name = e.name,
+            type = "Episode",
+            seasonNo = 1L,
+            episodeNo = (idx + 1).toLong(),
+        )
+    }
+}
+
+private fun formatFileSize(bytes: Long?): String {
+    if (bytes == null || bytes <= 0L) return ""
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    val b = bytes.toDouble()
+    return when {
+        b >= gb -> "%.2f GB".format(b / gb)
+        b >= mb -> "%.1f MB".format(b / mb)
+        b >= kb -> "%.0f KB".format(b / kb)
+        else -> "$bytes B"
+    }
+}
+
+private fun formatProgressHms(secs: Double): String {
+    val s = secs.toLong().coerceAtLeast(0L)
+    val h = s / 3600
+    val m = (s % 3600) / 60
+    val sec = s % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%02d:%02d".format(m, sec)
+}
+
 /**
- * 文件浏览(U1.10)。
+ * 网盘 / 文件浏览页（支持夸克网盘直挂与本机文件夹）。
  *
- * ★ 列表行不是网格 —— **文件名比缩略图重要**。
- * ★ `source.listDir` 是**流式**的,边列边出。
- * ★ 起播必须走宿主统一的起播入口(导航到播放页),**本页不许自己 `player.play`**。
- *   教训:曾经绕开统一入口自己起播,结果「有声音、没画面、还关不掉」。
- *
- * ☠☠ **这一页没有「根目录」这个概念**【用户定 2026-09-06】。
- *   上一版一进来就往 `source.listDir` 发一条空 `dir_id`,面包屑写死「根目录」——
- *   而当前活跃账号是 Emby 时核心层根本没有文件源,回的是
- *   「当前没有已登录的文件源」,界面上就成了那句莫名其妙的「根目录浏览失败」。
- *   用户既没选过文件夹,也没被问过要选哪个。
- *   现在的口径:**先让用户添加一个本机文件夹**,添加完那个文件夹**就是**起点,
- *   面包屑第一格写它的名字。
+ * - `homeMode = true`：当前活跃账号是夸克网盘等文件源时直接作为「首页」呈现，
+ *   顶部保留与 Emby 首页一致的服务器快切胶囊（含夸克官方图标），可一键切回极影视/Emby。
+ * - `homeMode = false`：独立路由 `Route.Browse` 推入，带返回箭头。
  */
 @Composable
-fun BrowsePage(nav: NavController) {
+fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
     val ctx = LocalContext.current
+    val tabClearance = LocalTabClearance.current
 
-    data class Entry(val id: String, val name: String, val isDir: Boolean,
-                     val size: Long?)
-
-    /** 当前生效的文件源(null = 还没添加,或者当前活跃的是 Emby)。 */
     var source by remember { mutableStateOf<JsonObject?>(null) }
-    /** 账号表里已有的本机文件夹。有但没生效时给一颗「切过去」。 */
-    var localSources by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var allAccounts by remember { mutableStateOf<List<Account>>(emptyList()) }
+    var browseSources by remember { mutableStateOf<List<Account>>(emptyList()) }
     var stack by remember { mutableStateOf<List<Pair<String?, String>>>(emptyList()) }
-    var entries by remember { mutableStateOf<List<Entry>>(emptyList()) }
+    var entries by remember { mutableStateOf<List<SourceEntryMeta>>(emptyList()) }
     var state by remember { mutableStateOf<Block<Unit>>(Block.Loading) }
     var adding by remember { mutableStateOf(false) }
-    var reload by remember { mutableStateOf(0) }
+    var reload by remember { mutableIntStateOf(0) }
+    var progressTick by remember { mutableIntStateOf(0) }
 
-    // 谁是当前文件源 + 账号表里还有哪些本机文件夹
-    LaunchedEffect(reload) {
-        source = runCatching { app.call("source.currentSource") }.getOrNull().obj()
-        localSources = runCatching { app.call("account.listAccounts") }.getOrNull().arr()
-            .mapNotNull { e ->
-                val o = e.obj() ?: return@mapNotNull null
-                // 字段名是 source_kind。原来还并了一句 `o.str("kind")`,
-                // 而核心层从来不发 kind —— 那半句恒真,是个假的保险
-                if (o.str("source_kind") != "local") return@mapNotNull null
-                val id = o.str("server") ?: return@mapNotNull null
-                id to (o.str("name")?.takeIf { it.isNotBlank() } ?: folderName(id))
-            }
-        // 起点就是那个文件夹本身,不叫「根目录」
-        val cur = source?.takeIf { it.bool("active") && !it.str("server_id").isNullOrBlank() }
-        source = cur
-        stack = if (cur == null) emptyList()
-        else listOf(null to (cur.str("server_name")?.takeIf { it.isNotBlank() }
-            ?: folderName(cur.str("server_id") ?: "")))
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchInput by remember { mutableStateOf("") }
+    var activeSearch by remember { mutableStateOf("") }
+    var qualityPref by remember { mutableStateOf(SourceProgressStore.getQualityPref(ctx)) }
+
+    var pickServer by remember { mutableStateOf(false) }
+    var chipH by remember { mutableIntStateOf(0) }
+    var switchingServer by remember { mutableStateOf(false) }
+
+    val accVer by app.accountsVersion.collectAsState()
+
+    // 从播放页返回时刷新本地断点标签
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, ev ->
+            if (ev == Lifecycle.Event.ON_RESUME) progressTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    LaunchedEffect(stack, reload) {
-        if (stack.isEmpty()) { state = Block.Ok(Unit); return@LaunchedEffect }
-        state = Block.Loading; entries = emptyList()
-        val dir = stack.last().first
-        /* ☠ 这里原来还挂着一个 `onPartial`(「边列边出」),而**核心层这条命令
-           一次 partial 都不发** —— 那段回调从上线起没跑过一次,靠的一直是下面
-           这条兜底。留着它只会让人以为大目录是增量出的。真要做增量,
-           得先让 core/sourcecmd 用 bus.Partial 发,再把它加回来。 */
+    LaunchedEffect(reload, accVer) {
+        val cur = runCatching { app.call("source.currentSource") }.getOrNull().obj()
+            ?.takeIf { it.bool("active") && !it.str("server_id").isNullOrBlank() }
+        val accs = Account.list(runCatching { app.call("account.listAccounts") }.getOrNull())
+        allAccounts = accs
+        browseSources = accs.filter {
+            it.plugin == null && it.kind.orEmpty().lowercase().let { k -> k == "quark" || k == "local" }
+        }
+        val prevServerId = source.str("server_id")
+        val nextServerId = cur.str("server_id")
+        source = cur
+        if (cur == null) {
+            stack = emptyList()
+            activeSearch = ""
+            searchInput = ""
+            searchOpen = false
+        } else if (stack.isEmpty() || prevServerId != nextServerId) {
+            val rootLabel = if (cur.str("source_kind") == "quark") "全部文件"
+            else cur.str("server_name")?.takeIf { it.isNotBlank() } ?: folderName(nextServerId ?: "")
+            stack = listOf(null to rootLabel)
+            activeSearch = ""
+            searchInput = ""
+        }
+    }
+
+    val curServerId = source.str("server_id").orEmpty()
+    val curSourceKind = source.str("source_kind").orEmpty()
+    val isQuark = curSourceKind == "quark"
+    val activeAccount = allAccounts.firstOrNull { it.isActive } ?: allAccounts.firstOrNull { it.id == curServerId }
+
+    LaunchedEffect(curServerId, stack, activeSearch, reload) {
+        if (stack.isEmpty() || curServerId.isEmpty()) {
+            state = Block.Ok(Unit)
+            entries = emptyList()
+            return@LaunchedEffect
+        }
+        state = Block.Loading
+        entries = emptyList()
         val r = runCatching {
-            app.call("source.listDir", dir?.let { args("dir_id" to it) })
+            if (activeSearch.isNotBlank()) {
+                app.call("source.search", args("server_id" to curServerId, "query" to activeSearch))
+            } else {
+                val dir = stack.last().first
+                val a = buildMap<String, Any> {
+                    put("server_id", curServerId)
+                    if (dir != null) put("dir_id", dir)
+                }
+                app.call("source.listDir", args(*a.toList().toTypedArray()))
+            }
         }
         state = r.fold({ v ->
             entries = v.arr().mapNotNull { e ->
                 val o = e.obj() ?: return@mapNotNull null
-                Entry(o.str("id") ?: return@mapNotNull null, o.str("name") ?: "",
-                    o.bool("is_dir"), o.long("size"))
+                val id = o.str("id") ?: return@mapNotNull null
+                SourceEntryMeta(
+                    id = id,
+                    name = o.str("name") ?: "",
+                    isDir = o.bool("is_dir"),
+                    isVideo = o.bool("is_video"),
+                    size = o.long("size"),
+                    raw = o["raw"],
+                )
             }
             Block.Ok(Unit)
         }, { e ->
             val ce = e as? xyz.linplayer.app.core.CoreException
-            Block.Fail(ce?.code ?: "E_INTERNAL", ce?.advice ?: (e.message ?: "这个文件夹打不开"))
+            Block.Fail(ce?.code ?: "E_INTERNAL", ce?.advice ?: (e.message ?: "无法读取目录"))
         })
     }
 
-    /** 添加一个本机文件夹:核心层把它当成一个源(`kind=local`),之后走和别的源一样的链路。 */
+    val canGoUp = activeSearch.isNotBlank() || stack.size > 1
+    val goUp: () -> Unit = {
+        if (activeSearch.isNotBlank()) {
+            activeSearch = ""
+            searchInput = ""
+            searchOpen = false
+        } else if (stack.size > 1) {
+            stack = stack.dropLast(1)
+        }
+    }
+    BackHandler(enabled = canGoUp) { goUp() }
+
+    val openVideo: (SourceEntryMeta) -> Unit = { e ->
+        val videos = entries.filter { !it.isDir && it.isVideo }
+        SourceBrowseQueue.set(curServerId, curSourceKind, qualityPref, videos)
+        val fileSrcJson = JsonObject(mapOf(
+            "server_id" to JsonPrimitive(curServerId),
+            "quality_id" to JsonPrimitive(qualityPref),
+            "kind" to JsonPrimitive(curSourceKind),
+        )).toString()
+        nav.navigate(Route.Player(e.id, e.name, fileSrc = fileSrcJson))
+    }
+
     val addFolder: (String) -> Unit = { raw ->
         val path = raw.trim()
         scope.launch {
@@ -150,101 +338,377 @@ fun BrowsePage(nav: NavController) {
         }
     }
 
-    LpScaffold(
-        stack.lastOrNull()?.second ?: "本机文件夹", subtitle = "文件浏览",
-        onBack = { if (stack.size > 1) stack = stack.dropLast(1) else nav.popBackStack() },
-        scrolled = rememberScrolled(list),
-        actions = {
-            if (stack.isNotEmpty()) LpIconButton(LpIcons.plus, "添加文件夹") { adding = true }
-        },
-    ) { pad ->
+    val contentBody: @Composable (PaddingValues) -> Unit = { pad ->
         val st = state
-        when {
-            // 还没有文件源:这不是错误,是「还没开始」
-            stack.isEmpty() -> Column(
-                Modifier.fillMaxSize().padding(pad).padding(horizontal = Sp.x16),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                EmptyState(
-                    "还没有添加本机文件夹",
-                    "选一个装着影片的文件夹,它会像一台服务器那样出现在列表里,之后就能直接浏览和播放。",
-                    LpIcons.folder, "添加文件夹", onAction = { adding = true },
-                )
-                /* 已经添加过、只是当前活跃的是 Emby:给一颗切过去的键。
-                   不给的话用户得自己绕回服务器页,而他刚点的就是「文件浏览」。 */
-                if (localSources.isNotEmpty()) {
-                    Spacer(Modifier.height(Sp.x20))
-                    Dim3("已添加的文件夹(点一下切过去)")
-                    Spacer(Modifier.height(Sp.x6))
-                    localSources.forEach { entry ->
-                        OptRow(entry.second, sub = entry.first, onClick = {
-                            scope.launch {
-                                runCatching {
-                                    app.call("account.setActiveServer", args("server_id" to entry.first))
-                                }.onSuccess { app.refreshSession(); reload++ }
-                                    .onFailure { app.report(it) }
-                            }
+        val c = Lp.colors
+        val bottomPad = pad.calculateBottomPadding() + if (homeMode) tabClearance else Sp.x16
+
+        Column(
+            Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()),
+        ) {
+            if (stack.isNotEmpty()) {
+                // 搜索栏（展开时）
+                if (searchOpen) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = Sp.x16, vertical = Sp.x6),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            LpField(searchInput, { searchInput = it }, "搜索网盘文件名...")
+                        }
+                        LpButton("搜索", {
+                            val q = searchInput.trim()
+                            activeSearch = q
                         })
-                    }
-                }
-            }
-
-            st is Block.Loading -> Column(Modifier.padding(pad).padding(Sp.x16)) {
-                repeat(6) { Skeleton(Modifier.fillMaxWidth().height(48.dp)); Spacer(Modifier.height(Sp.x8)) }
-            }
-
-            st is Block.Fail -> if (!st.isSilent) ErrorState(st.message, { reload++ })
-
-            entries.isEmpty() -> EmptyState(
-                // 空目录就说**空目录**,不要说「加载失败」
-                "这个文件夹是空的", "里面没有影片,也没有子文件夹。", LpIcons.folder,
-            )
-
-            else -> LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
-                items(entries, key = { it.id }) { e ->
-                    Row(Modifier.fillMaxWidth().pressable({
-                        if (e.isDir) stack = stack + (e.id to e.name)
-                        else nav.navigate(Route.Player(e.id, e.name))
-                    }).padding(horizontal = Sp.x16, vertical = Sp.x12),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Icon(if (e.isDir) LpIcons.folder else LpIcons.file, null,
-                            Modifier.size(20.dp), tint = Lp.colors.fg2)
-                        Spacer(Modifier.padding(horizontal = Sp.x6))
-                        Column(Modifier.weight(1f)) {
-                            Body(e.name, maxLines = 2)
-                            // 修改时间**核心层不发**(source.Entry 里没有这个字段),
-                            // 原来那一格是恒空的 —— 摆着不生效的东西比没有更糟
-                            e.size?.let {
-                                Dim3("%.1f MB".format(it / 1024.0 / 1024.0),
-                                    Modifier.padding(top = Sp.x2))
-                            }
+                        if (activeSearch.isNotBlank()) {
+                            LpButton("清除", {
+                                activeSearch = ""
+                                searchInput = ""
+                                searchOpen = false
+                            }, kind = BtnKind.Secondary)
                         }
                     }
-                    Hairline(Modifier.padding(start = Sp.x48))
+                }
+
+                // 夸克专属默认流模式切换 + 面包屑
+                if (isQuark) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = Sp.x16, vertical = Sp.x4),
+                        horizontalArrangement = Arrangement.spacedBy(Sp.x8),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ToneChip("原画多线程", on = qualityPref == "original") {
+                            qualityPref = "original"
+                            SourceProgressStore.setQualityPref(ctx, "original")
+                            app.toast("默认优先原画多线程预取", ToastKind.Info)
+                        }
+                        ToneChip("云端转码优先", on = qualityPref == "transcode") {
+                            qualityPref = "transcode"
+                            SourceProgressStore.setQualityPref(ctx, "transcode")
+                            app.toast("默认优先云端转码流（起播快）", ToastKind.Info)
+                        }
+                    }
+                }
+
+                // 面包屑路径条
+                Row(
+                    Modifier.fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = Sp.x16, vertical = Sp.x6),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Sp.x6),
+                ) {
+                    if (canGoUp) {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(R.pill))
+                                .background(c.fg.copy(alpha = 0.08f))
+                                .pressable(goUp)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text("← 上级", color = c.fg, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    stack.forEachIndexed { idx, (_, label) ->
+                        if (idx > 0) Text("/", color = c.fg3, fontSize = 12.sp)
+                        val isLast = idx == stack.lastIndex && activeSearch.isBlank()
+                        Box(
+                            Modifier.clip(RoundedCornerShape(8.dp))
+                                .background(if (isLast) c.fg.copy(alpha = 0.10f) else Color.Transparent)
+                                .pressable({
+                                    activeSearch = ""
+                                    searchInput = ""
+                                    stack = stack.take(idx + 1)
+                                })
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                label,
+                                color = if (isLast) c.fg else c.fg2,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (activeSearch.isNotBlank()) {
+                        Text("/", color = c.fg3, fontSize = 12.sp)
+                        Text(
+                            "搜索「$activeSearch」",
+                            color = c.acc,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Hairline()
+            }
+
+            when {
+                stack.isEmpty() -> Column(
+                    Modifier.fillMaxSize().padding(horizontal = Sp.x16),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    EmptyState(
+                        "还没有选择网盘或本机文件夹",
+                        "可以挂载夸克网盘直看视频，或添加一个本机视频目录。",
+                        LpIcons.folder, "添加夸克网盘", onAction = { nav.navigate(Route.AddServer) },
+                    )
+                    Spacer(Modifier.height(Sp.x10))
+                    LpButton("添加本机文件夹", { adding = true }, kind = BtnKind.Secondary)
+                    if (browseSources.isNotEmpty()) {
+                        Spacer(Modifier.height(Sp.x20))
+                        Dim3("已添加的文件源（点一下切过去）")
+                        Spacer(Modifier.height(Sp.x6))
+                        browseSources.forEach { acc ->
+                            OptRow(acc.name, sub = acc.userName?.takeIf { it.isNotBlank() } ?: acc.id, onClick = {
+                                scope.launch {
+                                    app.switchServer(acc.id)
+                                        .onSuccess { reload++ }
+                                        .onFailure { app.report(it) }
+                                }
+                            })
+                        }
+                    }
+                }
+
+                st is Block.Loading -> Column(Modifier.padding(Sp.x16)) {
+                    repeat(7) {
+                        Skeleton(Modifier.fillMaxWidth().height(52.dp))
+                        Spacer(Modifier.height(Sp.x8))
+                    }
+                }
+
+                st is Block.Fail -> if (!st.isSilent) Column(
+                    Modifier.fillMaxSize().padding(Sp.x16),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    ErrorState(st.message, { reload++ })
+                    if (st.code == "E_AUTH" && isQuark) {
+                        Spacer(Modifier.height(Sp.x12))
+                        LpButton("重新扫码 / 更新 Cookie", { nav.navigate(Route.AddServer) })
+                    }
+                }
+
+                entries.isEmpty() -> EmptyState(
+                    if (activeSearch.isNotBlank()) "未搜到匹配的网盘文件" else "这个文件夹是空的",
+                    if (activeSearch.isNotBlank()) "换个关键词试试，或清除搜索返回目录。" else "里面没有影片，也没有子文件夹。",
+                    LpIcons.folder,
+                )
+
+                else -> {
+                    // 读取 progressTick 触发返回后刷新断点标签
+                    val tick = progressTick
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        list,
+                        contentPadding = PaddingValues(bottom = bottomPad),
+                    ) {
+                        items(entries, key = { it.id }) { e ->
+                            val progSecs = remember(e.id, tick) {
+                                if (e.isVideo) SourceProgressStore.getProgress(ctx, "quark:${e.id}") else 0.0
+                            }
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .pressable({
+                                        if (e.isDir) {
+                                            activeSearch = ""
+                                            searchInput = ""
+                                            stack = stack + (e.id to e.name)
+                                        } else if (e.isVideo) {
+                                            openVideo(e)
+                                        } else {
+                                            app.toast("仅支持播放视频文件", ToastKind.Info)
+                                        }
+                                    })
+                                    .padding(horizontal = Sp.x16, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    Modifier.size(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            when {
+                                                e.isDir -> Color(0xFFF59E0B).copy(alpha = 0.16f)
+                                                e.isVideo -> c.acc.copy(alpha = 0.16f)
+                                                else -> c.fg.copy(alpha = 0.06f)
+                                            }
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        when {
+                                            e.isDir -> LpIcons.folder
+                                            e.isVideo -> LpIcons.play
+                                            else -> LpIcons.file
+                                        },
+                                        null,
+                                        Modifier.size(18.dp),
+                                        tint = when {
+                                            e.isDir -> Color(0xFFF59E0B)
+                                            e.isVideo -> c.acc
+                                            else -> c.fg3
+                                        },
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        e.name,
+                                        color = if (e.isDir || e.isVideo) c.fg else c.fg3,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = if (e.isDir) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val sizeStr = formatFileSize(e.size)
+                                    if (sizeStr.isNotEmpty() || progSecs > 10.0) {
+                                        Row(
+                                            Modifier.padding(top = 3.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (sizeStr.isNotEmpty()) {
+                                                Text(sizeStr, color = c.fg3, fontSize = 11.5.sp)
+                                            }
+                                            if (progSecs > 10.0) {
+                                                Text(
+                                                    "上次看到 ${formatProgressHms(progSecs)}",
+                                                    color = c.acc,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (e.isDir) {
+                                    Icon(LpIcons.chevR, null, Modifier.size(16.dp), tint = c.fg3)
+                                }
+                            }
+                            Hairline(Modifier.padding(start = 64.dp))
+                        }
+                    }
                 }
             }
         }
     }
 
+    if (homeMode) {
+        val c = Lp.colors
+        Column(Modifier.fillMaxSize().background(c.bg)) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = Sp.x16, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box(Modifier.weight(1f, fill = false).onSizeChanged { chipH = it.height }) {
+                    val chipShape = RoundedCornerShape(R.pill)
+                    val chipBg = if (c.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f)
+                    val chipBorder = if (c.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.09f)
+                    val aIcon = activeAccount?.id?.let { rememberServerIcon(it) }
+                    Row(
+                        Modifier.height(38.dp)
+                            .clip(chipShape)
+                            .background(chipBg)
+                            .border(Dim.hairline, chipBorder, chipShape)
+                            .pressable({ pickServer = true })
+                            .padding(start = 8.dp, end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                            if (aIcon != null) Image(
+                                aIcon, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+                            ) else ServerBrandBadge(activeAccount, Modifier.size(20.dp))
+                        }
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            activeAccount?.name ?: source.str("server_name") ?: "夸克网盘",
+                            Modifier.weight(1f, fill = false),
+                            color = c.fg,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(LpIcons.chevD, null, Modifier.padding(start = Sp.x4).size(14.dp), tint = c.fg2)
+                    }
+
+                    LpMenu(pickServer, { pickServer = false }, Alignment.TopStart, IntOffset(0, chipH + 8)) {
+                        allAccounts.forEach { a ->
+                            val ic = rememberServerIcon(a.id)
+                            LpMenuItem(
+                                a.name,
+                                {
+                                    pickServer = false
+                                    if (!a.isActive && !switchingServer) scope.launch {
+                                        switchingServer = true
+                                        try {
+                                            app.switchServer(a.id)
+                                                .onSuccess { app.toast("已切到「${a.name}」", ToastKind.Ok) }
+                                                .onFailure { app.report(it) }
+                                        } finally {
+                                            switchingServer = false
+                                        }
+                                    }
+                                },
+                                sub = a.remark?.takeIf { it.isNotBlank() } ?: a.userName,
+                                selected = a.isActive,
+                                leading = {
+                                    Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                                        if (ic != null) Image(ic, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                                        else ServerBrandBadge(a, Modifier.size(20.dp))
+                                    }
+                                },
+                            )
+                        }
+                        if (allAccounts.isNotEmpty()) Hairline(Modifier.padding(vertical = Sp.x6))
+                        LpMenuItem("管理服务器…", { pickServer = false; nav.navigate(Route.Servers) })
+                        LpMenuItem("添加服务器…", { pickServer = false; nav.navigate(Route.AddServer) })
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (isQuark) {
+                        LpIconButton(LpIcons.search, "搜索网盘") {
+                            searchOpen = !searchOpen
+                            if (!searchOpen && activeSearch.isNotBlank()) {
+                                activeSearch = ""
+                                searchInput = ""
+                            }
+                        }
+                    }
+                    LpIconButton(LpIcons.refresh, "刷新") { reload++ }
+                }
+            }
+            contentBody(PaddingValues(0.dp))
+        }
+    } else {
+        LpScaffold(
+            stack.lastOrNull()?.second ?: "文件浏览",
+            subtitle = if (isQuark) "夸克网盘" else "文件浏览",
+            onBack = { if (canGoUp) goUp() else nav.popBackStack() },
+            scrolled = rememberScrolled(list),
+            actions = {
+                if (isQuark) LpIconButton(LpIcons.search, "搜索网盘") { searchOpen = !searchOpen }
+                LpIconButton(LpIcons.refresh, "刷新") { reload++ }
+                LpIconButton(LpIcons.plus, "添加文件夹") { adding = true }
+            },
+        ) { pad -> contentBody(pad) }
+    }
+
     if (adding) AddFolderDialog(ctx, onDismiss = { adding = false }, onPick = addFolder)
 }
 
-/** 路径的最后一段。整条路径当标题太长,而用户认的就是文件夹名。 */
-
-
-/**
- * 添加本机文件夹。
- *
- * ☠ **要的是真实路径,不是 SAF 的 `content://`** —— mpv 的 `protocol-list` 里没有
- *   content 这个 scheme,给它等于给一个它不认识的地址。所以这里是路径输入框
- *   加几个常用位置的快捷键,不是系统文件夹选择器。
- * ★ 读权限在**这一刻**要,不在冷启动时要:没授权的表现是「这个文件夹是空的」,
- *   而那句话会让人以为路径填错了。
- */
 @Composable
 private fun AddFolderDialog(
-    ctx: android.content.Context,
+    ctx: Context,
     onDismiss: () -> Unit,
     onPick: (String) -> Unit,
 ) {
@@ -271,7 +735,6 @@ private fun AddFolderDialog(
     }
 }
 
-/** 常用位置。**只列真的存在的** —— 列一个不存在的路径,点了只会得到一句「打不开」。 */
 private fun commonFolders(): List<String> {
     val ext = android.os.Environment.getExternalStorageDirectory().absolutePath
     return listOf(ext, ext + "/Movies", ext + "/Download", ext + "/DCIM", ext + "/Videos")

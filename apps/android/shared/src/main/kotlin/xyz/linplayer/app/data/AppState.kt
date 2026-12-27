@@ -50,6 +50,10 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
     private val _activeSource = MutableStateFlow<Account?>(null)
     val activeSource: StateFlow<Account?> = _activeSource.asStateFlow()
 
+    /** 当前服务器是内置文件浏览源（如夸克网盘 / 本机文件夹）时是它，否则 null。 */
+    private val _activeFileBrowse = MutableStateFlow<Account?>(null)
+    val activeFileBrowse: StateFlow<Account?> = _activeFileBrowse.asStateFlow()
+
     private val _hasAnyAccount = MutableStateFlow(false)
     val hasAnyAccount: StateFlow<Boolean> = _hasAnyAccount.asStateFlow()
 
@@ -137,15 +141,22 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         val accounts = accountsRes.getOrNull()?.let { Account.list(it) }
         val prevSession = _session.value
         val prevSourceId = _activeSource.value?.id
+        val prevFileBrowseId = _activeFileBrowse.value?.id
         val nextSource = accounts?.firstOrNull { it.isActive && it.plugin != null } ?: if (accounts == null) _activeSource.value else null
+        val nextFileBrowse = accounts?.firstOrNull {
+            it.isActive && it.plugin == null &&
+                it.kind.orEmpty().lowercase().let { k -> k.isNotEmpty() && k != "emby" && k != "uhd" }
+        } ?: if (accounts == null) _activeFileBrowse.value else null
         val changed = prevSession?.accountServer != s?.accountServer ||
             prevSession?.userId != s?.userId ||
             prevSession?.server != s?.server ||
-            prevSourceId != nextSource?.id
+            prevSourceId != nextSource?.id ||
+            prevFileBrowseId != nextFileBrowse?.id
 
         _session.value = s
         if (accounts != null) {
             _activeSource.value = nextSource
+            _activeFileBrowse.value = nextFileBrowse
             _hasAnyAccount.value = accounts.isNotEmpty()
         }
         _loggedIn.value = s != null || (accounts?.isNotEmpty() ?: _hasAnyAccount.value)

@@ -25,8 +25,8 @@ use slint::{ComponentHandle, LogicalSize};
 
 use crate::core::CoreClient;
 use crate::pages::{
-    AppCtx, ContextTarget, detail, downloads, favorites, home, library, player::PlayerController,
-    plugins, search, servers, settings, uhd,
+    AppCtx, ContextTarget, browse, detail, downloads, favorites, home, library,
+    player::PlayerController, plugins, search, servers, settings, uhd,
 };
 use crate::shortcuts::ShortcutRegistry;
 
@@ -148,7 +148,7 @@ fn run_player_window_mode(core: CoreClient, data_dir: PathBuf, spec_path: PathBu
         main_visible: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         app_version: LP_VERSION.to_string(),
     };
-    if spec.mode == "local_file" {
+    if spec.mode == "local_file" || spec.mode == "source_entry" {
         ctx.load_local_progress_from_disk();
     }
     // 快捷键覆写异步加载，绝不阻塞播放窗口显示与首帧起播
@@ -231,6 +231,15 @@ fn run_player_window_mode(core: CoreClient, data_dir: PathBuf, spec_path: PathBu
                 ),
                 "downloaded" => pc.play_downloaded(&c, launch_spec.download_id.clone()),
                 "local_file" => pc.play_local_file(&c, launch_spec.local_path.clone()),
+                "source_entry" => pc.play_source_entry(
+                    &c,
+                    launch_spec.source_server_id.clone(),
+                    launch_spec.source_entry_id.clone(),
+                    launch_spec.source_entry_name.clone(),
+                    launch_spec.source_entry_raw.clone(),
+                    launch_spec.source_quality_id.clone(),
+                    launch_spec.source_siblings.clone(),
+                ),
                 _ => {}
             }
         }
@@ -677,6 +686,7 @@ fn main() -> Result<()> {
                     c.invalidate_home_views_cache();
                     home::load_force(c);
                 }
+                "browse" => browse::refresh(c),
                 "library" => {
                     c.invalidate_home_views_cache();
                     library::load_views_only_force(c);
@@ -722,6 +732,10 @@ fn main() -> Result<()> {
                     )
                 })
                 .unwrap_or_default();
+            if route == "browse" {
+                browse::go_up(c);
+                return;
+            }
             if route == "detail" {
                 detail::go_back(c);
             } else if route == "search" && in_person {
@@ -843,10 +857,17 @@ fn main() -> Result<()> {
             if already_on {
                 return;
             }
+            if r != "servers" {
+                servers::cancel_quark_qr(&c);
+            }
             c.navigate(&r);
             // 切回首页 0ms 秒显：若当前服首页已加载则直接恢复视图，绝不重复加载整页与重新解码图片
             if r == "home" {
                 home::ensure_loaded(&c);
+                return;
+            }
+            if r == "browse" {
+                browse::ensure_loaded(&c);
                 return;
             }
             let c_bg = c.clone();
@@ -865,6 +886,7 @@ fn main() -> Result<()> {
                     }
                     match r_run.as_str() {
                         "home" => home::ensure_loaded(&c_run),
+                        "browse" => browse::ensure_loaded(&c_run),
                         "library" => library::open_overview(&c_run),
                         "discover" => favorites::load_rankings(&c_run, false),
                         "favorites" => favorites::load_favorites(&c_run),
@@ -1065,6 +1087,55 @@ fn main() -> Result<()> {
     {
         let c = ctx.clone();
         main_ui.on_select_server(move |id| servers::select_server(&c, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_quark_qr_start(move |name| servers::start_quark_qr(&c, name.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_quark_qr_cancel(move || servers::cancel_quark_qr(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_add_quark_cookie(move |name, ck| {
+            servers::add_quark_cookie(&c, name.into(), ck.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_browse_open_dir(move |id, name| browse::open_dir(&c, id.into(), name.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_browse_jump_crumb(move |idx| browse::jump_crumb(&c, idx));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_browse_go_up(move || {
+            browse::go_up(&c);
+        });
+    }
+    {
+        let c = ctx.clone();
+        let p = Arc::clone(&player_ctrl);
+        main_ui.on_browse_play_entry(move |id| browse::play_entry(&c, &p, id.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_browse_search_submit(move |q| browse::search(&c, q.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_browse_clear_search(move || browse::clear_search(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_browse_refresh(move || browse::refresh(&c));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_browse_change_quality_pref(move |idx| browse::set_quality_pref(&c, idx));
     }
     {
         let c = ctx.clone();

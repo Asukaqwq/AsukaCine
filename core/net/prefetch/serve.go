@@ -386,7 +386,7 @@ func (o *origin) serveDirect(conn *net.TCPConn, start, end int64, hasRange bool)
 		if hasRange {
 			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
 		}
-		req.Header.Set("User-Agent", o.ua)
+		o.applyHeaders(req)
 
 		r, err := o.client.Do(req)
 		if err != nil {

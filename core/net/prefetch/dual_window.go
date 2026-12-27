@@ -328,7 +328,7 @@ func (w *streamWindow) runFetch(ctx context.Context, gen uint64, start int64) {
 			break
 		}
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, o.totalSize-1))
-		req.Header.Set("User-Agent", o.ua)
+		o.applyHeaders(req)
 
 		r, err := o.client.Do(req)
 		if err != nil {

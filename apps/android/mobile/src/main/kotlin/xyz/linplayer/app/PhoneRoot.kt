@@ -242,10 +242,15 @@ private fun MainShell() {
                         fadeOut(tween(T.T5))
                 },
             ) {
-                // 当前是插件数据源:首页换成数据源首页(D167),Emby 那一套它一样都没有
+                // 当前是插件数据源或文件浏览源（如夸克网盘）:首页自动切到对应视图
                 composable<Route.Home> { xyz.linplayer.app.ui.plugin.Takeover("home") {
                     val src by app.activeSource.collectAsStateWithLifecycle()
-                    src?.let { xyz.linplayer.app.ui.pages.SourceHomePage(nav, it.id, it.name) } ?: HomePage(nav)
+                    val fb by app.activeFileBrowse.collectAsStateWithLifecycle()
+                    when {
+                        src != null -> xyz.linplayer.app.ui.pages.SourceHomePage(nav, src!!.id, src!!.name)
+                        fb != null -> BrowsePage(nav, homeMode = true)
+                        else -> HomePage(nav)
+                    }
                 } }
                 composable<Route.MediaHub> { MediaHubPage(nav) }
                 composable<Route.Aggregate> { xyz.linplayer.app.ui.plugin.Takeover("aggregate") { AggregatePage(nav) } }

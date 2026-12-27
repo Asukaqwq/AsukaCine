@@ -23,6 +23,10 @@ impl Session {
         self.source_kind == "uhd"
     }
 
+    pub fn is_file_browse(&self) -> bool {
+        self.source_kind != "emby" && self.source_kind != "uhd"
+    }
+
     /// 返回稳定的账号主地址（切换线路时不变），用于跨线路复用封面与元数据缓存。
     pub fn canonical_server(&self) -> &str {
         if !self.account_server.is_empty() {

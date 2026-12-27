@@ -9,7 +9,8 @@ import {
     PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
     PluginSettingField, PluginSurfaceNode, TrackItemData, DanmakuLineData,
     ChapterMarkData, DanmakuSearchHit, DanmakuEpisodeHit, ContextMenuAction,
-    UhdLibraryItem, UhdSpeedLineItem, UhdWatchPartyMemberItem
+    UhdLibraryItem, UhdSpeedLineItem, UhdWatchPartyMemberItem,
+    BrowseEntryData, BrowseCrumbData
 } from "tokens.slint";
 import {
     CircleIconButton, ToastBanner, GlobalContextMenu, QuickSearchOverlay,
@@ -29,6 +30,7 @@ import { DownloadsPage } from "pages/downloads.slint";
 import { PluginsPage } from "pages/plugins.slint";
 import { SettingsPage } from "pages/settings.slint";
 import { UhdPage } from "pages/uhd.slint";
+import { BrowsePage } from "pages/browse.slint";
 export { PlayerOverlayWindow, PlayerHostWindow } from "pages/player_overlay.slint";
 export {
     Theme, MediaItemData, HeroSlideData, ExternalRatingData, HomeShelfData, LibraryViewData, LocalFileEntry,
@@ -41,7 +43,8 @@ export {
     PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
     PluginSettingField, PluginSurfaceNode, TrackItemData, DanmakuLineData,
     ChapterMarkData, DanmakuSearchHit, DanmakuEpisodeHit, ContextMenuAction,
-    UhdLibraryItem, UhdSpeedLineItem, UhdWatchPartyMemberItem
+    UhdLibraryItem, UhdSpeedLineItem, UhdWatchPartyMemberItem,
+    BrowseEntryData, BrowseCrumbData
 }
 
 component WinControlBtn inherits Rectangle {
@@ -197,6 +200,7 @@ export component MainWindow inherits Window {
     in-out property <bool> is-maximized: false;
     in-out property <bool> has-server: false;
     in-out property <bool> is-uhd-server: false;
+    in-out property <bool> is-file-browse: false;
     in-out property <string> server-name: "";
     in-out property <string> server-brand: "emby";
     in-out property <image> server-icon;
@@ -615,6 +619,22 @@ export component MainWindow inherits Window {
     in-out property <string> pref-update-notes: "";
     in-out property <string> pref-transfer-payload: "";
 
+    // ── 夸克扫码 & 网盘文件浏览状态 ───────────────────────────────
+    in-out property <image> quark-qr-image;
+    in-out property <bool> quark-qr-has-image: false;
+    in-out property <string> quark-qr-status: "";
+    in-out property <string> quark-qr-state: "";
+    in-out property <bool> quark-qr-loading: false;
+
+    in-out property <bool> browse-loading: false;
+    in-out property <string> browse-error: "";
+    in-out property <bool> browse-auth-error: false;
+    in-out property <[BrowseCrumbData]> browse-crumbs;
+    in-out property <[BrowseEntryData]> browse-entries;
+    in-out property <string> browse-search-query: "";
+    in-out property <string> browse-active-search: "";
+    in-out property <int> browse-quality-pref: 0;
+
     // ── 窗口 / 主题 / 全局交互回调 ─────────────────────────────────
     callback window-drag();
     callback window-minimize();
@@ -790,6 +810,17 @@ export component MainWindow inherits Window {
     callback add-uhd-server(string, string, string, string);
     callback add-uhd-code(string, string, string);
     callback open-uhd-authorize(string);
+    callback quark-qr-start(string);
+    callback quark-qr-cancel();
+    callback add-quark-cookie(string, string);
+    callback browse-open-dir(string, string);
+    callback browse-jump-crumb(int);
+    callback browse-go-up();
+    callback browse-play-entry(string);
+    callback browse-search-submit(string);
+    callback browse-clear-search();
+    callback browse-refresh();
+    callback browse-change-quality-pref(int);
     callback detail-start-watch-party();
 
     // ── UHD 专属中心回调 ───────────────────────────────────────────
@@ -1362,12 +1393,43 @@ export component MainWindow inherits Window {
                 trigger-action(a) => { root.trigger-plugin-action(a); }
             }
 
+            if root.current-route == "browse": BrowsePage {
+                width: 100%;
+                height: 100%;
+                server-name: root.server-name;
+                server-brand: root.server-brand;
+                server-icon: root.server-icon;
+                server-has-icon: root.server-has-icon;
+                loading: root.browse-loading;
+                error-text: root.browse-error;
+                auth-error: root.browse-auth-error;
+                crumbs: root.browse-crumbs;
+                entries: root.browse-entries;
+                search-query <=> root.browse-search-query;
+                active-search-query: root.browse-active-search;
+                preferred-quality-idx: root.browse-quality-pref;
+                open-dir(id, name) => { root.browse-open-dir(id, name); }
+                jump-crumb(idx) => { root.browse-jump-crumb(idx); }
+                go-up => { root.browse-go-up(); }
+                play-entry(id) => { root.browse-play-entry(id); }
+                search-submit(q) => { root.browse-search-submit(q); }
+                clear-search => { root.browse-clear-search(); }
+                refresh => { root.browse-refresh(); }
+                change-quality-pref(idx) => { root.browse-change-quality-pref(idx); }
+                open-servers => { root.navigate("servers"); }
+            }
+
             if root.current-route == "servers": ServersPage {
                 width: 100%;
                 height: 100%;
                 servers: root.servers-list;
                 status-text: root.servers-status;
                 busy: root.servers-busy;
+                quark-qr-image: root.quark-qr-image;
+                quark-qr-has-image: root.quark-qr-has-image;
+                quark-qr-status: root.quark-qr-status;
+                quark-qr-state: root.quark-qr-state;
+                quark-qr-loading: root.quark-qr-loading;
                 edit-modal-open <=> root.servers-edit-modal-open;
                 confirm-remove-open <=> root.servers-confirm-remove-open;
                 lines-modal-open <=> root.lines-modal-open;
@@ -1380,6 +1442,9 @@ export component MainWindow inherits Window {
                 add-uhd-server(n, u, us, p) => { root.add-uhd-server(n, u, us, p); }
                 add-uhd-code(n, u, c) => { root.add-uhd-code(n, u, c); }
                 open-uhd-authorize(u) => { root.open-uhd-authorize(u); }
+                quark-qr-start(n) => { root.quark-qr-start(n); }
+                quark-qr-cancel => { root.quark-qr-cancel(); }
+                add-quark-cookie(n, ck) => { root.add-quark-cookie(n, ck); }
                 test-connection(u) => { root.test-connection(u); }
                 select-server(id) => { root.select-server(id); }
                 remove-server(id) => { root.remove-server(id); }
@@ -1795,9 +1860,10 @@ export component MainWindow inherits Window {
                     padding-right: 8px;
                     spacing: 3px;
 
-                    SidebarNavItem { label: "首页"; icon: @image-url("icons/home.svg"); active: root.current-route == "home"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("home"); } }
-                    SidebarNavItem { label: "媒体库"; icon: @image-url("icons/library.svg"); active: root.current-route == "library" && root.library-active-view == ""; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("library"); } }
-                    if !root.eff-collapsed && root.library-visible-views.length > 0: VerticalLayout {
+                    if root.is-file-browse: SidebarNavItem { label: "网盘文件"; icon: @image-url("icons/folder.svg"); active: root.current-route == "browse"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("browse"); } }
+                    if !root.is-file-browse: SidebarNavItem { label: "首页"; icon: @image-url("icons/home.svg"); active: root.current-route == "home"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("home"); } }
+                    if !root.is-file-browse: SidebarNavItem { label: "媒体库"; icon: @image-url("icons/library.svg"); active: root.current-route == "library" && root.library-active-view == ""; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("library"); } }
+                    if !root.is-file-browse && !root.eff-collapsed && root.library-visible-views.length > 0: VerticalLayout {
                         spacing: 2px;
                         for lv[idx] in root.library-visible-views: VerticalLayout {
                             if idx < 6: SidebarNavItem {
@@ -1810,10 +1876,10 @@ export component MainWindow inherits Window {
                             }
                         }
                     }
-                    Rectangle { height: 6px; background: transparent; }
-                    SidebarNavItem { label: "探索"; icon: @image-url("icons/fire.svg"); active: root.current-route == "discover"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("discover"); } }
-                    SidebarNavItem { label: "收藏"; icon: @image-url("icons/heart.svg"); active: root.current-route == "favorites"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("favorites"); } }
-                    SidebarNavItem { label: "日历"; icon: @image-url("icons/list.svg"); active: root.current-route == "calendar"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("calendar"); } }
+                    if !root.is-file-browse: Rectangle { height: 6px; background: transparent; }
+                    if !root.is-file-browse: SidebarNavItem { label: "探索"; icon: @image-url("icons/fire.svg"); active: root.current-route == "discover"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("discover"); } }
+                    if !root.is-file-browse: SidebarNavItem { label: "收藏"; icon: @image-url("icons/heart.svg"); active: root.current-route == "favorites"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("favorites"); } }
+                    if !root.is-file-browse: SidebarNavItem { label: "日历"; icon: @image-url("icons/list.svg"); active: root.current-route == "calendar"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("calendar"); } }
                     SidebarNavItem { label: "聚合"; icon: @image-url("icons/layers.svg"); active: root.current-route == "aggregate"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("aggregate"); } }
                     SidebarNavItem { label: "下载"; icon: @image-url("icons/download.svg"); active: root.current-route == "downloads"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("downloads"); } }
                     if root.is-uhd-server: SidebarNavItem { label: "UHD"; icon: @image-url("icons/sparkles.svg"); active: root.current-route == "uhd"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("uhd"); } }
@@ -1926,6 +1992,7 @@ export component MainWindow inherits Window {
 
                 if root.current-route != "detail": Text {
                     text: root.current-route == "home" ? "首页"
+                        : root.current-route == "browse" ? (root.server-name != "" ? root.server-name : "网盘文件")
                         : root.current-route == "library" ? (root.library-active-name != "" ? root.library-active-name : "媒体库")
                         : root.current-route == "discover" ? "探索"
                         : root.current-route == "favorites" ? "收藏"

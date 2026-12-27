@@ -58,6 +58,16 @@ func forms() []SourceForm {
 			},
 		},
 		{
+			Kind: "quark", Label: "夸克网盘", CanTest: false,
+			Hint: "支持夸克 App 扫码或粘贴浏览器 Cookie 直连挂载，原画多线程预取与云端转码流一键切换。",
+			Fields: []FormField{
+				{Key: "cookie", Label: "Cookie", Type: "text",
+					Placeholder: "粘贴 pan.quark.cn 完整 Cookie（或使用上方扫码登录）", Required: true, Multiline: true},
+				{Key: "name", Label: "显示名称（可选）", Type: "text",
+					Placeholder: "默认：夸克网盘", Required: false},
+			},
+		},
+		{
 			Kind: "local", Label: "本机文件夹", CanTest: false,
 			Hint: "选一个本机目录当作源。没有地址也没有账号密码。",
 			Fields: []FormField{

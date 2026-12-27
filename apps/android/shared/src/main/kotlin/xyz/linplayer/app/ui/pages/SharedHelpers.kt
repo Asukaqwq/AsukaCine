@@ -243,14 +243,16 @@ fun rememberServerIcon(serverId: String): ImageBitmap? {
     return img
 }
 
-/** 识别影视服务器品牌（极空间 / Emby / Jellyfin / Plex / 飞牛 / UHD），用于顶栏与服务器列表展示品牌图标。 */
+/** 识别影视服务器品牌（极空间 / 夸克 / Emby / Jellyfin / Plex / 飞牛 / UHD），用于顶栏与服务器列表展示品牌图标。 */
 fun detectServerBrand(account: Account?): String {
     if (account == null) return "generic"
     val kind = account.kind.orEmpty().trim().lowercase()
     if (kind == "uhd") return "uhd"
+    if (kind == "quark") return "quark"
     val pluginType = account.plugin?.str("server_type").orEmpty()
     val hay = "${account.name} ${account.remark.orEmpty()} ${account.server} $pluginType".lowercase()
     return when {
+        hay.contains("夸克") || hay.contains("quark") -> "quark"
         hay.contains("极空间") || hay.contains("极影视") || hay.contains("zspace") ||
             hay.contains("zconnect") || hay.contains("zos.") || hay.contains("zvideo") -> "zspace"
         hay.contains("jellyfin") -> "jellyfin"
@@ -261,13 +263,22 @@ fun detectServerBrand(account: Account?): String {
     }
 }
 
-/** 矢量绘制各影视服务器品牌徽章（极空间 / Emby / Jellyfin / Plex / 飞牛 / UHD），零资源体积且任意 DPI 锐利。 */
+/** 矢量/官方位图绘制各影视服务器品牌徽章（极空间 / 夸克 / Emby / Jellyfin / Plex / 飞牛 / UHD）。 */
 @Composable
 fun ServerBrandBadge(account: Account?, modifier: Modifier = Modifier) {
     val brand = detectServerBrand(account)
     if (brand == "zspace") {
         Image(
             painter = painterResource(xyz.linplayer.shared.R.drawable.ic_brand_zspace),
+            contentDescription = null,
+            modifier = modifier,
+            contentScale = ContentScale.Fit,
+        )
+        return
+    }
+    if (brand == "quark") {
+        Image(
+            painter = painterResource(xyz.linplayer.shared.R.drawable.ic_brand_quark),
             contentDescription = null,
             modifier = modifier,
             contentScale = ContentScale.Fit,

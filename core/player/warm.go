@@ -61,6 +61,31 @@ func proxyFor(ctx context.Context, upstreamURL string, p config.Prefs, readAhead
 	return h
 }
 
+// proxyForSource 为网盘等带自定义请求头的直连源起本地多线程预取代理（共用 sharedProxy 槽位）。
+func proxyForSource(ctx context.Context, upstreamURL string, p config.Prefs,
+	ua string, headers map[string]string, onInvalid prefetch.ResignWithHeadersFn) *prefetch.Handle {
+	proxyMu.Lock()
+	defer proxyMu.Unlock()
+	if sharedProxy != nil {
+		sharedProxy.Close()
+		sharedProxy = nil
+	}
+	threads := p.PrefetchThreads
+	if threads < 3 {
+		threads = 3
+	}
+	if threads > 4 {
+		threads = 4
+	}
+	h, err := prefetch.StartWithHeaders(ctx, upstreamURL, threads, p.PrefetchCacheBytes, ua, headers, onInvalid)
+	if err != nil {
+		bus.Logf("warn", "网盘多线程代理起不来,回退直连: %v", err)
+		return nil
+	}
+	sharedProxy = h
+	return h
+}
+
 // currentProxy 当前那个共享代理句柄(可能为 nil)。缩略图和进度条都要问它。
 func currentProxy() *prefetch.Handle {
 	proxyMu.Lock()

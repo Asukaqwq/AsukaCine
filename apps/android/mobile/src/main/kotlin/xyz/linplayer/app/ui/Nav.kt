@@ -68,6 +68,8 @@ object Route {
         val ar: Float = 0f,
         /** 数据源播放:`{server_id, item, line_id, episode_id}` 的 JSON 原文。非空时走 source.playItem。 */
         val src: String? = null,
+        /** 文件浏览型源播放（夸克网盘等）:`{server_id, quality_id, kind}` JSON 原文。非空时走 source.play。 */
+        val fileSrc: String? = null,
     )
     @Serializable data object AddServer                                       // U1.2 的「添加」版式
 }

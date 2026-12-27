@@ -98,6 +98,9 @@ func readAheadBytes(threads int, cacheLimit int64) int64 {
 // ResignFn 上游签名链失效时的重签回调:重走取流拿新地址。nil = 不支持重签。
 type ResignFn func(ctx context.Context) string
 
+// ResignWithHeadersFn 同 ResignFn，但允许同时返回轮换后的最新逐流请求头（如夸克 __puus）。
+type ResignWithHeadersFn func(ctx context.Context) (string, map[string]string)
+
 // Handle 一个运行中的代理。**Close 即停服**,放行所有连接的 worker 退出。
 type Handle struct {
 	URL string
@@ -204,12 +207,14 @@ type origin struct {
 	readAheadChunks int64
 	// ua 上游请求的 User-Agent。旁路模式下**它就是用户正在看的那一路**,
 	// 用 LinPlayerPreload 那条道会让服主在日志里把它错认成一次旁路预取。
-	ua string
-	closed          atomic.Bool
-	stop            notifier
-	client          *http.Client
-	onInvalid       ResignFn
-	disk            *diskCache
+	ua               string
+	headers          map[string]string
+	closed           atomic.Bool
+	stop             notifier
+	client           *http.Client
+	onInvalid        ResignFn
+	onInvalidHeaders ResignWithHeadersFn
+	disk             *diskCache
 
 	// liveMu / liveMap 正在拉取中的分段(段号 -> 载体)。**「边收边吐」的登记处**。
 	liveMu  sync.Mutex
@@ -245,7 +250,23 @@ func Start(ctx context.Context, upstreamURL string, threads int, cacheLimit int6
 		threads = 4
 	}
 	readAhead := max64(readAheadBytes(threads, cacheLimit)/ChunkSize, 1)
-	return start(ctx, upstreamURL, threads, cacheLimit, readAhead, httpx.PreloadUA(), onInvalid)
+	return start(ctx, upstreamURL, threads, cacheLimit, readAhead, httpx.PreloadUA(), nil, onInvalid, nil)
+}
+
+// StartWithHeaders 起一个带自定义逐流请求头与 UA 的多线程预取代理（供夸克等网盘直链使用）。
+func StartWithHeaders(ctx context.Context, upstreamURL string, threads int, cacheLimit int64,
+	ua string, headers map[string]string, onInvalid ResignWithHeadersFn) (*Handle, error) {
+	if threads < 2 {
+		threads = 2
+	}
+	if threads > 4 {
+		threads = 4
+	}
+	if strings.TrimSpace(ua) == "" {
+		ua = httpx.UA()
+	}
+	readAhead := max64(readAheadBytes(threads, cacheLimit)/ChunkSize, 1)
+	return start(ctx, upstreamURL, threads, cacheLimit, readAhead, ua, headers, nil, onInvalid)
 }
 
 // StartPassthrough 起一个**只旁路落盘**的代理:mpv 要哪一段就拉哪一段,顺手写进
@@ -257,37 +278,71 @@ func Start(ctx context.Context, upstreamURL string, threads int, cacheLimit int6
 // ★ worker 仍然是 2 个:超前窗口只有一段时它们本来就只有一段在飞,
 // 而把 worker 压到 1 会碰上当初把 threads 钳进 2~4 的那个竞态修复。
 func StartPassthrough(ctx context.Context, upstreamURL string, cacheLimit int64, onInvalid ResignFn) (*Handle, error) {
-	return start(ctx, upstreamURL, 2, cacheLimit, 1, httpx.UA(), onInvalid)
+	return start(ctx, upstreamURL, 2, cacheLimit, 1, httpx.UA(), nil, onInvalid, nil)
+}
+
+func cloneHeaderMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		if strings.TrimSpace(k) != "" && v != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func (o *origin) applyHeaders(req *http.Request) {
+	o.upMu.Lock()
+	hs := o.headers
+	ua := o.ua
+	o.upMu.Unlock()
+	for k, v := range hs {
+		req.Header.Set(k, v)
+	}
+	if ua != "" {
+		req.Header.Set("User-Agent", ua)
+	}
 }
 
 func start(ctx context.Context, upstreamURL string, threads int, cacheLimit int64,
-	readAheadChunks int64, ua string, onInvalid ResignFn) (*Handle, error) {
+	readAheadChunks int64, ua string, headers map[string]string,
+	onInvalid ResignFn, onInvalidHeaders ResignWithHeadersFn) (*Handle, error) {
 	o := &origin{
 		url: upstreamURL, threads: threads, ua: ua,
-		readAheadChunks: readAheadChunks,
-		// ★ 预取拉上游用 LinPlayerPreload 这条 UA 道(SPEC §14.1):
-		//   服主要能把「替 mpv 提前拉的旁路请求」和「用户正在看的那一路」在日志里分开。
-		// ★ 走 tlspolicy:不走的话自签名服务器上「多线程加载」一开就取不到流
-		// ★ CheckRedirect 不是为了拦跳转,是为了**顺路把 302 的 Cache-Control 收下来**
-		//   —— 直链落点能缓存多久,只有那一跳自己知道。见 resolve.go。
-		client: &http.Client{
-			Transport: tlspolicy.TransportWith(func(tr *http.Transport) {
-				perHost := threads + 2
-				if perHost < 6 {
-					perHost = 6
-				}
-				tr.MaxIdleConnsPerHost = perHost
-				// 硬上限防高频 seek 时 net/http 疯狂新建数万个 dialConn 协程把 Windows 线程打爆。
-				maxConns := perHost + 8
-				if maxConns < 16 {
-					maxConns = 16
-				}
-				tr.MaxConnsPerHost = maxConns
-			}),
-			CheckRedirect: captureRedirectTTL,
+		headers:          cloneHeaderMap(headers),
+		readAheadChunks:  readAheadChunks,
+		onInvalid:        onInvalid,
+		onInvalidHeaders: onInvalidHeaders,
+		liveMap:          map[int64]*live{},
+	}
+	// ★ 预取拉上游用 LinPlayerPreload 这条 UA 道(SPEC §14.1):
+	//   服主要能把「替 mpv 提前拉的旁路请求」和「用户正在看的那一路」在日志里分开。
+	// ★ 走 tlspolicy:不走的话自签名服务器上「多线程加载」一开就取不到流
+	// ★ CheckRedirect 同时顺路收集 302 的 Cache-Control，并在有自定义头（Cookie/Referer）时跨跳透传。
+	o.client = &http.Client{
+		Transport: tlspolicy.TransportWith(func(tr *http.Transport) {
+			perHost := threads + 2
+			if perHost < 6 {
+				perHost = 6
+			}
+			tr.MaxIdleConnsPerHost = perHost
+			// 硬上限防高频 seek 时 net/http 疯狂新建数万个 dialConn 协程把 Windows 线程打爆。
+			maxConns := perHost + 8
+			if maxConns < 16 {
+				maxConns = 16
+			}
+			tr.MaxConnsPerHost = maxConns
+		}),
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if err := captureRedirectTTL(req, via); err != nil {
+				return err
+			}
+			o.applyHeaders(req)
+			return nil
 		},
-		onInvalid: onInvalid,
-		liveMap:   map[int64]*live{},
 	}
 	if err := o.probe(ctx, upstreamURL); err != nil {
 		return nil, err
@@ -336,7 +391,7 @@ func (o *origin) probe(ctx context.Context, u string) error {
 		return err
 	}
 	req.Header.Set("Range", "bytes=0-0")
-	req.Header.Set("User-Agent", o.ua)
+	o.applyHeaders(req)
 	resp, err := o.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("探测文件大小失败: %w", err)
@@ -467,7 +522,7 @@ func (o *origin) fetchOnce(ctx context.Context, u string, start, end int64, l *l
 		return true, false
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
-	req.Header.Set("User-Agent", o.ua)
+	o.applyHeaders(req)
 
 	// 建连 + 等响应头 + 收体：单协程直调并复用同一个 AfterFunc 定时器，避免超时丢弃 resp.Body 泄漏与多余 goroutine。
 	timeout := chunkTimeout()
@@ -541,14 +596,21 @@ func (o *origin) fetchOnce(ctx context.Context, u string, start, end int64, l *l
 // 等这部片真的播到签名过期(长片常见)时,已经没人能换地址了 → 断流。
 func (o *origin) refreshUpstream(ctx context.Context) {
 	o.upMu.Lock()
-	if o.onInvalid == nil || o.resignDisabled {
+	if (o.onInvalid == nil && o.onInvalidHeaders == nil) || o.resignDisabled {
 		o.upMu.Unlock()
 		return
 	}
 	cb := o.onInvalid
+	cbH := o.onInvalidHeaders
 	o.upMu.Unlock()
 
-	fresh := cb(ctx)
+	var fresh string
+	var freshHeaders map[string]string
+	if cbH != nil {
+		fresh, freshHeaders = cbH(ctx)
+	} else {
+		fresh = cb(ctx)
+	}
 	o.upMu.Lock()
 	defer o.upMu.Unlock()
 	if strings.TrimSpace(fresh) == "" {
@@ -556,6 +618,9 @@ func (o *origin) refreshUpstream(ctx context.Context) {
 		return
 	}
 	o.url = fresh
+	if len(freshHeaders) > 0 {
+		o.headers = cloneHeaderMap(freshHeaders)
+	}
 	o.resolved, o.resolvedExp = "", time.Time{}
 }
 
