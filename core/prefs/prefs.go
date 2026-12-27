@@ -165,12 +165,12 @@ func RegisterCommands(version string) {
 			p.CalendarNotify = v
 		}
 		if v, ok := a["actor_avatar_source"].(string); ok {
-			trimmed := strings.Trim(strings.TrimSpace(v), `"'`)
-			if trimmed != "" {
-				low := strings.ToLower(trimmed)
+			trimmed := strings.TrimSpace(v)
+			for _, item := range localserve.ParseActorSources(trimmed) {
+				low := strings.ToLower(item)
 				if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
-					if u, err := url.Parse(trimmed); err != nil || u.Host == "" {
-						return nil, bus.NewErr(bus.EInvalid, "演员头像源地址格式无效: %s", trimmed)
+					if u, err := url.Parse(item); err != nil || u.Host == "" {
+						return nil, bus.NewErr(bus.EInvalid, "演员头像源地址格式无效: %s", item)
 					}
 				}
 			}

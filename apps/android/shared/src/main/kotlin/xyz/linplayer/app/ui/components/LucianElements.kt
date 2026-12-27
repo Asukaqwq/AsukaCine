@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -593,7 +594,7 @@ fun LucianHeartBurstButton(
         contentAlignment = Alignment.Center,
     ) {
         if (bursting) {
-            Canvas(Modifier.size(56.dp)) {
+            Canvas(Modifier.requiredSize(56.dp)) {
                 val cx = size.width / 2f
                 val cy = size.height / 2f
                 val maxR = size.minDimension / 2f
@@ -698,7 +699,7 @@ fun LucianOdometerStepper(
     ) {
         Box(
             Modifier
-                .size(34.dp)
+                .size(32.dp)
                 .clip(CircleShape)
                 .background(c.s1.copy(alpha = if (canDecrease) 0.9f else 0.4f))
                 .pressable({ if (canDecrease) onDecrease() else triggerShake() }),
@@ -717,23 +718,27 @@ fun LucianOdometerStepper(
                     (slideOutVertically(tween(dur, easing = LpEasing.uxEase)) { -it * dir } +
                         fadeOut(tween((dur * 0.55f).toInt())))
             },
-            modifier = Modifier.widthIn(min = 56.dp).padding(horizontal = 4.dp),
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .widthIn(min = 48.dp, max = 78.dp)
+                .padding(horizontal = 4.dp),
             label = "odometer",
         ) { txt ->
             Text(
                 txt,
                 color = c.fg,
-                fontSize = 14.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
-                modifier = Modifier.fillMaxWidth(),
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
 
         Box(
             Modifier
-                .size(34.dp)
+                .size(32.dp)
                 .clip(CircleShape)
                 .background(if (canIncrease) c.acc else c.s1.copy(alpha = 0.4f))
                 .pressable({ if (canIncrease) onIncrease() else triggerShake() }),
@@ -835,6 +840,11 @@ fun LucianStretchingPager(
     val pad = 4.dp
     val trackShape = RoundedCornerShape(R.pill)
     val scroll = rememberScrollState()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    LaunchedEffect(safeIdx) {
+        val targetPx = with(density) { (itemW * (safeIdx - 1).coerceAtLeast(0)).roundToPx() }
+        scroll.animateScrollTo(targetPx.coerceIn(0, scroll.maxValue))
+    }
 
     val targetL = safeIdx.toFloat()
     val targetR = (safeIdx + 1).toFloat()
@@ -851,10 +861,10 @@ fun LucianStretchingPager(
 
     Box(
         modifier
-            .horizontalScroll(scroll)
             .clip(trackShape)
             .background(c.s2)
             .border(0.6.dp, c.line, trackShape)
+            .horizontalScroll(scroll)
             .padding(pad),
     ) {
         val leftDp = itemW * animL.coerceAtLeast(0f)
@@ -917,10 +927,10 @@ fun LucianBreadcrumbBar(
     val railShape = RoundedCornerShape(14.dp)
     Row(
         modifier
-            .horizontalScroll(scroll)
             .clip(railShape)
             .background(c.s1)
             .border(0.7.dp, c.line, railShape)
+            .horizontalScroll(scroll)
             .padding(horizontal = 6.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

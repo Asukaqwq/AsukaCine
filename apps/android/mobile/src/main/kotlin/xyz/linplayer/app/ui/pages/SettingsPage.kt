@@ -1626,10 +1626,21 @@ private fun StoragePanel() {
             }
         })
         Hairline()
+        val actorSrcCount = remember(actorAvatarSrc) {
+            actorAvatarSrc.split(',', '，', ';', '；', '\n', '\r')
+                .map { it.trim().trim('"', '\'') }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .size
+        }
         LpCell(
             "演员头像兜底源",
-            value = if (actorAvatarSrc.isBlank()) "未配置" else "已启用",
-            sub = actorAvatarSrc.ifBlank { "极影视/Emby 缺头像或 404 时按演员名回退到 NAS 静态服务" },
+            value = when (actorSrcCount) {
+                0 -> "未配置"
+                1 -> "已启用"
+                else -> "已配 $actorSrcCount 个源"
+            },
+            sub = actorAvatarSrc.ifBlank { "支持填多个地址（如局域网 + Tailscale），自动故障切换并本地持久化缓存" },
             onClick = { editActorAvatar = true },
         )
     }
@@ -1637,9 +1648,9 @@ private fun StoragePanel() {
     if (editActorAvatar) {
         var draft by remember(actorAvatarSrc) { mutableStateOf(actorAvatarSrc) }
         LpDialog({ editActorAvatar = false }, "演员头像兜底源") {
-            LpField(draft, { draft = it }, "如 http://192.168.1.10:8099（支持 index.json）")
+            LpField(draft, { draft = it }, "多个地址用逗号分隔，如 http://192.168.1.10:8099, http://100.x.y.z:8099")
             Spacer(Modifier.height(Sp.x8))
-            Dim3("优先使用 Emby / 极影视原主图；无图或 404 时按演员名自动回退并本地缓存，留空则关闭。")
+            Dim3("按顺序优先尝试（建议局域网在前、Tailscale 在后）；断网源自动冷却 60 秒秒切备用源，头像落盘持久化并跨线路复用。")
             Spacer(Modifier.height(Sp.x16))
             Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
                 LpButton("清空", {

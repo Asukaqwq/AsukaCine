@@ -319,7 +319,12 @@ fun LpButton(
         ) {
             if (icon != null) Icon(icon, null, Modifier.size(18.dp), tint = fg)
             if (text.isNotEmpty()) Text(
-                text, color = fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                text,
+                color = fg,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (loading || spinAlpha > 0.01f) {
@@ -469,7 +474,7 @@ fun LpCell(
             )
         }
         if (value != null) Text(
-            value, Modifier.padding(start = Sp.x8),
+            value, Modifier.padding(start = Sp.x8).widthIn(max = 160.dp),
             color = c.fg2, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         when {
@@ -526,6 +531,7 @@ fun StepperRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) { RowHead(label, sub, null) }
+        Spacer(Modifier.width(Sp.x12))
         LucianOdometerStepper(
             valueText = fmt(value),
             valueKey = value,

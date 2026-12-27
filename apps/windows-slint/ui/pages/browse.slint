@@ -171,8 +171,9 @@ export component BrowsePage inherits Rectangle {
 
                 Rectangle {
                     height: 40px;
-                    width: bc-row.preferred-width;
+                    width: min(bc-row.preferred-width, max(160px, col.width - (root.crumbs.length > 1 || root.active-search-query != "" ? 124px : 0px)));
                     border-radius: 13px;
+                    clip: true;
                     background: Theme.surface-card;
                     border-width: 1px;
                     border-color: Theme.border;
@@ -180,54 +181,63 @@ export component BrowsePage inherits Rectangle {
                     drop-shadow-offset-y: 4px;
                     drop-shadow-color: Theme.shadow-card;
 
-                    bc-row := HorizontalLayout {
-                        padding-left: 7px;
-                        padding-right: 9px;
-                        spacing: 2px;
-                        alignment: start;
+                    Flickable {
+                        width: 100%;
+                        height: 100%;
+                        interactive: true;
+                        content-height: 40px;
+                        content-width: bc-row.preferred-width;
 
-                        for c[idx] in root.crumbs: HorizontalLayout {
+                        bc-row := HorizontalLayout {
+                            height: 40px;
+                            padding-left: 7px;
+                            padding-right: 9px;
                             spacing: 2px;
                             alignment: start;
 
-                            if idx > 0: VerticalLayout {
-                                alignment: center;
-                                Image {
-                                    source: @image-url("../icons/chevron-right.svg");
-                                    width: 11px;
-                                    height: 11px;
-                                    colorize: Theme.text-muted;
-                                }
-                            }
+                            for c[idx] in root.crumbs: HorizontalLayout {
+                                spacing: 2px;
+                                alignment: start;
 
-                            VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    width: crumb-txt.preferred-width + 18px;
-                                    height: 28px;
-                                    border-radius: 9px;
-                                    background: idx == root.crumbs.length - 1 && root.active-search-query == ""
-                                        ? Theme.accent-soft
-                                        : (crumb-ta.has-hover ? Theme.surface-pill-h : transparent);
-                                    animate background { duration: 180ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-
-                                    crumb-txt := Text {
-                                        text: c.label;
-                                        color: idx == root.crumbs.length - 1 && root.active-search-query == ""
-                                            ? Theme.accent
-                                            : (crumb-ta.has-hover ? Theme.text : Theme.text-secondary);
-                                        font-size: 12.5px;
-                                        font-weight: idx == root.crumbs.length - 1 ? 700 : 500;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                        width: 100%;
-                                        height: 100%;
-                                        animate color { duration: 160ms; }
+                                if idx > 0: VerticalLayout {
+                                    alignment: center;
+                                    Image {
+                                        source: @image-url("../icons/chevron-right.svg");
+                                        width: 11px;
+                                        height: 11px;
+                                        colorize: Theme.text-muted;
                                     }
+                                }
 
-                                    crumb-ta := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { root.jump-crumb(idx); }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: crumb-txt.preferred-width + 18px;
+                                        height: 28px;
+                                        border-radius: 9px;
+                                        background: idx == root.crumbs.length - 1 && root.active-search-query == ""
+                                            ? Theme.accent-soft
+                                            : (crumb-ta.has-hover ? Theme.surface-pill-h : transparent);
+                                        animate background { duration: 180ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+                                        crumb-txt := Text {
+                                            text: c.label;
+                                            color: idx == root.crumbs.length - 1 && root.active-search-query == ""
+                                                ? Theme.accent
+                                                : (crumb-ta.has-hover ? Theme.text : Theme.text-secondary);
+                                            font-size: 12.5px;
+                                            font-weight: idx == root.crumbs.length - 1 ? 700 : 500;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            width: 100%;
+                                            height: 100%;
+                                            animate color { duration: 160ms; }
+                                        }
+
+                                        crumb-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.jump-crumb(idx); }
+                                        }
                                     }
                                 }
                             }

@@ -3,8 +3,6 @@ package localserve
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,14 +21,16 @@ import (
 )
 
 // ActorAvatarScheme 内部虚拟图片协议前缀：仅供 localserve.handleImg 识别并执行
-// 「Emby PrimaryImageTag 主图优先 → 缺失/404/空图时按演员名回退自定义静态 HTTP/本地目录头像源 + 缓存」。
+// 「Emby PrimaryImageTag 主图优先 → 缺失/404/空图时按演员名回退自定义静态 HTTP/本地目录头像源 + 持久化缓存」。
 const ActorAvatarScheme = "lp-actor://"
 
 const (
-	actorIndexTTL       = 10 * time.Minute
-	actorPrimaryNegTTL  = 10 * time.Minute
-	actorFallbackNegTTL = 5 * time.Minute
-	actorIndexMaxBytes  = 8 * 1024 * 1024
+	actorIndexTTL          = 10 * time.Minute
+	actorPrimaryNegTTL     = 10 * time.Minute
+	actorFallbackNegTTL    = 5 * time.Minute
+	actorSourceDownTTL     = 60 * time.Second
+	actorMultiProbeTimeout = 2500 * time.Millisecond
+	actorIndexMaxBytes     = 8 * 1024 * 1024
 )
 
 var (
@@ -38,9 +38,9 @@ var (
 	actorSourceGlobal   string
 )
 
-// SetActorAvatarSourceDefault 更新进程级自定义演员头像兜底源，并立即失效旧的索引与负缓存。
+// SetActorAvatarSourceDefault 更新进程级自定义演员头像兜底源（支持多源），并立即失效旧索引与冷却状态。
 func SetActorAvatarSourceDefault(raw string) {
-	cleaned := cleanActorSource(raw)
+	cleaned := strings.TrimSpace(raw)
 	actorSourceGlobalMu.Lock()
 	actorSourceGlobal = cleaned
 	actorSourceGlobalMu.Unlock()
@@ -49,11 +49,33 @@ func SetActorAvatarSourceDefault(raw string) {
 	}
 }
 
-// ActorAvatarSource 返回当前生效的进程级自定义演员头像源（空串表示关闭）。
+// ActorAvatarSource 返回当前生效的进程级自定义演员头像源原始配置（空串表示关闭）。
 func ActorAvatarSource() string {
 	actorSourceGlobalMu.RLock()
 	defer actorSourceGlobalMu.RUnlock()
 	return actorSourceGlobal
+}
+
+// ParseActorSources 解析多兜底源配置：支持逗号（含中文逗号）、分号（含中文分号）与换行分隔，保持优先级顺序并去重。
+func ParseActorSources(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == '\n' || r == '\r' || r == ',' || r == ';' || r == '，' || r == '；'
+	})
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, p := range parts {
+		item := strings.Trim(strings.TrimSpace(p), `"'`)
+		if item == "" || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	return out
 }
 
 // BuildActorAvatarURL 构造演职员兜底代理虚拟地址（交由三端既有的 /img?src=... 通道加载）。
@@ -70,8 +92,10 @@ func BuildActorAvatarURL(name, primaryURL string) string {
 	return ActorAvatarScheme + "avatar?" + q.Encode()
 }
 
-func cleanActorSource(raw string) string {
-	return strings.Trim(strings.TrimSpace(raw), `"'`)
+// actorFallbackCacheKey 跨线路统一持久化缓存键：不绑定具体局域网/Tailscale IP，
+// 确保在房间局域网缓存的头像出门走 Tailscale 时 100% 复用本地磁盘缓存（365 天有效）。
+func actorFallbackCacheKey(name string) string {
+	return "lp-actor:v1:" + strings.TrimSpace(name)
 }
 
 type actorIndexCache struct {
@@ -86,32 +110,37 @@ type actorIndexCache struct {
 
 type actorAvatarState struct {
 	source      string
-	idx         *actorIndexCache
-	idxInflight chan struct{}
+	indexes     map[string]*actorIndexCache
+	idxInflight map[string]chan struct{}
 	primaryNeg  map[string]time.Time
 	fallbackNeg map[string]time.Time
+	sourceDown  map[string]time.Time
 }
 
 func (s *Server) ensureActorStateLocked() *actorAvatarState {
 	if s.actorState == nil {
 		s.actorState = &actorAvatarState{
 			source:      ActorAvatarSource(),
+			indexes:     map[string]*actorIndexCache{},
+			idxInflight: map[string]chan struct{}{},
 			primaryNeg:  map[string]time.Time{},
 			fallbackNeg: map[string]time.Time{},
+			sourceDown:  map[string]time.Time{},
 		}
 	}
 	return s.actorState
 }
 
-// SetActorAvatarSource 更新当前 localserve 实例的自定义演员头像源并清空旧索引与负缓存。
+// SetActorAvatarSource 更新当前 localserve 实例的自定义演员头像源并清空旧索引、冷却与负缓存。
 func (s *Server) SetActorAvatarSource(raw string) {
-	cleaned := cleanActorSource(raw)
+	cleaned := strings.TrimSpace(raw)
 	s.actorMu.Lock()
 	st := s.ensureActorStateLocked()
 	st.source = cleaned
-	st.idx = nil
+	clear(st.indexes)
 	clear(st.primaryNeg)
 	clear(st.fallbackNeg)
+	clear(st.sourceDown)
 	s.actorMu.Unlock()
 }
 
@@ -165,9 +194,43 @@ func (s *Server) markActorNeg(primary bool, key string, ttl time.Duration) {
 	m[key] = time.Now().Add(ttl)
 }
 
-func actorSourceTag(source string) string {
-	sum := sha256.Sum256([]byte(source))
-	return hex.EncodeToString(sum[:6])
+func (s *Server) isActorSourceDown(src string) bool {
+	if src == "" {
+		return false
+	}
+	now := time.Now()
+	s.actorMu.Lock()
+	defer s.actorMu.Unlock()
+	st := s.ensureActorStateLocked()
+	exp, ok := st.sourceDown[src]
+	if !ok {
+		return false
+	}
+	if now.After(exp) {
+		delete(st.sourceDown, src)
+		return false
+	}
+	return true
+}
+
+func (s *Server) markActorSourceDown(src string, ttl time.Duration) {
+	if src == "" {
+		return
+	}
+	s.actorMu.Lock()
+	defer s.actorMu.Unlock()
+	st := s.ensureActorStateLocked()
+	st.sourceDown[src] = time.Now().Add(ttl)
+}
+
+func (s *Server) clearActorSourceDown(src string) {
+	if src == "" {
+		return
+	}
+	s.actorMu.Lock()
+	defer s.actorMu.Unlock()
+	st := s.ensureActorStateLocked()
+	delete(st.sourceDown, src)
 }
 
 // handleActorAvatar 处理 /img?src=lp-actor://avatar?name=...&primary=...
@@ -222,13 +285,13 @@ func (s *Server) handleActorAvatar(w http.ResponseWriter, r *http.Request, rawSr
 		}
 	}
 
-	source := s.currentActorSource()
+	sources := ParseActorSources(s.currentActorSource())
 	fbKey := ""
-	if source != "" && name != "" {
-		fbKey = "lp-actor:" + actorSourceTag(source) + ":" + name
+	if len(sources) > 0 && name != "" {
+		fbKey = actorFallbackCacheKey(name)
 	}
 
-	// 2) 优先命中已有缓存（主图缓存优先；若无主图或主图已确认 404，则直接命中兜底缓存）
+	// 2) 优先命中已有磁盘/内存持久化缓存（主图缓存优先；若无主图或主图已确认 404，直接命中跨线路兜底缓存）
 	if !forceRefresh {
 		if primaryOK {
 			if b := s.lookupCached(primaryOrigin, primary, primaryUpstream, primaryKey, wq, hq, primaryRaw); isLikelyImage(b) {
@@ -271,8 +334,8 @@ func (s *Server) handleActorAvatar(w http.ResponseWriter, r *http.Request, rawSr
 		}
 	}
 
-	// 4) 回退至自定义演员头像源（NAS 静态 HTTP + 可选 index.json / 本机目录 .actors）
-	if source == "" || name == "" || fbKey == "" {
+	// 4) 回退至自定义演员头像多源列表（按顺序容灾切换 + 断网源 60s 冷却 + 跨线路共享持久化缓存）
+	if len(sources) == 0 || name == "" || fbKey == "" {
 		http.Error(w, "演员头像不可用", http.StatusNotFound)
 		return
 	}
@@ -287,7 +350,7 @@ func (s *Server) handleActorAvatar(w http.ResponseWriter, r *http.Request, rawSr
 		}
 	}
 
-	b, ferr := s.fetchActorFallback(r.Context(), source, name, forceRefresh)
+	b, ferr := s.fetchActorFallbackMulti(r.Context(), sources, name, forceRefresh)
 	if ferr != nil || !isLikelyImage(b) {
 		if errors.Is(ferr, context.Canceled) {
 			return
@@ -305,9 +368,83 @@ func (s *Server) handleActorAvatar(w http.ResponseWriter, r *http.Request, rawSr
 	writeImage(w, b, false, true)
 }
 
-func (s *Server) fetchActorFallback(ctx context.Context, source, name string, forceRefresh bool) ([]byte, error) {
+func isHTTPActorSource(source string) bool {
 	low := strings.ToLower(source)
-	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
+	return strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://")
+}
+
+func isActorNotFoundErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	var uerr *upstreamStatusError
+	if errors.As(err, &uerr) {
+		return uerr.status == http.StatusNotFound || uerr.status == http.StatusGone
+	}
+	return false
+}
+
+// fetchActorFallbackMulti 按配置顺序遍历多个兜底源：
+// - 自动跳过处于 60s 断网冷却中的不可达源（若全部都在冷却中则兜底按原顺序全试一遍）；
+// - 多源模式下单个 HTTP 源使用 2.5s 快探超时，避免出门连不到局域网 IP 干等 20s；
+// - 遇到网络错误/超时/5xx 时标记该源冷却 60s 并无缝切下一源；遇到 404 不拉黑但继续尝试后续源。
+func (s *Server) fetchActorFallbackMulti(ctx context.Context, sources []string, name string, forceRefresh bool) ([]byte, error) {
+	if len(sources) == 0 {
+		return nil, os.ErrNotExist
+	}
+	multi := len(sources) > 1
+	candidates := make([]string, 0, len(sources))
+	if forceRefresh || !multi {
+		candidates = sources
+	} else {
+		for _, src := range sources {
+			if !s.isActorSourceDown(src) {
+				candidates = append(candidates, src)
+			}
+		}
+		// 若全部源都在冷却窗口内，放行按原顺序重探一遍，防止恢复联网后被锁死
+		if len(candidates) == 0 {
+			candidates = sources
+		}
+	}
+
+	var lastErr error = os.ErrNotExist
+	for _, src := range candidates {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		tryCtx := ctx
+		var cancel context.CancelFunc
+		if multi && isHTTPActorSource(src) {
+			tryCtx, cancel = context.WithTimeout(ctx, actorMultiProbeTimeout)
+		}
+		b, err := s.fetchActorFallbackSingle(tryCtx, src, name, forceRefresh)
+		if cancel != nil {
+			cancel()
+		}
+		if err == nil && isLikelyImage(b) {
+			s.clearActorSourceDown(src)
+			return b, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			lastErr = err
+			if multi && isHTTPActorSource(src) && !isActorNotFoundErr(err) {
+				// 连接超时、拒绝、不可达或 5xx：记入 60s 冷却，让同页其余演职员 0ms 跳过
+				s.markActorSourceDown(src, actorSourceDownTTL)
+			}
+		}
+	}
+	return nil, lastErr
+}
+
+func (s *Server) fetchActorFallbackSingle(ctx context.Context, source, name string, forceRefresh bool) ([]byte, error) {
+	if isHTTPActorSource(source) {
 		return s.fetchActorHTTP(ctx, source, name, forceRefresh)
 	}
 	return s.fetchActorLocal(source, name, forceRefresh)
@@ -326,13 +463,20 @@ func (s *Server) fetchActorHTTP(ctx context.Context, source, name string, forceR
 
 	isDirectIndex := strings.HasSuffix(strings.ToLower(strings.SplitN(source, "?", 2)[0]), ".json")
 
-	// 形态 2：可选 index.json 索引（支持直接填 index.json 地址，或在目录基址下自动探测 <base>/index.json）
-	if idx := s.getOrLoadHTTPActorIndex(ctx, source, isDirectIndex, forceRefresh); idx != nil {
+	// 形态 2：可选 index.json 索引（若探测 index.json 发生网络/超时错误则立刻返回该错误，触发多源快切）
+	idx, idxErr := s.getOrLoadHTTPActorIndex(ctx, source, isDirectIndex, forceRefresh)
+	if idxErr != nil && !isActorNotFoundErr(idxErr) {
+		return nil, idxErr
+	}
+	if idx != nil {
 		if rel, ok := lookupActorIndex(idx, name); ok {
 			if target, okURL := resolveActorIndexedURL(source, idx.baseURL, rel); okURL {
 				b, err := s.fetch(ctx, target, nil)
 				if err == nil && isLikelyImage(b) {
 					return b, nil
+				}
+				if err != nil && !isActorNotFoundErr(err) {
+					return nil, err
 				}
 			}
 		}
@@ -352,40 +496,36 @@ func (s *Server) fetchActorHTTP(ctx context.Context, source, name string, forceR
 		if err == nil && isLikelyImage(b) {
 			return b, nil
 		}
-		if errors.Is(err, context.Canceled) {
-			return nil, err
-		}
-		var uerr *upstreamStatusError
-		if err != nil && !errors.As(err, &uerr) {
-			// 连接拒绝 / 超时等网络级错误直接中止，不连试 4 次浪费时间
+		if err != nil && !isActorNotFoundErr(err) {
+			// 连接拒绝 / 超时 / 5xx 等非 404 错误直接中止，立刻切下一源
 			return nil, err
 		}
 	}
 	return nil, os.ErrNotExist
 }
 
-func (s *Server) getOrLoadHTTPActorIndex(ctx context.Context, source string, isDirectIndex, forceRefresh bool) *actorIndexCache {
+func (s *Server) getOrLoadHTTPActorIndex(ctx context.Context, source string, isDirectIndex, forceRefresh bool) (*actorIndexCache, error) {
 	for {
 		s.actorMu.Lock()
 		st := s.ensureActorStateLocked()
-		if !forceRefresh && st.idx != nil && !st.idx.isLocal && st.idx.source == source && time.Since(st.idx.fetchedAt) < actorIndexTTL {
-			cached := st.idx
-			s.actorMu.Unlock()
-			return cached
+		if !forceRefresh {
+			if cached, ok := st.indexes[source]; ok && cached != nil && !cached.isLocal && time.Since(cached.fetchedAt) < actorIndexTTL {
+				s.actorMu.Unlock()
+				return cached, nil
+			}
 		}
-		if st.idxInflight != nil {
-			ch := st.idxInflight
+		if ch, busy := st.idxInflight[source]; busy {
 			s.actorMu.Unlock()
 			select {
 			case <-ch:
 				forceRefresh = false
 				continue
 			case <-ctx.Done():
-				return nil
+				return nil, ctx.Err()
 			}
 		}
 		ch := make(chan struct{})
-		st.idxInflight = ch
+		st.idxInflight[source] = ch
 		s.actorMu.Unlock()
 
 		var indexURL, baseURL string
@@ -414,22 +554,34 @@ func (s *Server) getOrLoadHTTPActorIndex(ctx context.Context, source string, isD
 			baseURL:   baseURL,
 		}
 		fetchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		if b, err := s.fetchRawBounded(fetchCtx, indexURL, actorIndexMaxBytes); err == nil && len(b) > 0 {
-			parseActorIndexJSON(b, loaded)
-		}
+		b, fetchErr := s.fetchRawBounded(fetchCtx, indexURL, actorIndexMaxBytes)
 		cancel()
+
+		cacheIt := false
+		if fetchErr == nil && len(b) > 0 {
+			parseActorIndexJSON(b, loaded)
+			cacheIt = true
+		} else if isActorNotFoundErr(fetchErr) {
+			// 服务端在线但未提供 index.json：缓存空索引 10 分钟，避免每次都多打一次 404
+			cacheIt = true
+		}
 
 		s.actorMu.Lock()
 		st = s.ensureActorStateLocked()
-		if st.source == "" || st.source == source {
-			st.idx = loaded
+		if cacheIt {
+			st.indexes[source] = loaded
 		}
-		if st.idxInflight == ch {
-			st.idxInflight = nil
+		if st.idxInflight[source] == ch {
+			delete(st.idxInflight, source)
 		}
 		close(ch)
 		s.actorMu.Unlock()
-		return loaded
+
+		if !cacheIt && fetchErr != nil {
+			// 网络/超时错误不缓存空索引，返回错误给上层触发多源故障切换
+			return nil, fetchErr
+		}
+		return loaded, nil
 	}
 }
 
@@ -640,10 +792,11 @@ func (s *Server) fetchActorLocal(root, name string, forceRefresh bool) ([]byte, 
 func (s *Server) getOrLoadLocalActorIndex(cleanRoot string, forceRefresh bool) *actorIndexCache {
 	s.actorMu.Lock()
 	st := s.ensureActorStateLocked()
-	if !forceRefresh && st.idx != nil && st.idx.isLocal && st.idx.localRoot == cleanRoot && time.Since(st.idx.fetchedAt) < actorIndexTTL {
-		cached := st.idx
-		s.actorMu.Unlock()
-		return cached
+	if !forceRefresh {
+		if cached, ok := st.indexes[cleanRoot]; ok && cached != nil && cached.isLocal && time.Since(cached.fetchedAt) < actorIndexTTL {
+			s.actorMu.Unlock()
+			return cached
+		}
 	}
 	s.actorMu.Unlock()
 
@@ -686,7 +839,7 @@ func (s *Server) getOrLoadLocalActorIndex(cleanRoot string, forceRefresh bool) *
 
 	s.actorMu.Lock()
 	st = s.ensureActorStateLocked()
-	st.idx = loaded
+	st.indexes[cleanRoot] = loaded
 	s.actorMu.Unlock()
 	return loaded
 }

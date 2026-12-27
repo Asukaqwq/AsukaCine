@@ -3794,17 +3794,17 @@ export component SettingsPage inherits Rectangle {
                             }
                         }
 
-                        // 自定义演员头像兜底源（兼容极影视 Emby 端口本地 NFO / .actors 缺头像场景）
+                        // 自定义演员头像兜底源（兼容极影视 Emby 端口本地 NFO / .actors 缺头像场景，支持多源容灾与跨线路持久缓存）
                         SettingsPanel {
                             title: "演员头像兜底源";
-                            description: "优先使用 Emby / 极影视原主图；缺图或 404 时按演员名回退到 NAS 静态 HTTP（支持可选 index.json）或本机 .actors 目录";
+                            description: "优先使用 Emby / 极影视原主图；缺图或 404 时按顺序回退（支持逗号分隔多地址，如局域网 + Tailscale，断网源自动冷却 60 秒；命中后持久化缓存在本地磁盘并跨线路复用）";
                             badge: root.actor-avatar-source != "" ? "已启用" : "未配置";
 
                             HorizontalLayout {
                                 spacing: 10px;
                                 CinemaInput {
                                     text <=> root.actor-avatar-source;
-                                    placeholder: "如 http://192.168.1.10:8099 或 Z:\\Link\\JAV（留空关闭）";
+                                    placeholder: "多个源用逗号分隔，如 http://192.168.1.10:8099, http://100.x.y.z:8099（留空关闭）";
                                     horizontal-stretch: 1;
                                     input-height: 36px;
                                 }

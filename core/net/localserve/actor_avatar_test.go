@@ -157,3 +157,70 @@ func TestActorAvatar_LocalDotActorsDirectory(t *testing.T) {
 		t.Fatalf("expected poster.jpg outside .actors to be ignored (404), got %d", respPoster.StatusCode)
 	}
 }
+
+func TestActorAvatar_MultiSourceFailoverCooldownAndSharedCache(t *testing.T) {
+	// 1) 验证多源解析（逗号/中文逗号/分号/换行 + 去重保序）
+	parsed := ParseActorSources(" http://192.168.1.10:8099 ， http://100.64.0.1:8099\nhttp://192.168.1.10:8099 ; Z:\\Link\\JAV ")
+	if len(parsed) != 3 || parsed[0] != "http://192.168.1.10:8099" || parsed[1] != "http://100.64.0.1:8099" || parsed[2] != `Z:\Link\JAV` {
+		t.Fatalf("unexpected ParseActorSources result: %#v", parsed)
+	}
+
+	// 2) 模拟“在家局域网源”当前不可达（已关闭监听端口），“外网 Tailscale 源”正常返回头像
+	deadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	deadURL := deadSrv.URL
+	deadSrv.Close() // 立刻拒绝连接，模拟出门在外局域网源不可达
+
+	tailscaleHits := 0
+	tailscaleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tailscaleHits++
+		switch r.URL.Path {
+		case "/index.json":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"多源测试演员A": "多源测试演员A.jpg",
+				"多源测试演员B": "多源测试演员B.jpg",
+			})
+		case "/多源测试演员A.jpg", "/多源测试演员B.jpg":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(tinyPNG)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer tailscaleSrv.Close()
+
+	srv, err := Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	srv.MinFetchInterval = 0
+	srv.SetActorAvatarSource(deadURL + " , " + tailscaleSrv.URL)
+
+	// 首次请求：局域网源连接失败 → 立刻记入 60s 冷却并无缝切到 Tailscale 源
+	respA, bA := getProxied(t, srv, BuildActorAvatarURL("多源测试演员A", ""))
+	if respA.StatusCode != 200 || len(bA) != len(tinyPNG) {
+		t.Fatalf("expected failover to Tailscale for actor A, got status=%d len=%d", respA.StatusCode, len(bA))
+	}
+	if !srv.isActorSourceDown(deadURL) {
+		t.Fatalf("expected dead LAN source to be marked in cooldown")
+	}
+
+	// 第二个演员：直接跳过冷却中的局域网源，0 延迟命中 Tailscale
+	respB, bB := getProxied(t, srv, BuildActorAvatarURL("多源测试演员B", ""))
+	if respB.StatusCode != 200 || len(bB) != len(tinyPNG) {
+		t.Fatalf("expected direct hit on Tailscale for actor B, got status=%d len=%d", respB.StatusCode, len(bB))
+	}
+
+	// 切换配置（例如改端口或只保留单源）后，已落盘的跨线路统一缓存键依然 100% 命中，零回源
+	beforeHits := tailscaleHits
+	srv.SetActorAvatarSource(tailscaleSrv.URL)
+	respCached, _ := getProxied(t, srv, BuildActorAvatarURL("多源测试演员A", ""))
+	if respCached.StatusCode != 200 || respCached.Header.Get("X-LP-Cache") != "hit" {
+		t.Fatalf("expected cross-line shared cache hit after changing source list, got status=%d cache=%q",
+			respCached.StatusCode, respCached.Header.Get("X-LP-Cache"))
+	}
+	if tailscaleHits != beforeHits {
+		t.Fatalf("expected 0 extra hits on shared cache hit, got +%d", tailscaleHits-beforeHits)
+	}
+}

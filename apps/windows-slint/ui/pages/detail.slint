@@ -38,7 +38,7 @@ component RectPlayButton inherits Rectangle {
     property <color> base-sep: #14161A22;
 
     height: 44px;
-    width: max(232px, base-row.preferred-width);
+    width: clamp(base-row.preferred-width, 232px, 340px);
     background: transparent;
 
     body := Rectangle {
@@ -129,6 +129,7 @@ component RectPlayButton inherits Rectangle {
                             font-size: 13.5px;
                             font-weight: 700;
                             horizontal-alignment: center;
+                            overflow: elide;
                         }
                         if root.sublabel != "": Text {
                             text: root.sublabel;
@@ -136,6 +137,7 @@ component RectPlayButton inherits Rectangle {
                             font-size: 10px;
                             font-weight: 500;
                             horizontal-alignment: center;
+                            overflow: elide;
                         }
                     }
                 }
@@ -223,6 +225,7 @@ component RectPlayButton inherits Rectangle {
                                 font-size: 13.5px;
                                 font-weight: 700;
                                 horizontal-alignment: center;
+                                overflow: elide;
                             }
                             if root.sublabel != "": Text {
                                 text: root.sublabel;
@@ -230,6 +233,7 @@ component RectPlayButton inherits Rectangle {
                                 font-size: 10px;
                                 font-weight: 500;
                                 horizontal-alignment: center;
+                                overflow: elide;
                             }
                         }
                     }

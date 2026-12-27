@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v1.1.2-E63946?style=flat" alt="Version">
+  <img src="https://img.shields.io/badge/Version-v1.1.3-E63946?style=flat" alt="Version">
   <img src="https://img.shields.io/badge/Windows-x64%20Native-0078D4?style=flat" alt="Windows">
   <img src="https://img.shields.io/badge/Android-arm64--v8a-3DDC84?style=flat" alt="Android">
   <img src="https://img.shields.io/badge/Telemetry-Zero-16A34A?style=flat" alt="Zero Telemetry">
@@ -31,7 +31,7 @@
 ### 沉浸式影院界面
 - **全出血无界舞台**：首页与详情页剧照直顶窗口上沿，顶栏与侧栏融入影片封面动态取色，深色影院炭黑与浅色画廊双主题无缝切换。
 - **细腻物理微动效**：顶栏、分段器、开关、收藏反馈、播放/暂停形变与跳过胶囊均采用克制的弹簧微动效，桌面端与移动端体验统一。
-- **多源影视信息展示**：行内呈现 IMDb、Trakt、烂番茄、爆米花、TMDB、MAL 评分，自动补全剧集简介、分集剧照与演职员信息；支持配置自定义演员头像兜底源（NAS 静态 HTTP 服务含可选 `index.json` 或本地 `.actors` 目录），自动补齐本地 NFO 媒体库缺失头像；Android 平板横屏提供独立侧边导航与自然 16:9 影院舞台布局。
+- **多源影视信息展示**：行内呈现 IMDb、Trakt、烂番茄、爆米花、TMDB、MAL 评分，自动补全剧集简介、分集剧照与演职员信息；支持配置多个自定义演员头像兜底源（如局域网 NAS + Tailscale 静态 HTTP 服务按序快速探测与断线冷却，或本地 `.actors` 目录，跨线路共享长期本地磁盘缓存），自动补齐本地 NFO 媒体库缺失头像；Android 平板横屏提供独立侧边导航与自然 16:9 影院舞台布局。
 
 ### 多平台媒体源管理与网盘直挂
 - **广泛兼容**：原生支持 **Emby**、**极空间（极影视）**、**Jellyfin**、**Plex**、**飞牛影视（fnOS）**、**UHD**、**夸克网盘直连挂载**以及本地文件夹直播与拖入播放。
