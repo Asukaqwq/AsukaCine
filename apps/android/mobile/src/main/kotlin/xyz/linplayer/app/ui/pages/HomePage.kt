@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -45,8 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -315,12 +315,10 @@ fun HomePage(nav: NavController) {
         }
     }
 
-    var activeHeroBackdrop by remember { mutableStateOf<String?>(null) }
-
-    // 统一跟随全站深浅主题 + 封面动态主色柔和浸润（主色仅在 drawBehind 绘制阶段读取，零 60-120fps 整页重组）
+    // Hero 当前轮播封面状态由独立叶组件 HomeToneBackdrop 消费，7 秒自动轮播零整页重组
+    val activeHeroBackdrop = remember { mutableStateOf<String?>(null) }
     val c = Lp.colors
     val appIsDark = c.isDark
-    val heroToneState = rememberToneState(activeHeroBackdrop, if (appIsDark) Color(0xFF1A1A1E) else Color(0xFFE5E6EB))
     val baseBg = c.bg
     LpImmersive(topScrim = false, bar = {
         /* ☠ **胶囊必须由 Row 给它定宽**【用户定 2026-09-07】。
@@ -349,6 +347,8 @@ fun HomePage(nav: NavController) {
             return@LpImmersive
         }
 
+        Box(Modifier.fillMaxSize()) {
+        HomeToneBackdrop(activeHeroBackdrop, baseBg, appIsDark, Modifier.matchParentSize())
         @OptIn(ExperimentalMaterial3Api::class)
         PullToRefreshBox(
             isRefreshing = refreshing,
@@ -358,26 +358,14 @@ fun HomePage(nav: NavController) {
                 pendingResumeReset = true
                 forceSeq++
             },
-            modifier = Modifier.fillMaxSize().drawBehind {
-                val heroTone = heroToneState.value
-                val topTone = androidx.compose.ui.graphics.lerp(baseBg, heroTone, if (appIsDark) 0.42f else 0.26f)
-                val midTone = androidx.compose.ui.graphics.lerp(baseBg, heroTone, if (appIsDark) 0.20f else 0.11f)
-                drawRect(
-                    Brush.verticalGradient(
-                        0.00f to topTone,
-                        0.58f to topTone,
-                        0.82f to midTone,
-                        1.00f to baseBg,
-                    )
-                )
-            },
+            modifier = Modifier.fillMaxSize(),
         ) {
         LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
             item("hero", contentType = "hero") {
                 Hero(
                     block = hero,
                     list = list,
-                    onActiveBackdrop = { activeHeroBackdrop = it },
+                    onActiveBackdrop = { activeHeroBackdrop.value = it },
                     open = open,
                 )
             }
@@ -430,8 +418,37 @@ fun HomePage(nav: NavController) {
             item("tail", contentType = "spacer") { Spacer(Modifier.height(Sp.x26)) }
         }
         }
+        }
     }
 
+}
+
+@Composable
+private fun HomeToneBackdrop(
+    backdropState: androidx.compose.runtime.State<String?>,
+    baseBg: Color,
+    isDark: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val heroToneState = rememberToneState(
+        backdropState.value,
+        if (isDark) Color(0xFF1A1A1E) else Color(0xFFE5E6EB),
+    )
+    Box(
+        modifier.drawBehind {
+            val heroTone = heroToneState.value
+            val topTone = androidx.compose.ui.graphics.lerp(baseBg, heroTone, if (isDark) 0.42f else 0.26f)
+            val midTone = androidx.compose.ui.graphics.lerp(baseBg, heroTone, if (isDark) 0.20f else 0.11f)
+            drawRect(
+                Brush.verticalGradient(
+                    0.00f to topTone,
+                    0.58f to topTone,
+                    0.82f to midTone,
+                    1.00f to baseBg,
+                )
+            )
+        }
+    )
 }
 
 /**
@@ -450,12 +467,8 @@ private fun ServerChip(account: Account?, expanded: Boolean = false, onClick: ()
     val motion = LocalMotionScale.current
     val icon = account?.id?.let { rememberServerIcon(it) }
     val shape = RoundedCornerShape(R.pill)
-    val chipBg = if (c.isDark) Color.Black.copy(alpha = .32f) else Color.White.copy(alpha = .82f)
-    val chipBorder = if (c.isDark) Color.White.copy(alpha = .24f) else Color.Black.copy(alpha = .11f)
-    val sheen = Brush.verticalGradient(
-        0f to Color.White.copy(alpha = if (c.isDark) .16f else .52f),
-        0.55f to Color.Transparent,
-    )
+    val chipBg = if (c.isDark) Color.White.copy(alpha = .15f) else Color.White.copy(alpha = .86f)
+    val chipBorder = if (c.isDark) Color.White.copy(alpha = .18f) else Color(0x141C1C1E)
     val chipFg = if (c.isDark) Color.White else c.fg
     val chevRot by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
@@ -464,15 +477,8 @@ private fun ServerChip(account: Account?, expanded: Boolean = false, onClick: ()
     )
     Row(
         Modifier.height(38.dp)
-            .shadow(
-                elevation = if (c.isDark) 8.dp else 6.dp,
-                shape = shape,
-                ambientColor = Color.Black.copy(alpha = if (c.isDark) 0.32f else 0.12f),
-                spotColor = Color.Black.copy(alpha = if (c.isDark) 0.40f else 0.14f),
-            )
             .clip(shape)
             .background(chipBg)
-            .background(sheen)
             .border(Dim.hairline, chipBorder, shape)
             .pressable(onClick)
             .padding(start = 8.dp, end = 12.dp),
@@ -653,40 +659,38 @@ private fun Hero(
                                     .width(wideBackdropW)
                                     .fillMaxHeight()
                                     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                                    .drawWithContent {
-                                        drawContent()
-                                        drawRect(
-                                            brush = Brush.horizontalGradient(
-                                                0.00f to Color.Transparent,
-                                                0.14f to Color.Black.copy(alpha = 0.24f),
-                                                0.36f to Color.Black.copy(alpha = 0.84f),
-                                                0.54f to Color.Black,
-                                                1.00f to Color.Black,
-                                            ),
-                                            blendMode = BlendMode.DstIn,
+                                    .drawWithCache {
+                                        val hMask = Brush.horizontalGradient(
+                                            0.00f to Color.Transparent,
+                                            0.14f to Color.Black.copy(alpha = 0.24f),
+                                            0.36f to Color.Black.copy(alpha = 0.84f),
+                                            0.54f to Color.Black,
+                                            1.00f to Color.Black,
                                         )
-                                        drawRect(
-                                            brush = if (isDark) {
-                                                Brush.verticalGradient(
-                                                    0.00f to Color.Black.copy(alpha = 0.80f),
-                                                    0.16f to Color.Black,
-                                                    0.64f to Color.Black,
-                                                    0.86f to Color.Black.copy(alpha = 0.28f),
-                                                    0.97f to Color.Transparent,
-                                                    1.00f to Color.Transparent,
-                                                )
-                                            } else {
-                                                Brush.verticalGradient(
-                                                    0.00f to Color.Black.copy(alpha = 0.68f),
-                                                    0.16f to Color.Black,
-                                                    0.62f to Color.Black.copy(alpha = 0.94f),
-                                                    0.84f to Color.Black.copy(alpha = 0.26f),
-                                                    0.97f to Color.Transparent,
-                                                    1.00f to Color.Transparent,
-                                                )
-                                            },
-                                            blendMode = BlendMode.DstIn,
-                                        )
+                                        val vMask = if (isDark) {
+                                            Brush.verticalGradient(
+                                                0.00f to Color.Black.copy(alpha = 0.80f),
+                                                0.16f to Color.Black,
+                                                0.64f to Color.Black,
+                                                0.86f to Color.Black.copy(alpha = 0.28f),
+                                                0.97f to Color.Transparent,
+                                                1.00f to Color.Transparent,
+                                            )
+                                        } else {
+                                            Brush.verticalGradient(
+                                                0.00f to Color.Black.copy(alpha = 0.68f),
+                                                0.16f to Color.Black,
+                                                0.62f to Color.Black.copy(alpha = 0.94f),
+                                                0.84f to Color.Black.copy(alpha = 0.26f),
+                                                0.97f to Color.Transparent,
+                                                1.00f to Color.Transparent,
+                                            )
+                                        }
+                                        onDrawWithContent {
+                                            drawContent()
+                                            drawRect(brush = hMask, blendMode = BlendMode.DstIn)
+                                            drawRect(brush = vMask, blendMode = BlendMode.DstIn)
+                                        }
                                     },
                             ) {
                                 NetImage(
@@ -702,30 +706,30 @@ private fun Hero(
                                     .fillMaxWidth()
                                     .height(phoneBackdropH)
                                     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                                    .drawWithContent {
-                                        drawContent()
-                                        drawRect(
-                                            brush = if (isDark) {
-                                                Brush.verticalGradient(
-                                                    0.00f to Color.Black.copy(alpha = 0.72f),
-                                                    0.16f to Color.Black,
-                                                    0.56f to Color.Black,
-                                                    0.80f to Color.Black.copy(alpha = 0.30f),
-                                                    0.97f to Color.Transparent,
-                                                    1.00f to Color.Transparent,
-                                                )
-                                            } else {
-                                                Brush.verticalGradient(
-                                                    0.00f to Color.Black.copy(alpha = 0.48f),
-                                                    0.16f to Color.Black.copy(alpha = 0.92f),
-                                                    0.54f to Color.Black.copy(alpha = 0.92f),
-                                                    0.78f to Color.Black.copy(alpha = 0.26f),
-                                                    0.97f to Color.Transparent,
-                                                    1.00f to Color.Transparent,
-                                                )
-                                            },
-                                            blendMode = BlendMode.DstIn,
-                                        )
+                                    .drawWithCache {
+                                        val vMask = if (isDark) {
+                                            Brush.verticalGradient(
+                                                0.00f to Color.Black.copy(alpha = 0.72f),
+                                                0.16f to Color.Black,
+                                                0.56f to Color.Black,
+                                                0.80f to Color.Black.copy(alpha = 0.30f),
+                                                0.97f to Color.Transparent,
+                                                1.00f to Color.Transparent,
+                                            )
+                                        } else {
+                                            Brush.verticalGradient(
+                                                0.00f to Color.Black.copy(alpha = 0.48f),
+                                                0.16f to Color.Black.copy(alpha = 0.92f),
+                                                0.54f to Color.Black.copy(alpha = 0.92f),
+                                                0.78f to Color.Black.copy(alpha = 0.26f),
+                                                0.97f to Color.Transparent,
+                                                1.00f to Color.Transparent,
+                                            )
+                                        }
+                                        onDrawWithContent {
+                                            drawContent()
+                                            drawRect(brush = vMask, blendMode = BlendMode.DstIn)
+                                        }
                                     },
                             ) {
                                 NetImage(
@@ -989,7 +993,7 @@ private fun PluginHomeSection(sec: JsonObject, nav: NavController) {
             contentPadding = PaddingValues(horizontal = Sp.x16),
             horizontalArrangement = Arrangement.spacedBy(Sp.x10),
         ) {
-            items(got, key = { it.str("id") ?: "" }) { x ->
+            itemsIndexed(got, key = { idx, it -> it.str("id")?.takeIf { s -> s.isNotEmpty() } ?: "idx_$idx" }) { _, x ->
                 SourceCard(x, {
                     // 条目带来源(D282),按它回到对应数据源的详情页
                     nav.navigate(Route.SourceDetail(x.str("source") ?: "", x.str("id") ?: ""))

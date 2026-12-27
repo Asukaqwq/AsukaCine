@@ -329,8 +329,10 @@ func (s *Server) handleActorAvatar(w http.ResponseWriter, r *http.Request, rawSr
 			if errors.Is(ferr, context.Canceled) {
 				return
 			}
-			// 主图返回 404/空体/非图片：写入短时负缓存并立即回落自定义头像源
-			s.markActorNeg(true, primaryKey, actorPrimaryNegTTL)
+			// 仅主图明确 404/空体/非图片时写入短时负缓存；429/5xx/网络超时不毒化负缓存
+			if isActorNotFoundErr(ferr) || (ferr == nil && !isLikelyImage(b)) {
+				s.markActorNeg(true, primaryKey, actorPrimaryNegTTL)
+			}
 		}
 	}
 
@@ -355,7 +357,10 @@ func (s *Server) handleActorAvatar(w http.ResponseWriter, r *http.Request, rawSr
 		if errors.Is(ferr, context.Canceled) {
 			return
 		}
-		s.markActorNeg(false, fbKey, actorFallbackNegTTL)
+		// 仅明确 404/不存在/非图片时记入负缓存；切网瞬态超时或 5xx 不写 5 分钟负缓存，避免屏蔽 60s 冷却恢复
+		if isActorNotFoundErr(ferr) || (ferr == nil && !isLikelyImage(b)) {
+			s.markActorNeg(false, fbKey, actorFallbackNegTTL)
+		}
 		http.Error(w, "演员头像未命中", http.StatusNotFound)
 		return
 	}
@@ -447,7 +452,7 @@ func (s *Server) fetchActorFallbackSingle(ctx context.Context, source, name stri
 	if isHTTPActorSource(source) {
 		return s.fetchActorHTTP(ctx, source, name, forceRefresh)
 	}
-	return s.fetchActorLocal(source, name, forceRefresh)
+	return s.fetchActorLocal(ctx, source, name, forceRefresh)
 }
 
 func (s *Server) fetchActorHTTP(ctx context.Context, source, name string, forceRefresh bool) ([]byte, error) {
@@ -767,7 +772,7 @@ func escapeSegmentIfNeeded(seg string) string {
 	return url.PathEscape(seg)
 }
 
-func (s *Server) fetchActorLocal(root, name string, forceRefresh bool) ([]byte, error) {
+func (s *Server) fetchActorLocal(ctx context.Context, root, name string, forceRefresh bool) ([]byte, error) {
 	cleanRoot := filepath.Clean(root)
 	if cleanRoot == "" || cleanRoot == "." {
 		return nil, os.ErrNotExist
@@ -782,66 +787,87 @@ func (s *Server) fetchActorLocal(root, name string, forceRefresh bool) ([]byte, 
 		}
 	}
 	// 其次查缓存的本地递归索引（支持 Z:\Link\JAV\<番号目录>\.actors\<演员名>.jpg）
-	idx := s.getOrLoadLocalActorIndex(cleanRoot, forceRefresh)
+	idx, err := s.getOrLoadLocalActorIndex(ctx, cleanRoot, forceRefresh)
+	if err != nil {
+		return nil, err
+	}
 	if target, ok := lookupActorIndex(idx, name); ok && isUnderDir(target, cleanRoot) {
 		return readLocalImageFile(target)
 	}
 	return nil, os.ErrNotExist
 }
 
-func (s *Server) getOrLoadLocalActorIndex(cleanRoot string, forceRefresh bool) *actorIndexCache {
-	s.actorMu.Lock()
-	st := s.ensureActorStateLocked()
-	if !forceRefresh {
-		if cached, ok := st.indexes[cleanRoot]; ok && cached != nil && cached.isLocal && time.Since(cached.fetchedAt) < actorIndexTTL {
-			s.actorMu.Unlock()
-			return cached
+func (s *Server) getOrLoadLocalActorIndex(ctx context.Context, cleanRoot string, forceRefresh bool) (*actorIndexCache, error) {
+	for {
+		s.actorMu.Lock()
+		st := s.ensureActorStateLocked()
+		if !forceRefresh {
+			if cached, ok := st.indexes[cleanRoot]; ok && cached != nil && cached.isLocal && time.Since(cached.fetchedAt) < actorIndexTTL {
+				s.actorMu.Unlock()
+				return cached, nil
+			}
 		}
-	}
-	s.actorMu.Unlock()
-
-	loaded := &actorIndexCache{
-		source:    cleanRoot,
-		fetchedAt: time.Now(),
-		exact:     map[string]string{},
-		folded:    map[string]string{},
-		isLocal:   true,
-		localRoot: cleanRoot,
-	}
-	info, err := os.Stat(cleanRoot)
-	if err == nil && info.IsDir() {
-		rootDepth := strings.Count(cleanRoot, string(filepath.Separator))
-		_ = filepath.WalkDir(cleanRoot, func(p string, d fs.DirEntry, werr error) error {
-			if werr != nil {
-				return nil
+		if ch, busy := st.idxInflight[cleanRoot]; busy {
+			s.actorMu.Unlock()
+			select {
+			case <-ch:
+				forceRefresh = false
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
 			}
-			depth := strings.Count(p, string(filepath.Separator)) - rootDepth
-			if d.IsDir() {
-				if depth > 3 {
-					return filepath.SkipDir
+		}
+		ch := make(chan struct{})
+		st.idxInflight[cleanRoot] = ch
+		s.actorMu.Unlock()
+
+		loaded := &actorIndexCache{
+			source:    cleanRoot,
+			fetchedAt: time.Now(),
+			exact:     map[string]string{},
+			folded:    map[string]string{},
+			isLocal:   true,
+			localRoot: cleanRoot,
+		}
+		info, err := os.Stat(cleanRoot)
+		if err == nil && info.IsDir() {
+			rootDepth := strings.Count(cleanRoot, string(filepath.Separator))
+			_ = filepath.WalkDir(cleanRoot, func(p string, d fs.DirEntry, werr error) error {
+				if werr != nil {
+					return nil
 				}
+				depth := strings.Count(p, string(filepath.Separator)) - rootDepth
+				if d.IsDir() {
+					if depth > 3 {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				ext := strings.ToLower(filepath.Ext(d.Name()))
+				if ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".webp" {
+					return nil
+				}
+				// 仅收录根目录文件与任意 .actors 目录下的头像，不误把影片 poster/fanart 当演员头像
+				parentBase := strings.ToLower(filepath.Base(filepath.Dir(p)))
+				if depth > 1 && parentBase != ".actors" && parentBase != "actors" {
+					return nil
+				}
+				actorName := strings.TrimSuffix(d.Name(), filepath.Ext(d.Name()))
+				addActorIndexEntry(loaded, actorName, p)
 				return nil
-			}
-			ext := strings.ToLower(filepath.Ext(d.Name()))
-			if ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".webp" {
-				return nil
-			}
-			// 仅收录根目录文件与任意 .actors 目录下的头像，不误把影片 poster/fanart 当演员头像
-			parentBase := strings.ToLower(filepath.Base(filepath.Dir(p)))
-			if depth > 1 && parentBase != ".actors" && parentBase != "actors" {
-				return nil
-			}
-			actorName := strings.TrimSuffix(d.Name(), filepath.Ext(d.Name()))
-			addActorIndexEntry(loaded, actorName, p)
-			return nil
-		})
-	}
+			})
+		}
 
-	s.actorMu.Lock()
-	st = s.ensureActorStateLocked()
-	st.indexes[cleanRoot] = loaded
-	s.actorMu.Unlock()
-	return loaded
+		s.actorMu.Lock()
+		st = s.ensureActorStateLocked()
+		st.indexes[cleanRoot] = loaded
+		if st.idxInflight[cleanRoot] == ch {
+			delete(st.idxInflight, cleanRoot)
+		}
+		close(ch)
+		s.actorMu.Unlock()
+		return loaded, nil
+	}
 }
 
 func isUnderDir(target, root string) bool {

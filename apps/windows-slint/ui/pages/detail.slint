@@ -7,10 +7,10 @@ import {
     SegmentedControl, CircleIconButton, CinemaPosterCard, ResponsivePosterGrid, ShelfHeader, SmoothScroll, RatingBadgesRow
 } from "../components.slint";
 
-// Lucian UX/UI Prompt #001, #010 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#010
-// ── Infuse 双主题左→右进度填充主播放分段胶囊 ────────────────────────────────────────
-// · 深色主题：柔亮白磨砂底 + 按播放进度从左到右渲染炭黑色填充（双层裁剪反色文字，任意断点锐利可读）
-// · 浅色主题：彻底移除黑底；未播为清透纯白玻璃，有进度时为浅雾玻璃底 + 从左到右渲染纯白反向进度填充
+// Lucian UX/UI Prompt #010 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#010
+// ── Infuse 同系平直哑光双阶玻璃主播放分段胶囊（零反光弧、零外投影、零黑块，与周围按钮 100% 同材质） ──
+// · 深色模式：无进度为柔亮哑光磨砂白玻璃；有进度为轻雾底槽 + 左→右柔和提亮磨砂白玻璃进度，全胶囊统一纯白前景
+// · 浅色模式：无进度为清透哑光柔白玻璃；有进度为浅雾底槽 + 左→右纯净哑光纯白进度，全胶囊统一深炭字 + 暖橙播放图标
 component RectPlayButton inherits Rectangle {
     in property <string> label: "立即播放";
     in property <string> sublabel: "";
@@ -26,73 +26,59 @@ component RectPlayButton inherits Rectangle {
     property <bool> any-hover: ta.has-hover || drop-ta.has-hover || root.menu-open;
     property <bool> any-press: ta.pressed || drop-ta.pressed;
 
-    // 底层（未播区域）配色：深色=柔亮珍珠白；浅色无进度=清透纯白，有进度=柔和浅雾玻璃
-    property <color> base-bg: Theme.dark
-        ? (root.any-hover ? #F8F9FCEE : #EEF0F5E6)
-        : (root.show-prog
-            ? (root.any-hover ? #18223426 : #1822341A)
-            : (root.any-hover ? #FFFFFFFF : #FFFFFFF0));
-    property <color> base-fg: #14161A;
-    property <color> base-sub-fg: #14161AA8;
-    property <color> base-icon-fg: Theme.dark ? #14161A : Theme.primary-bg;
-    property <color> base-sep: #14161A22;
+    property <color> base-fg: Theme.dark ? #FFFFFF : #1C1C1E;
+    property <color> base-sub-fg: Theme.dark ? #FFFFFFC8 : #5C5C62;
+    property <color> base-icon-fg: Theme.dark ? #FFFFFF : Theme.primary-bg;
+    property <color> base-sep: Theme.dark ? #FFFFFF28 : #1C1C1E1C;
 
-    height: 44px;
+    height: 40px;
     width: clamp(base-row.preferred-width, 232px, 340px);
     background: transparent;
 
     body := Rectangle {
         x: 0;
-        y: root.any-press ? 2.5px : (root.any-hover ? 0px : 1.5px);
+        y: root.any-press ? 2px : (root.any-hover ? 0px : 1px);
         width: parent.width;
-        height: 40px;
-        border-radius: 20px;
+        height: 38px;
+        border-radius: 19px;
         clip: true;
-        background: root.base-bg;
+        background: Theme.dark
+            ? (root.show-prog
+                ? (root.any-press ? #FFFFFF10 : (root.any-hover ? #FFFFFF1E : #FFFFFF14))
+                : (root.any-press ? #FFFFFF20 : (root.any-hover ? #FFFFFF32 : #FFFFFF24)))
+            : (root.show-prog
+                ? (root.any-press ? #1C1C1E18 : (root.any-hover ? #1C1C1E14 : #1C1C1E0E))
+                : (root.any-press ? #E2E4ECE8 : (root.any-hover ? #FFFFFFF4 : #FFFFFFDC)));
         border-width: 1px;
         border-color: Theme.dark
-            ? (root.any-hover ? #FFFFFF80 : #FFFFFF48)
-            : (root.show-prog
-                ? (root.any-hover ? #18223434 : #18223422)
-                : (root.any-hover ? #18223428 : #18223416));
-        drop-shadow-blur: root.any-hover ? 18px : 10px;
-        drop-shadow-offset-y: root.any-press ? 1.5px : (root.any-hover ? 6px : 3px);
-        drop-shadow-color: Theme.dark ? #00000048 : #14161A1C;
-        animate y { duration: root.any-press ? 80ms : 320ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
-        animate background { duration: 180ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+            ? (root.any-hover ? #FFFFFF30 : (root.show-prog ? #FFFFFF16 : #FFFFFF22))
+            : (root.any-hover ? #1C1C1E22 : #1C1C1E14);
+        animate y { duration: root.any-press ? 80ms : 260ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
+        animate background { duration: 160ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
         animate border-color { duration: 160ms; }
-        animate drop-shadow-blur { duration: 220ms; }
 
-        // 浅色主题进度层（从左到右填充纯白，与深色主题黑色填充严格反色）
-        if !Theme.dark && root.show-prog: Rectangle {
+        // 左→右平直哑光双阶进度层（深色提亮磨砂白玻璃 / 浅色纯净哑光白，无反光弧无刺眼竖线）
+        if root.show-prog: Rectangle {
             x: 0;
             y: 0;
             width: body.width * root.prog-ratio;
             height: body.height;
-            background: root.any-hover ? #FFFFFFFF : #FFFFFFF4;
+            background: Theme.dark
+                ? (root.any-hover ? #FFFFFF2E : #FFFFFF24)
+                : (root.any-hover ? #FFFFFFF8 : #FFFFFFEC);
             animate width { duration: 360ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+            animate background { duration: 160ms; }
 
-            // 进度右缘微光分界线
-            Rectangle {
+            // 仅在浅色白进度右缘加极淡发丝边以维持微弱层次，深色完全自然融合
+            if !Theme.dark: Rectangle {
                 x: max(0px, parent.width - 1px);
                 y: 0;
                 width: 1px;
                 height: parent.height;
-                background: #1822341E;
+                background: #1C1C1E10;
             }
         }
 
-        // #001 顶沿微折射柔光弧（无塑料块感）
-        Rectangle {
-            x: parent.width * 0.08;
-            y: 1px;
-            width: parent.width * 0.84;
-            height: 14px;
-            border-radius: 7px;
-            background: @linear-gradient(180deg, #FFFFFF54 0%, #FFFFFF00 100%);
-        }
-
-        // 底层内容（深色未播白底黑字 / 浅色双区域统一深炭字）
         base-row := HorizontalLayout {
             x: 0;
             y: 0;
@@ -102,8 +88,8 @@ component RectPlayButton inherits Rectangle {
 
             Rectangle {
                 horizontal-stretch: 1;
-                height: 40px;
-                background: ta.pressed ? #00000010 : (ta.has-hover ? #FFFFFF18 : transparent);
+                height: 38px;
+                background: ta.pressed ? (Theme.dark ? #FFFFFF10 : #1C1C1E0C) : transparent;
                 animate background { duration: Theme.dur-fast; }
 
                 HorizontalLayout {
@@ -146,14 +132,16 @@ component RectPlayButton inherits Rectangle {
             Rectangle {
                 width: 1px;
                 height: 18px;
-                y: 11px;
+                y: 10px;
                 background: root.base-sep;
             }
 
             Rectangle {
                 width: 36px;
-                height: 40px;
-                background: root.menu-open || drop-ta.pressed ? #00000012 : (drop-ta.has-hover ? #FFFFFF18 : transparent);
+                height: 38px;
+                background: root.menu-open || drop-ta.pressed
+                    ? (Theme.dark ? #FFFFFF14 : #1C1C1E10)
+                    : (drop-ta.has-hover ? (Theme.dark ? #FFFFFF0C : #1C1C1E08) : transparent);
                 animate background { duration: Theme.dur-fast; }
 
                 Image {
@@ -169,111 +157,6 @@ component RectPlayButton inherits Rectangle {
             }
         }
 
-        // 深色主题炭黑进度层 + 双层裁剪反色纯白前景（从左到右按播放进度精准渲染黑色）
-        if Theme.dark && root.show-prog: Rectangle {
-            x: 0;
-            y: 0;
-            width: body.width * root.prog-ratio;
-            height: body.height;
-            clip: true;
-            background: root.any-press ? #0B0D12F2 : (root.any-hover ? #191D26EE : #12151CEE);
-            animate width { duration: 360ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-            animate background { duration: 160ms; }
-
-            // 黑色进度区顶沿柔和液态微光
-            Rectangle {
-                x: body.width * 0.08;
-                y: 1px;
-                width: body.width * 0.84;
-                height: 14px;
-                border-radius: 7px;
-                background: @linear-gradient(180deg, #FFFFFF22 0%, #FFFFFF00 100%);
-            }
-
-            HorizontalLayout {
-                x: 0;
-                y: 0;
-                width: body.width;
-                height: body.height;
-                spacing: 0px;
-
-                Rectangle {
-                    horizontal-stretch: 1;
-                    height: 40px;
-                    background: transparent;
-
-                    HorizontalLayout {
-                        padding-left: 19px;
-                        padding-right: 15px;
-                        spacing: 9px;
-                        alignment: center;
-                        VerticalLayout {
-                            alignment: center;
-                            Image {
-                                source: @image-url("../icons/play.svg");
-                                width: 13.5px;
-                                height: 13.5px;
-                                colorize: #FFFFFF;
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 0px;
-                            Text {
-                                text: root.label;
-                                color: #FFFFFF;
-                                font-size: 13.5px;
-                                font-weight: 700;
-                                horizontal-alignment: center;
-                                overflow: elide;
-                            }
-                            if root.sublabel != "": Text {
-                                text: root.sublabel;
-                                color: #FFFFFFCC;
-                                font-size: 10px;
-                                font-weight: 500;
-                                horizontal-alignment: center;
-                                overflow: elide;
-                            }
-                        }
-                    }
-                }
-
-                Rectangle {
-                    width: 1px;
-                    height: 18px;
-                    y: 11px;
-                    background: #FFFFFF36;
-                }
-
-                Rectangle {
-                    width: 36px;
-                    height: 40px;
-                    background: transparent;
-
-                    Image {
-                        source: @image-url("../icons/chevron-down.svg");
-                        width: 12px;
-                        height: 12px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        colorize: #FFFFFF;
-                        transform-rotation: root.menu-open ? 180deg : 0deg;
-                        animate transform-rotation { duration: 420ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
-                    }
-                }
-            }
-
-            // 黑色进度右缘高光细线
-            Rectangle {
-                x: max(0px, parent.width - 1px);
-                y: 0;
-                width: 1px;
-                height: parent.height;
-                background: #FFFFFF2E;
-            }
-        }
-
         // 顶层统一触控热区（左主播 + 右下拉）
         HorizontalLayout {
             x: 0;
@@ -284,20 +167,20 @@ component RectPlayButton inherits Rectangle {
 
             ta := TouchArea {
                 horizontal-stretch: 1;
-                height: 40px;
+                height: 38px;
                 mouse-cursor: pointer;
                 clicked => { root.clicked(); }
             }
 
             Rectangle {
                 width: 1px;
-                height: 40px;
+                height: 38px;
                 background: transparent;
             }
 
             drop-ta := TouchArea {
                 width: 36px;
-                height: 40px;
+                height: 38px;
                 mouse-cursor: pointer;
                 clicked => { root.toggle-menu(); }
             }
@@ -1051,18 +934,6 @@ component EmbyCastCard inherits Rectangle {
     animate box-y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
     Rectangle {
-        x: 11px;
-        y: root.box-y + 12px;
-        width: 96px;
-        height: 96px;
-        border-radius: 48px;
-        background: Theme.dark ? #00000068 : #0F172A12;
-        drop-shadow-blur: 14px;
-        drop-shadow-offset-y: 5px;
-        drop-shadow-color: Theme.dark ? #00000058 : #0F172A20;
-    }
-
-    Rectangle {
         x: 5px;
         y: root.box-y;
         width: 108px;
@@ -1154,7 +1025,6 @@ export component DetailPage inherits Rectangle {
     in property <image> poster;
     in property <bool> has-backdrop: false;
     in property <image> backdrop;
-    in property <bool> backdrop-is-dark: true;
     in property <color> tone-top: #151518;
     in property <color> tone-mid: #111114;
     in property <color> tone-light-top: #F1F1F4;
@@ -2209,12 +2079,13 @@ export component DetailPage inherits Rectangle {
     }
 
     // Lucian UX/UI Prompt #475 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#475
-    // 2a) 播放器切换浮层菜单（#475 弹性绽放进场 + 顶沿微光 + 统一左竖条与勾号）
+    // 2a) 播放器切换浮层菜单（仅对相对滑入偏移做动画，滚轮滚动不再在隐藏态反复启动动画）
     Rectangle {
         property <bool> show-pm: root.play-menu-open && root.item-type != "BoxSet";
         property <length> target-y: clamp(root.hero-h - 48px + root.scroll-y, Theme.topbar-h + 12px, max(Theme.topbar-h + 12px, root.height - 108px));
+        property <length> slide-y: self.show-pm ? 0px : -10px;
         x: root.sidebar-inset + 48px;
-        y: self.show-pm ? self.target-y : self.target-y - 10px;
+        y: self.visible ? (self.target-y + self.slide-y) : -9999px;
         width: 242px;
         height: pm-col.preferred-height;
         border-radius: 16px;
@@ -2228,7 +2099,7 @@ export component DetailPage inherits Rectangle {
         opacity: self.show-pm ? 1.0 : 0.0;
         visible: self.opacity > 0.01;
         animate opacity { duration: 170ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-        animate y { duration: self.show-pm ? 420ms : 150ms; easing: cubic-bezier(0.32, 1.32, 0.5, 1); }
+        animate slide-y { duration: self.show-pm ? 420ms : 150ms; easing: cubic-bezier(0.32, 1.32, 0.5, 1); }
 
         TouchArea { width: 100%; height: 100%; }
 
@@ -2323,16 +2194,17 @@ export component DetailPage inherits Rectangle {
         }
     }
 
-    // 2b) 音轨 / 线路 / 版本 / 字幕 单层紧凑浮层（#475 弹性绽放 + 一步直选，不挤动 Hero）
+    // 2b) 音轨 / 线路 / 版本 / 字幕 单层紧凑浮层（仅对相对位移做动画，隐藏态零滚动重排）
     DetailTrackPopover {
         property <bool> show-tp: root.tracks-open && root.has-selectors;
         property <length> target-y: clamp(root.hero-h - 48px + root.scroll-y, Theme.topbar-h + 12px, max(Theme.topbar-h + 12px, root.height - self.preferred-height - 20px));
+        property <length> slide-y: self.show-tp ? 0px : -10px;
         x: clamp(root.sidebar-inset + (root.trailer-url != "" ? 406px : 274px), root.sidebar-inset + 48px, max(root.sidebar-inset + 48px, root.width - self.width - 24px));
-        y: self.show-tp ? self.target-y : self.target-y - 10px;
+        y: self.visible ? (self.target-y + self.slide-y) : -9999px;
         opacity: self.show-tp ? 1.0 : 0.0;
         visible: self.opacity > 0.01;
         animate opacity { duration: 180ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-        animate y { duration: self.show-tp ? 440ms : 160ms; easing: cubic-bezier(0.32, 1.32, 0.5, 1); }
+        animate slide-y { duration: self.show-tp ? 440ms : 160ms; easing: cubic-bezier(0.32, 1.32, 0.5, 1); }
         lines: root.lines;
         lines-error: root.lines-error;
         media-versions: root.media-versions;

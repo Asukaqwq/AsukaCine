@@ -411,13 +411,21 @@ impl MetaCache {
     }
 
     pub fn invalidate_prefix(&self, prefix: &str) {
-        let prefix_owned = prefix.to_string();
+        self.invalidate_prefixes(&[prefix]);
+    }
+
+    pub fn invalidate_prefixes(&self, prefixes: &[&str]) {
+        if prefixes.is_empty() {
+            return;
+        }
+        let prefixes_owned: Vec<String> = prefixes.iter().map(|s| (*s).to_string()).collect();
+        let cutoff_ms = now_unix_ms();
         let (dir, removed) = {
             let mut st = self.state.lock().unwrap();
             let removed: Vec<String> = st
                 .mem
                 .keys()
-                .filter(|k| k.starts_with(prefix))
+                .filter(|k| prefixes_owned.iter().any(|p| k.starts_with(p)))
                 .cloned()
                 .collect();
             for k in &removed {
@@ -425,10 +433,17 @@ impl MetaCache {
             }
             (st.dir.clone(), removed)
         };
-        // 磁盘遍历与反序列化清理移至后台线程，避免 F5 刷新卡顿 UI 主线程
+        // 合并单次后台磁盘扫描，并按 cutoff_ms 仅删旧记录，杜绝误删 F5 刚落盘的新缓存
         std::thread::spawn(move || {
             for k in removed {
-                let _ = fs::remove_file(file_for(&dir, &k));
+                let p = file_for(&dir, &k);
+                if let Ok(raw) = fs::read_to_string(&p) {
+                    if let Ok(rec) = serde_json::from_str::<DiskRecord>(&raw) {
+                        if rec.ts <= cutoff_ms {
+                            let _ = fs::remove_file(&p);
+                        }
+                    }
+                }
             }
             if let Ok(rd) = fs::read_dir(&dir) {
                 for ent in rd.flatten() {
@@ -438,7 +453,9 @@ impl MetaCache {
                     }
                     if let Ok(raw) = fs::read_to_string(&p) {
                         if let Ok(rec) = serde_json::from_str::<DiskRecord>(&raw) {
-                            if rec.k.starts_with(&prefix_owned) {
+                            if rec.ts <= cutoff_ms
+                                && prefixes_owned.iter().any(|pref| rec.k.starts_with(pref))
+                            {
                                 let _ = fs::remove_file(&p);
                             }
                         }
@@ -573,6 +590,12 @@ pub fn invalidate(key: &str) {
 pub fn invalidate_prefix(prefix: &str) {
     if let Some(c) = global() {
         c.invalidate_prefix(prefix);
+    }
+}
+
+pub fn invalidate_prefixes(prefixes: &[&str]) {
+    if let Some(c) = global() {
+        c.invalidate_prefixes(prefixes);
     }
 }
 
@@ -713,6 +736,26 @@ mod tests {
         assert_eq!(eps2.value[0]["played"], true);
         assert_eq!(eps2.value[0]["resume_secs"], 0.0);
         assert_eq!(eps2.value.as_array().unwrap().len(), 2);
+
+        mc.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalidate_prefixes_preserves_newer_writes() {
+        let dir = temp_dir("inv_cutoff");
+        let mc = MetaCache::new(dir.clone(), Duration::from_millis(10));
+        mc.put("acct|home:shelf:old", json!(["old"]));
+        std::thread::sleep(Duration::from_millis(5));
+
+        mc.invalidate_prefixes(&["acct|home:shelf:", "acct|lib:page0:"]);
+        std::thread::sleep(Duration::from_millis(5));
+        mc.put("acct|home:shelf:fresh", json!(["fresh"]));
+        std::thread::sleep(Duration::from_millis(80));
+
+        // 后台扫描结束后，新写入的磁盘记录必须完好保留，旧记录已删除
+        assert!(file_for(&dir, "acct|home:shelf:fresh").exists());
+        assert!(!file_for(&dir, "acct|home:shelf:old").exists());
 
         mc.shutdown();
         let _ = fs::remove_dir_all(&dir);

@@ -38,7 +38,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -68,8 +67,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -271,7 +274,7 @@ fun LucianSlidingSegmented(
     val targetL = safeIdx.toFloat() / count.toFloat()
     val targetR = (safeIdx + 1).toFloat() / count.toFloat()
 
-    val animL by animateFloatAsState(
+    val animL = animateFloatAsState(
         targetValue = targetL,
         animationSpec = tween(
             durationMillis = ((if (goingRight) 420 else 240) * motion).toInt().coerceAtLeast(0),
@@ -279,7 +282,7 @@ fun LucianSlidingSegmented(
         ),
         label = "segL",
     )
-    val animR by animateFloatAsState(
+    val animR = animateFloatAsState(
         targetValue = targetR,
         animationSpec = tween(
             durationMillis = ((if (goingRight) 240 else 420) * motion).toInt().coerceAtLeast(0),
@@ -291,27 +294,28 @@ fun LucianSlidingSegmented(
     val outerShape = RoundedCornerShape(12.dp)
     val thumbShape = RoundedCornerShape(9.dp)
 
-    BoxWithConstraints(
+    Box(
         modifier
             .fillMaxWidth()
             .clip(outerShape)
             .background(c.s2)
             .border(0.6.dp, c.line, outerShape)
-            .padding(3.dp),
+            .padding(3.dp)
+            .drawBehind {
+                val l = animL.value.coerceIn(0f, 1f)
+                val minW = 1f / count
+                val leftPx = size.width * l
+                val pillW = (size.width * (animR.value - l).coerceAtLeast(minW))
+                    .coerceAtMost((size.width - leftPx).coerceAtLeast(0f))
+                val cr = 9.dp.toPx()
+                drawRoundRect(
+                    color = c.acc,
+                    topLeft = Offset(leftPx, 0f),
+                    size = Size(pillW, size.height),
+                    cornerRadius = CornerRadius(cr, cr),
+                )
+            },
     ) {
-        val innerW = maxWidth
-        val leftDp = innerW * animL.coerceIn(0f, 1f)
-        val widthDp = (innerW * (animR - animL).coerceAtLeast(1f / count)).coerceAtMost(innerW - leftDp)
-
-        Box(
-            Modifier
-                .offset(x = leftDp)
-                .width(widthDp)
-                .height(36.dp)
-                .clip(thumbShape)
-                .background(c.acc),
-        )
-
         Row(Modifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
             options.forEachIndexed { idx, label ->
                 val on = idx == safeIdx
@@ -848,12 +852,12 @@ fun LucianStretchingPager(
 
     val targetL = safeIdx.toFloat()
     val targetR = (safeIdx + 1).toFloat()
-    val animL by animateFloatAsState(
+    val animL = animateFloatAsState(
         targetValue = targetL,
         animationSpec = tween(((if (goingRight) 420 else 240) * motion).toInt().coerceAtLeast(0), easing = LpEasing.uxTab),
         label = "pagerL",
     )
-    val animR by animateFloatAsState(
+    val animR = animateFloatAsState(
         targetValue = targetR,
         animationSpec = tween(((if (goingRight) 240 else 420) * motion).toInt().coerceAtLeast(0), easing = LpEasing.uxTab),
         label = "pagerR",
@@ -867,17 +871,21 @@ fun LucianStretchingPager(
             .horizontalScroll(scroll)
             .padding(pad),
     ) {
-        val leftDp = itemW * animL.coerceAtLeast(0f)
-        val widthDp = itemW * (animR - animL).coerceAtLeast(1f)
-        Box(
-            Modifier
-                .offset(x = leftDp)
-                .width(widthDp)
-                .height(30.dp)
-                .clip(trackShape)
-                .background(c.acc),
-        )
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.drawBehind {
+                val itemPx = itemW.toPx()
+                val l = animL.value.coerceAtLeast(0f)
+                val pillW = (animR.value - l).coerceAtLeast(1f) * itemPx
+                val cr = size.height / 2f
+                drawRoundRect(
+                    color = c.acc,
+                    topLeft = Offset(l * itemPx, 0f),
+                    size = Size(pillW, size.height),
+                    cornerRadius = CornerRadius(cr, cr),
+                )
+            },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             labels.forEachIndexed { idx, txt ->
                 val on = idx == safeIdx
                 val fg by animateColorAsState(
@@ -978,7 +986,7 @@ fun LucianButtonSpinner(
     modifier: Modifier = Modifier,
 ) {
     val motion = LocalMotionScale.current
-    val angle = if (motion > 0f) {
+    val angleState = if (motion > 0f) {
         val tr = rememberInfiniteTransition(label = "u438Spin")
         tr.animateFloat(
             initialValue = 0f,
@@ -988,18 +996,25 @@ fun LucianButtonSpinner(
                 repeatMode = RepeatMode.Restart,
             ),
             label = "u438Angle",
-        ).value
-    } else 45f
-
-    Canvas(modifier.size(size)) {
-        val stroke = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
-        drawCircle(color = color.copy(alpha = 0.28f), style = stroke)
-        drawArc(
-            color = color,
-            startAngle = angle,
-            sweepAngle = 110f,
-            useCenter = false,
-            style = stroke,
         )
-    }
+    } else null
+
+    Box(
+        modifier
+            .size(size)
+            .drawWithCache {
+                val stroke = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                val trackColor = color.copy(alpha = 0.28f)
+                onDrawBehind {
+                    drawCircle(color = trackColor, style = stroke)
+                    drawArc(
+                        color = color,
+                        startAngle = angleState?.value ?: 45f,
+                        sweepAngle = 110f,
+                        useCenter = false,
+                        style = stroke,
+                    )
+                }
+            },
+    )
 }

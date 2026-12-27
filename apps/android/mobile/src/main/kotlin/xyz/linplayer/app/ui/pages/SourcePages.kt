@@ -41,8 +41,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -607,12 +605,8 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
                     // Lucian UX/UI Prompt #001, #413 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#413
                     val motion = LocalMotionScale.current
                     val chipShape = RoundedCornerShape(R.pill)
-                    val chipBg = if (c.isDark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.86f)
-                    val chipBorder = if (c.isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.10f)
-                    val chipSheen = Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = if (c.isDark) 0.12f else 0.45f),
-                        0.55f to Color.Transparent,
-                    )
+                    val chipBg = if (c.isDark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.86f)
+                    val chipBorder = if (c.isDark) Color.White.copy(alpha = 0.18f) else Color(0x141C1C1E)
                     val chevRot by animateFloatAsState(
                         targetValue = if (pickServer) 180f else 0f,
                         animationSpec = tween((360 * motion).toInt().coerceAtLeast(0), easing = LpEasing.uxSpring),
@@ -621,15 +615,8 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
                     val aIcon = activeAccount?.id?.let { rememberServerIcon(it) }
                     Row(
                         Modifier.height(38.dp)
-                            .shadow(
-                                elevation = if (c.isDark) 6.dp else 4.dp,
-                                shape = chipShape,
-                                ambientColor = Color.Black.copy(alpha = 0.18f),
-                                spotColor = Color.Black.copy(alpha = 0.22f),
-                            )
                             .clip(chipShape)
                             .background(chipBg)
-                            .background(chipSheen)
                             .border(Dim.hairline, chipBorder, chipShape)
                             .pressable({ pickServer = !pickServer })
                             .padding(start = 8.dp, end = 12.dp),

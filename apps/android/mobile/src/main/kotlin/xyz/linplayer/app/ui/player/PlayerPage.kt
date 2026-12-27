@@ -45,6 +45,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -213,7 +214,6 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     var locked by remember { mutableStateOf(false) }
     var panel by remember { mutableStateOf<String?>(null) }
     var showStats by remember { mutableStateOf(false) }
-    var statsRows by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var surfaceTargetFps by remember { mutableStateOf(0f) }
     var detectedSrcFps by remember { mutableStateOf(0.0) }
     var interpChangeTick by remember { mutableIntStateOf(0) }
@@ -270,15 +270,11 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     LaunchedEffect(activeItemId) {
         if (!isFileBrowse) startDanmakuFor(app, activeItemId)
     }
-    /** 跟手 seek 的预览值。**松手才发命令** —— 跟着滑发是每帧一条,把核心层的 seek 闩打乱。 */
-    var seekPreview by remember { mutableStateOf<Double?>(null) }
-    var dragStartPos by remember { mutableDoubleStateOf(0.0) }
+    val seekingActive by remember { derivedStateOf { clock.seekPreview.value != null } }
     var volume by remember { mutableFloatStateOf(1f) }
     /* 亮度自己存一份。**不能每次去读 `window.attributes`** —— 没设过时它是 -1
        (「跟随系统」),拿 -1 当起点算增量的话第一下会直接跳到最暗。 */
     var brightness by remember { mutableFloatStateOf(-1f) }
-    /** 正在调的是什么、调到几成。空 = 不显示【用户定 2026-09-08:调节时屏幕中间要有标志】。 */
-    var hud by remember { mutableStateOf<Pair<Boolean, Float>?>(null) }
     /** 长按 2× 倍速状态与双击快退/快进短提示。 */
     var longPressBoost by remember { mutableStateOf(false) }
     var boostSavedSpeed by remember { mutableDoubleStateOf(1.0) }
@@ -489,7 +485,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         clock.position.doubleValue = 0.0
         duration = 0.0
         clock.bufferedPos.doubleValue = 0.0
-        seekPreview = null
+        clock.seekPreview.value = null
         introRange = null
         outroRange = null
         skipWhat = null
@@ -909,9 +905,9 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         everMoved = true
     }
 
-    // OSD 自动收起 5000ms：面板开着、暂停、正在拖进度条或刚发生点击交互时不收起
-    LaunchedEffect(osd, panel, paused, sliderDragging, osdInteractionTick) {
-        if (!osd || panel != null || paused || sliderDragging) return@LaunchedEffect
+    // OSD 自动收起 5000ms：面板开着、暂停、正在拖进度条/跟手滑动或刚发生点击交互时不收起
+    LaunchedEffect(osd, panel, paused, sliderDragging, seekingActive, osdInteractionTick) {
+        if (!osd || panel != null || paused || sliderDragging || seekingActive) return@LaunchedEffect
         delay(OSD_HIDE_MS)
         osd = false
     }
@@ -1082,7 +1078,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         mutableStateOf(if (route.ar > 0f) route.ar > 1f else null)
     }
     LaunchedEffect(route.itemId) {
-        if (route.ar > 0f) return@LaunchedEffect   // 详情页已经告诉我们了,不必再问一次
+        if (route.ar > 0f || isFileBrowse || route.src != null) return@LaunchedEffect   // 详情页已传比例或非 Emby 片源不必请求 itemMedia
         val v = runCatching { app.call("emby.itemMedia", args("item_id" to route.itemId)) }
             .getOrNull().arr().firstOrNull().obj()
         val vid = v?.get("streams").arr().map { it.obj() }
@@ -1141,24 +1137,6 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         sampleNetSpeed { clock.netSpeed.value = it }
     }
 
-    // 实时播放统计（仅在浮层开启时 1Hz 采样，关闭零开销；同时兼容 mpv 与 ExoPlayer）
-    LaunchedEffect(showStats, engine, exo, activeItemId) {
-        if (!showStats) return@LaunchedEffect
-        val powerSampler = PowerSampler(playerView.context.applicationContext)
-        while (true) {
-            val spd = clock.netSpeed.value
-            val powerRows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { powerSampler.rows() }
-            statsRows = if (exo != null) {
-                buildExoStatsRows(exo, speed, spd, powerRows)
-            } else {
-                FxfgController.updateStats()
-                val opts = runCatching { app.call("player.opts") }.getOrNull().obj()
-                buildMpvStatsRows(opts, speed, spd, matchFrameRate, powerRows)
-            }
-            delay(1_000)
-        }
-    }
-
     // 跳过片头 / 片尾（支持 Emby 章节、在线库与本剧手动设定 skip_overrides）
     LaunchedEffect(activeItemId, duration > 0, skipRefreshTick) {
         if (duration <= 0) return@LaunchedEffect
@@ -1174,8 +1152,12 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         skipAuto = c.bool("skip_auto")
     }
 
-    // 跳过片头 / 片尾触发与越界自动清理（用 snapshotFlow 监听秒级变化，零每秒协程重启与整页重组）
+    // 跳过片头 / 片尾触发与越界自动清理（无片头/片尾区间时直接跳过，避免空跑 1Hz snapshotFlow）
     LaunchedEffect(activeItemId, introRange, outroRange, skipAuto, nextEp) {
+        if (introRange == null && outroRange == null) {
+            skipWhat = null
+            return@LaunchedEffect
+        }
         snapshotFlow { clock.position.doubleValue.toLong() }
             .distinctUntilChanged()
             .collect {
@@ -1246,7 +1228,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 m = Modifier.fillMaxSize())
         else {
             val fxfgVideoReady = everMoved || detectedSrcFps > 1.0
-            val fxfgAutoBypass = paused || sliderDragging || seekPreview != null ||
+            val fxfgAutoBypass = paused || sliderDragging || seekingActive ||
                 seekBypassActive || longPressBoost || kotlin.math.abs(speed - 1.0) > 0.01
             VideoSurface(
                 app.core,
@@ -1390,7 +1372,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                         }
                         startX = p.x
                         pos0 = clock.position.doubleValue
-                        dragStartPos = pos0
+                        clock.seekDragStartPos.doubleValue = pos0
                         vol0 = gestureVol
                         bri0 = if (gestureBri >= 0f) {
                             gestureBri
@@ -1404,13 +1386,15 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                         }
                     },
                     onDragEnd = {
-                        seekPreview?.let { t -> doSeek(t) }
-                        seekPreview = null
+                        clock.seekPreview.value?.let { t -> doSeek(t) }
+                        clock.seekPreview.value = null
+                        clock.hudActive.value = false
                         if (volTouched) doVolume(volume, persist = true)
                         reset()
                     },
                     onDragCancel = {
-                        seekPreview = null
+                        clock.seekPreview.value = null
+                        clock.hudActive.value = false
                         if (volTouched) doVolume(volume, persist = true)
                         reset()
                     },
@@ -1428,10 +1412,9 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                             val d = ax - slop * kotlin.math.sign(ax)
                             // 整屏横滑上限 180 秒（3 分钟），长电影微调 ±15~30 秒更跟手
                             val span = minOf(dur * 0.5, 180.0).coerceAtLeast(30.0)
-                            seekPreview = (pos0 + d / size.width.coerceAtLeast(1) * span)
+                            clock.seekPreview.value = (pos0 + d / size.width.coerceAtLeast(1) * span)
                                 .coerceIn(0.0, dur)
-                            osd = true
-                            osdInteractionTick++
+                            if (!osd) osd = true
                         }
                     } else {
                         val d = (ay - slop * kotlin.math.sign(ay)) / (size.height.coerceAtLeast(1) * VERTICAL_TRAVEL)
@@ -1448,7 +1431,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                                     doVolume(volume, persist = false)
                                 }
                             }
-                            hud = false to volume
+                            if (!clock.hudActive.value) clock.hudActive.value = true
+                            clock.hud.value = false to volume
                         } else {
                             brightness = (bri0 - d).coerceIn(0.01f, 1f)
                             activity?.window?.let { w ->
@@ -1456,7 +1440,8 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                                     screenBrightness = brightness
                                 }
                             }
-                            hud = true to brightness
+                            if (!clock.hudActive.value) clock.hudActive.value = true
+                            clock.hud.value = true to brightness
                         }
                     }
                 }
@@ -1521,23 +1506,9 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         }
 
         // Lucian UX/UI Prompt #017 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#017
-        // seek 预览: 拖动方向物理微倾 + 暖橙增量气泡
-        seekPreview?.takeIf { !inPip }?.let { t ->
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                LucianTiltingSeekBubble(
-                    currentSecs = t,
-                    deltaSecs = t - dragStartPos,
-                    formattedTime = fmtTime(t),
-                    formattedDelta = fmtTime(kotlin.math.abs(t - dragStartPos)),
-                )
-            }
-        }
-
-        /* 音量 / 亮度指示【用户定 2026-09-08:「屏幕中间要有一个标志显示当前进度」】。 */
-        if (!inPip) hud?.let { (isBrightness, v) -> AdjustHud(isBrightness, v) }
-        LaunchedEffect(hud) {
-            if (hud != null) { delay(900); hud = null }
-        }
+        // seek 预览与亮度/音量指示隔离在独立叶组件中，60–120Hz 手势滑动零整页重组
+        SeekBubbleHost(clock = clock, inPip = inPip)
+        AdjustHudHost(clock = clock, inPip = inPip)
 
         // ★ OSD 抬在 scrim 之上:面板开关期间上下栏**一动不动**；画中画时全隐
         AnimatedVisibility(
@@ -1548,7 +1519,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                 portrait = portrait,
                 netSpeedProvider = { clock.netSpeed.value },
                 title = activeTitle,
-                positionProvider = { seekPreview ?: clock.position.doubleValue },
+                positionProvider = { clock.seekPreview.value ?: clock.position.doubleValue },
                 duration = duration,
                 bufferedProvider = { clock.bufferedPos.doubleValue },
                 paused = paused,
@@ -1656,7 +1627,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             )
         }
 
-        // 左上角实时播放统计浮层（「更多 → 视频实时统计」开关，锁屏/画中画时不拦触控）
+        // 左上角实时播放统计浮层（「更多 → 视频实时统计」开关，1Hz 轮询隔离在叶组件内）
         AnimatedVisibility(
             visible = showStats && !inPip,
             modifier = Modifier.align(Alignment.TopStart)
@@ -1666,7 +1637,13 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             exit = fadeOut(),
         ) {
             PlayerStatsOverlay(
-                rows = statsRows,
+                active = showStats && !inPip,
+                app = app,
+                exo = exo,
+                clock = clock,
+                speed = speed,
+                matchFrameRate = matchFrameRate,
+                activeItemId = activeItemId,
                 onClose = { if (!locked) showStats = false },
             )
         }
@@ -1816,6 +1793,38 @@ private class PlaybackClock {
     val position = mutableDoubleStateOf(0.0)
     val bufferedPos = mutableDoubleStateOf(0.0)
     val netSpeed = mutableStateOf("")
+    val seekPreview = mutableStateOf<Double?>(null)
+    val seekDragStartPos = mutableDoubleStateOf(0.0)
+    val hud = mutableStateOf<Pair<Boolean, Float>?>(null)
+    val hudActive = mutableStateOf(false)
+}
+
+@Composable
+private fun SeekBubbleHost(clock: PlaybackClock, inPip: Boolean) {
+    if (inPip) return
+    val t = clock.seekPreview.value ?: return
+    val delta = t - clock.seekDragStartPos.doubleValue
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        LucianTiltingSeekBubble(
+            currentSecs = t,
+            deltaSecs = delta,
+            formattedTime = fmtTime(t),
+            formattedDelta = fmtTime(kotlin.math.abs(delta)),
+        )
+    }
+}
+
+@Composable
+private fun AdjustHudHost(clock: PlaybackClock, inPip: Boolean) {
+    val hud = clock.hud.value
+    val active = clock.hudActive.value
+    LaunchedEffect(active, hud != null) {
+        if (!active && hud != null) {
+            delay(900)
+            if (!clock.hudActive.value) clock.hud.value = null
+        }
+    }
+    if (!inPip && hud != null) AdjustHud(hud.first, hud.second)
 }
 
 /** 顶部系统信息栏（左侧实时网速 + 右侧时钟与电池电量，与 VidHub 布局一致）。 */
@@ -2229,6 +2238,28 @@ private fun AdjustHud(brightness: Boolean, value: Float) {
  * - 支持片头/片尾区段微标与弹幕热力图叠加，支持点按与拖动松手 seek。
  */
 @Composable
+private fun ProgressTimeLabel(
+    enabled: Boolean,
+    duration: Double,
+    dragging: Boolean,
+    dragRatioProvider: () -> Float,
+    positionProvider: () -> Double,
+) {
+    val sec by remember(enabled, duration, dragging, positionProvider) {
+        derivedStateOf {
+            val shown = if (enabled && dragging) dragRatioProvider() * duration else positionProvider()
+            shown.toLong().coerceAtLeast(0L)
+        }
+    }
+    Text(
+        fmtTime(sec.toDouble()),
+        color = Color.White.copy(alpha = 0.94f),
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+    )
+}
+
+@Composable
 private fun ProgressRow(
     positionProvider: () -> Double,
     duration: Double,
@@ -2241,24 +2272,20 @@ private fun ProgressRow(
 ) {
     val enabled = duration > 0
     var dragging by remember { mutableStateOf(false) }
-    var dragRatio by remember { mutableFloatStateOf(0f) }
+    val dragRatio = remember { mutableFloatStateOf(0f) }
     DisposableEffect(Unit) { onDispose { onDraggingChange(false) } }
-    val position = positionProvider()
-    val bufferedPos = bufferedProvider()
-    val shownPos = if (enabled && dragging) dragRatio * duration else position
-    val frac = if (enabled) (shownPos / duration).toFloat().coerceIn(0f, 1f) else 0f
-    val bufFrac = if (enabled) (bufferedPos / duration).toFloat().coerceIn(frac, 1f) else 0f
 
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            fmtTime(shownPos),
-            color = Color.White.copy(alpha = 0.94f),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
+        ProgressTimeLabel(
+            enabled = enabled,
+            duration = duration,
+            dragging = dragging,
+            dragRatioProvider = { dragRatio.floatValue },
+            positionProvider = positionProvider,
         )
         Box(
             Modifier.weight(1f).height(30.dp)
@@ -2275,10 +2302,10 @@ private fun ProgressRow(
                         onDragStart = { offset ->
                             dragging = true
                             onDraggingChange(true)
-                            dragRatio = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            dragRatio.floatValue = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                         },
                         onDragEnd = {
-                            if (dragging) onSeek(dragRatio * duration)
+                            if (dragging) onSeek(dragRatio.floatValue * duration)
                             dragging = false
                             onDraggingChange(false)
                         },
@@ -2288,7 +2315,7 @@ private fun ProgressRow(
                         },
                     ) { change, _ ->
                         change.consume()
-                        dragRatio = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        dragRatio.floatValue = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                     }
                 },
             contentAlignment = Alignment.Center,
@@ -2307,6 +2334,9 @@ private fun ProgressRow(
                 }
             }
             androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(16.dp)) {
+                val shownPos = if (enabled && dragging) dragRatio.floatValue * duration else positionProvider()
+                val frac = if (enabled) (shownPos / duration).toFloat().coerceIn(0f, 1f) else 0f
+                val bufFrac = if (enabled) (bufferedProvider() / duration).toFloat().coerceIn(frac, 1f) else 0f
                 val cy = size.height / 2f
                 val trackH = if (dragging) 5.dp.toPx() else 3.5.dp.toPx()
                 val corner = androidx.compose.ui.geometry.CornerRadius(trackH / 2f, trackH / 2f)
@@ -2325,9 +2355,10 @@ private fun ProgressRow(
                         cornerRadius = corner,
                     )
                 }
-                // 片头/片尾区间淡琥珀标记
+                // 片头/片尾区间淡琥珀标记（零每帧 List 分配）
                 if (enabled) {
-                    listOfNotNull(introRange, outroRange).forEach { seg ->
+                    fun drawSeg(seg: ClosedFloatingPointRange<Double>?) {
+                        if (seg == null) return
                         val sx = ((seg.start / duration).toFloat().coerceIn(0f, 1f)) * size.width
                         val ex = ((seg.endInclusive / duration).toFloat().coerceIn(0f, 1f)) * size.width
                         if (ex > sx) {
@@ -2339,6 +2370,8 @@ private fun ProgressRow(
                             )
                         }
                     }
+                    drawSeg(introRange)
+                    drawSeg(outroRange)
                 }
                 val activeW = (size.width * frac).coerceIn(0f, size.width)
                 if (activeW > 0f) {
@@ -2391,9 +2424,35 @@ private fun Modifier.basicMarqueeCompat(): Modifier =
 
 @Composable
 private fun PlayerStatsOverlay(
-    rows: List<Pair<String, String>>,
+    active: Boolean,
+    app: xyz.linplayer.app.data.AppState,
+    exo: androidx.media3.exoplayer.ExoPlayer?,
+    clock: PlaybackClock,
+    speed: Double,
+    matchFrameRate: Boolean,
+    activeItemId: String,
     onClose: () -> Unit,
 ) {
+    val ctx = LocalContext.current
+    var rows by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    val curSpeed by rememberUpdatedState(speed)
+    val curMatchFps by rememberUpdatedState(matchFrameRate)
+    LaunchedEffect(active, exo, activeItemId) {
+        if (!active) return@LaunchedEffect
+        val powerSampler = PowerSampler(ctx.applicationContext)
+        while (true) {
+            val spd = clock.netSpeed.value
+            val powerRows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { powerSampler.rows() }
+            rows = if (exo != null) {
+                buildExoStatsRows(exo, curSpeed, spd, powerRows)
+            } else {
+                FxfgController.updateStats()
+                val opts = runCatching { app.call("player.opts") }.getOrNull().obj()
+                buildMpvStatsRows(opts, curSpeed, spd, curMatchFps, powerRows)
+            }
+            delay(1_000)
+        }
+    }
     Column(
         Modifier.widthIn(min = 248.dp, max = 312.dp)
             .clip(RoundedCornerShape(12.dp))

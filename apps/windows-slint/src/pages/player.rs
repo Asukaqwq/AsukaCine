@@ -322,59 +322,66 @@ pub fn terminate_standalone_players() {
 }
 
 fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<()> {
-    // 若已有独立播放窗在运行，先清理旧窗避免双 mpv 争抢与主窗卡在隐藏态
-    terminate_standalone_players();
     let exe = std::env::current_exe()?;
-    let cache_dir = ctx.data_dir.join("cache");
-    std::fs::create_dir_all(&cache_dir)?;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let spec_path = cache_dir.join(format!("launch_{}_{}.json", std::process::id(), nanos));
-    let result_path = cache_dir.join(format!("result_{}_{}.json", std::process::id(), nanos));
-    let mut spec_to_write = spec.clone();
-    spec_to_write.result_path = result_path.to_string_lossy().to_string();
-    let raw = serde_json::to_vec(&spec_to_write)?;
-    std::fs::write(&spec_path, raw)?;
-    let mut cmd = std::process::Command::new(exe);
-    cmd.arg("--player-window").arg(&spec_path);
-    // 若已安装内置补帧运行库，在子进程启动前即覆盖 VSSCRIPT_PATH / PYTHONHOME，防止被系统其它 VapourSynth 劫持崩溃
-    let rt_dir = ctx.data_dir.join("components").join("interp").join("runtime-1");
-    let vsscript = rt_dir.join("VSScript.dll");
-    if vsscript.is_file() {
-        cmd.env("VSSCRIPT_PATH", &vsscript)
-            .env("PYTHONHOME", &rt_dir)
-            .env_remove("PYTHONPATH");
-    }
-    let mut child = cmd.spawn()?;
-    let child_pid = child.id();
-    if let Ok(mut g) = STANDALONE_PLAYER_PIDS
-        .get_or_init(|| Mutex::new(Vec::new()))
-        .lock()
-    {
-        g.push(child_pid);
-    }
-    ACTIVE_PLAYER_WINDOWS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    // 打开播放界面后主窗口自动隐藏到后台（仍可通过系统托盘随时手动唤出），释放时钟精度与多余纹理内存
-    ctx.main_visible.store(false, std::sync::atomic::Ordering::Relaxed);
-    win_chrome::set_high_res_timer(false);
-    crate::core::images::set_active_route("");
-    crate::core::images::trim_memory_cache(32 * 1024 * 1024);
-    if let Some(ui) = ctx.ui.upgrade() {
-        let _ = ui.hide();
-    } else {
-        let ui_hide = ctx.ui.clone();
+    let c = ctx.clone();
+    let spec_owned = spec.clone();
+    // 把旧进程清理（taskkill）、启动参数落盘与子进程派生全部移出 UI 主线程，杜绝点击播放瞬时掉帧
+    std::thread::spawn(move || {
+        let launch = (|| -> anyhow::Result<(std::process::Child, u32, std::path::PathBuf)> {
+            terminate_standalone_players();
+            let cache_dir = c.data_dir.join("cache");
+            std::fs::create_dir_all(&cache_dir)?;
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let spec_path = cache_dir.join(format!("launch_{}_{}.json", std::process::id(), nanos));
+            let result_path = cache_dir.join(format!("result_{}_{}.json", std::process::id(), nanos));
+            let mut spec_to_write = spec_owned;
+            spec_to_write.result_path = result_path.to_string_lossy().to_string();
+            let raw = serde_json::to_vec(&spec_to_write)?;
+            std::fs::write(&spec_path, raw)?;
+            let mut cmd = std::process::Command::new(exe);
+            cmd.arg("--player-window").arg(&spec_path);
+            let rt_dir = c.data_dir.join("components").join("interp").join("runtime-1");
+            let vsscript = rt_dir.join("VSScript.dll");
+            if vsscript.is_file() {
+                cmd.env("VSSCRIPT_PATH", &vsscript)
+                    .env("PYTHONHOME", &rt_dir)
+                    .env_remove("PYTHONPATH");
+            }
+            let child = cmd.spawn()?;
+            let child_pid = child.id();
+            Ok((child, child_pid, result_path))
+        })();
+
+        let (mut child, child_pid, result_path) = match launch {
+            Ok(v) => v,
+            Err(e) => {
+                c.toast(format!("打开独立播放窗口失败: {e}"), true);
+                return;
+            }
+        };
+
+        if let Ok(mut g) = STANDALONE_PLAYER_PIDS
+            .get_or_init(|| Mutex::new(Vec::new()))
+            .lock()
+        {
+            g.push(child_pid);
+        }
+        ACTIVE_PLAYER_WINDOWS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        c.main_visible.store(false, std::sync::atomic::Ordering::Relaxed);
+        win_chrome::set_high_res_timer(false);
+        crate::core::images::set_active_route("");
+        crate::core::images::trim_memory_cache(32 * 1024 * 1024);
+        let ui_hide = c.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_hide.upgrade() {
                 let _ = ui.hide();
             }
         });
-    }
-    // 独立播放窗口退出后：自动恢复主窗口、同步子进程修改的音量/弹幕/字幕/本地进度并原地刷新详情页与首页
-    let c = ctx.clone();
-    let ui_weak = ctx.ui.clone();
-    std::thread::spawn(move || {
+
+        let ui_weak = c.ui.clone();
         let exit_ok = child.wait().map(|s| s.success()).unwrap_or(false);
         if let Some(m) = STANDALONE_PLAYER_PIDS.get() {
             if let Ok(mut g) = m.lock() {
@@ -2518,8 +2525,9 @@ impl PlayerController {
         {
             let ctrl_c = Arc::clone(&ctrl);
             let ctx_sub = ctx.clone();
-            let last_paused_snap: std::sync::Mutex<Option<(String, u32, u32, u32, Option<u32>, String, String)>> =
-                std::sync::Mutex::new(None);
+            let last_paused_snap: std::sync::Mutex<
+                Option<(String, u32, u32, u32, Option<u32>, String, String, String, String)>,
+            > = std::sync::Mutex::new(None);
             ctx.core.subscribe(move |ev| {
                 if ev.name == "player.interpReverted" {
                     let note = str_field(&ev.data, "note");
@@ -2711,6 +2719,21 @@ impl PlayerController {
                         .map(|t| t.elapsed() >= Duration::from_millis(600))
                         .unwrap_or(true)
                 });
+                let (smode, stxt) = {
+                    let ck = ctrl_c.clock.lock().unwrap();
+                    let txt = match ck.sleep_timer_mode.as_str() {
+                        "episode" => "播完本集".to_string(),
+                        "15" | "30" | "60" => ck
+                            .sleep_timer_deadline
+                            .map(|dl| {
+                                let s = dl.saturating_duration_since(Instant::now()).as_secs();
+                                format!("{:02}:{:02}", s / 60, s % 60)
+                            })
+                            .unwrap_or_else(|| "00:00".to_string()),
+                        _ => "关".to_string(),
+                    };
+                    (ck.sleep_timer_mode.clone(), txt)
+                };
                 let skip_ui_push = if paused && !dur_unlocked && !is_seek_dragging {
                     let snap = (
                         cur_item_id.clone(),
@@ -2720,6 +2743,8 @@ impl PlayerController {
                         sync_vol.map(|v| (v as f32).to_bits()),
                         net_text.clone(),
                         skip_label.clone(),
+                        smode.clone(),
+                        stxt.clone(),
                     );
                     let mut guard = last_paused_snap.lock().unwrap();
                     if guard.as_ref() == Some(&snap) {
@@ -2769,21 +2794,6 @@ impl PlayerController {
                             if dur_unlocked {
                                 ctrl_sync.sync_skip_ui_to_overlay(&ov);
                             }
-                            let (smode, stxt) = {
-                                let ck = ctrl_sync.clock.lock().unwrap();
-                                let txt = match ck.sleep_timer_mode.as_str() {
-                                    "episode" => "播完本集".to_string(),
-                                    "15" | "30" | "60" => ck
-                                        .sleep_timer_deadline
-                                        .map(|dl| {
-                                            let s = dl.saturating_duration_since(Instant::now()).as_secs();
-                                            format!("{:02}:{:02}", s / 60, s % 60)
-                                        })
-                                        .unwrap_or_else(|| "00:00".to_string()),
-                                    _ => "关".to_string(),
-                                };
-                                (ck.sleep_timer_mode.clone(), txt)
-                            };
                             if ov.get_sleep_timer_mode().as_str() != smode {
                                 ov.set_sleep_timer_mode(smode.into());
                             }
@@ -3009,14 +3019,11 @@ impl PlayerController {
             .unwrap_or_default();
 
         // UI_PC.md §8.4: 外部播放器必须在调 player.play 之前判断(杜绝双播放器同时出声!)
-        // 已在内置独立播放窗内切集/切源时，强制留在当前内置播放窗，不再误唤外部播放器。
+        // 直接从 MainWindow 已同步属性读取外部播放器偏好，不在 UI 线程同步阻塞 Go IPC。
         if target != PlayTarget::Internal && !self.is_standalone() {
-            if let Ok(pb) = ctx.core.player_get_playback_prefs(json!({})) {
-                let ext = str_field(&pb, "external_player");
-                let ext_default = pb
-                    .get("external_player_default")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+            if let Some(ui) = ctx.ui.upgrade() {
+                let ext = ui.get_pref_external_player().to_string();
+                let ext_default = ui.get_pref_external_player_default();
                 let want_ext = match target {
                     PlayTarget::External => true,
                     PlayTarget::Default => ext_default && !ext.trim().is_empty(),

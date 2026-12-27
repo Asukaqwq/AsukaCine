@@ -11,7 +11,6 @@ package xyz.linplayer.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -55,8 +54,6 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -72,6 +69,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -161,27 +159,6 @@ fun Modifier.pressable(
         )
 }
 
-/**
- * 一颗按钮的皮:上亮下暗的膜 + 顶沿高光 + 一圈发丝边。
- *
- * 这三层叠出来的是「有厚度的玻璃片」而不是一块色板 ——
- * 全站按钮共用它,各处自己刷 `background(色)` 的写法早晚会长出第二套(用户 2026-09-07)。
- * [base] 是主色;给 `Color.Transparent` 就只剩玻璃本身。
- */
-@Composable
-fun Modifier.buttonSkin(base: Color, corner: androidx.compose.ui.unit.Dp = R.sm): Modifier {
-    val dark = Lp.colors.isDark
-    val shape = RoundedCornerShape(corner)
-    val sheen = Color.White.copy(alpha = if (dark) .16f else .40f)
-    val shade = Color.Black.copy(alpha = if (dark) .18f else .06f)
-    val edge = Color.White.copy(alpha = if (dark) .18f else .34f)
-    return this
-        .clip(shape)
-        .background(base)
-        .background(Brush.verticalGradient(listOf(sheen, Color.Transparent, shade)))
-        .border(Dim.hairline, edge, shape)
-}
-
 // ---------------------------------------------------------------- 文字
 
 @Composable fun H1(t: String, m: Modifier = Modifier) =
@@ -267,26 +244,20 @@ fun LpButton(
         BtnKind.Danger -> c.bad
         BtnKind.Ghost -> Color.Transparent
     }
-    // Lucian UX/UI Prompt #001 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#001
     // Lucian UX/UI Prompt #438 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#438
-    // 主/次操作按钮统一液态玻璃顶沿折射高光与 #438 加载圆弧过渡（保持按钮尺寸不跳变）
+    // 平直现代哑光按钮皮肤（无上亮下暗凸起反光渐变，保持 #438 加载圆弧过渡且尺寸不跳变）
     val skin = when (kind) {
         BtnKind.Ghost -> Modifier.clip(shape)
         BtnKind.Primary -> Modifier
-            .shadow(8.dp, shape, ambientColor = bg.copy(alpha = 0.28f), spotColor = bg.copy(alpha = 0.32f))
             .clip(shape)
             .background(bg)
-            .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.20f), Color.Transparent, Color.Black.copy(alpha = 0.08f))))
-            .border(Dim.hairline, Color.White.copy(alpha = 0.26f), shape)
         BtnKind.Secondary -> Modifier
             .clip(shape)
             .background(bg)
-            .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (c.isDark) 0.08f else 0.45f), Color.Transparent)))
-            .border(Dim.hairline, c.line2, shape)
+            .border(Dim.hairline, c.line, shape)
         else -> Modifier
             .clip(shape)
             .background(bg)
-            .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.14f), Color.Transparent)))
     }
     val fg = when (kind) {
         BtnKind.Primary, BtnKind.Danger -> c.accFg
@@ -745,27 +716,12 @@ fun EmptyState(
     m: Modifier = Modifier,
 ) {
     val c = Lp.colors
-    val motion = xyz.linplayer.app.ui.theme.LocalMotionScale.current
-    val bobY = if (motion > 0f) {
-        val tr = rememberInfiniteTransition(label = "u440Bob")
-        tr.animateFloat(
-            initialValue = 0f,
-            targetValue = -6f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = (1600 * motion).toInt().coerceAtLeast(400), easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "u440Y",
-        ).value
-    } else 0f
-
     Column(
         m.fillMaxWidth().padding(Sp.x34),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
             Modifier
-                .graphicsLayer { translationY = bobY.dp.toPx() }
                 .size(72.dp)
                 .clip(RoundedCornerShape(22.dp))
                 .background(c.s2)
@@ -862,22 +818,23 @@ fun LpDialog(onDismiss: () -> Unit, title: String? = null, content: @Composable 
         properties = androidx.compose.ui.window.DialogProperties(
             usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        // #475 弹性绽放进场（scale 0.92→1 + 位移 12dp→0 + 遮罩平滑渐显）
+        // #475 弹性绽放进场（scale 0.92→1 + 位移 14dp→0 + 遮罩平滑渐显；动画值延迟至 drawBehind/graphicsLayer 读取）
         var shown by remember { mutableStateOf(false) }
         androidx.compose.runtime.LaunchedEffect(Unit) { shown = true }
-        val cardScale by animateFloatAsState(
+        val cardScale = animateFloatAsState(
             if (shown) 1f else 0.92f, lpTween(400, LpEasing.uxSpring), label = "dlgS",
         )
-        val cardAlpha by animateFloatAsState(
+        val cardAlpha = animateFloatAsState(
             if (shown) 1f else 0f, lpTween(180, LpEasing.uxEase), label = "dlgA",
         )
-        val cardY by animateFloatAsState(
+        val cardY = animateFloatAsState(
             if (shown) 0f else 14f, lpTween(400, LpEasing.uxSpring), label = "dlgY",
         )
+        val scrimMaxAlpha = if (c.isDark) 0.62f else 0.42f
         Box(
             Modifier.fillMaxSize()
                 // 统一使用柔和暗色压幕（深浅色都不再发白糊屏），焦点自然落在纯色卡片上
-                .background(Color.Black.copy(alpha = (if (c.isDark) 0.62f else 0.42f) * cardAlpha))
+                .drawBehind { drawRect(Color.Black.copy(alpha = scrimMaxAlpha * cardAlpha.value)) }
                 .clickable(interactionSource = remember { MutableInteractionSource() },
                     indication = null, onClick = onDismiss)
                 .imePadding()
@@ -887,9 +844,10 @@ fun LpDialog(onDismiss: () -> Unit, title: String? = null, content: @Composable 
             Column(
                 Modifier
                     .graphicsLayer {
-                        scaleX = cardScale; scaleY = cardScale
-                        alpha = cardAlpha
-                        translationY = cardY.dp.toPx()
+                        val s = cardScale.value
+                        scaleX = s; scaleY = s
+                        alpha = cardAlpha.value
+                        translationY = cardY.value.dp.toPx()
                     }
                     .width(dialogWidth(
                         androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp).dp)

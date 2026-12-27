@@ -255,9 +255,11 @@ func getTMDBSeriesMeta(ctx context.Context, tmdbID string) *tmdbSeriesMeta {
 
 		body, status, err := tmdbDoGet(ctx, fmt.Sprintf("/tv/%s?language=zh-CN", url.PathEscape(tmdbID)))
 		if err != nil || status < 200 || status >= 300 {
-			tmdbEpMu.Lock()
-			putTMDBMemLocked(tmdbSeriesMem, tmdbID, tmdbCacheEntry[tmdbSeriesMeta]{failed: true, fetchedAt: time.Now()})
-			tmdbEpMu.Unlock()
+			if ctx.Err() == nil {
+				tmdbEpMu.Lock()
+				putTMDBMemLocked(tmdbSeriesMem, tmdbID, tmdbCacheEntry[tmdbSeriesMeta]{failed: true, fetchedAt: time.Now()})
+				tmdbEpMu.Unlock()
+			}
 			return
 		}
 		var raw struct {
@@ -338,9 +340,11 @@ func getTMDBSeasonEpisodes(ctx context.Context, tmdbID string, seasonNo int) *tm
 
 		body, status, err := tmdbDoGet(ctx, fmt.Sprintf("/tv/%s/season/%d?language=zh-CN", url.PathEscape(tmdbID), seasonNo))
 		if err != nil || status < 200 || status >= 300 {
-			tmdbEpMu.Lock()
-			putTMDBMemLocked(tmdbSeasonMem, memKey, tmdbCacheEntry[tmdbSeasonCache]{failed: true, fetchedAt: time.Now()})
-			tmdbEpMu.Unlock()
+			if ctx.Err() == nil {
+				tmdbEpMu.Lock()
+				putTMDBMemLocked(tmdbSeasonMem, memKey, tmdbCacheEntry[tmdbSeasonCache]{failed: true, fetchedAt: time.Now()})
+				tmdbEpMu.Unlock()
+			}
 			return
 		}
 		var raw struct {

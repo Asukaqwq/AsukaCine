@@ -6,12 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"linplayer/core/config"
 	"linplayer/core/emby"
 	"linplayer/core/paths"
-	"strings"
 )
 
 // ★★ C27 判据:预热之后起播必须**复用同一个句柄**,不能新起。
@@ -135,4 +136,48 @@ func TestIsM3U8URL与平滑切代理回收(t *testing.T) {
 	if _, err := http.Get(h2.URL); err == nil {
 		t.Fatal("closeSharedProxy 后活跃代理应已立即关闭")
 	}
+}
+
+func TestProxyForDoesNotBlockCurrentProxyDuringSlowProbe(t *testing.T) {
+	paths.SetRoot(t.TempDir())
+	if _, err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	defer closeSharedProxy()
+
+	unblock := make(chan struct{})
+	probeEntered := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-probeEntered:
+		default:
+			close(probeEntered)
+		}
+		select {
+		case <-unblock:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Range", "bytes 0-0/1048576")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte{0})
+	}))
+	defer up.Close()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = proxyFor(context.Background(), up.URL+"/slow.mkv", config.DefaultPrefs(), false)
+	}()
+
+	<-probeEntered
+	start := time.Now()
+	_ = currentProxy()
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		close(unblock)
+		<-done
+		t.Fatalf("currentProxy blocked for %v during slow proxyFor probe", elapsed)
+	}
+	close(unblock)
+	<-done
 }

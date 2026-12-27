@@ -107,9 +107,8 @@ export component RatingBadgesRow inherits HorizontalLayout {
     }
 }
 
-// Lucian UX/UI Prompt #001 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#001
 // Lucian UX/UI Prompt #009 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#009
-// ── 主操作按钮(移植 #001 液态玻璃折射扫光 + #009 悬停图标微推 + --ux-spring 弹性回弹) ──
+// ── 平直现代哑光主操作按钮（去除塑料反光弧与厚阴影，融入 Hero 玻璃与主题色体系） ──
 export component CinemaPlayButton inherits Rectangle {
     in property <string> label: "立即播放";
     in property <image> icon: @image-url("icons/play.svg");
@@ -118,13 +117,24 @@ export component CinemaPlayButton inherits Rectangle {
     in property <bool> force-dark-hero: false;
     callback clicked();
 
-    height: 44px;
+    height: 42px;
     width: max(128px, body.preferred-width);
     background: transparent;
 
+    property <color> fg-col: !root.enabled
+        ? Theme.text-muted
+        : (root.force-dark-hero
+            ? (Theme.dark ? #FFFFFF : #1C1C1E)
+            : Theme.primary-text);
+    property <color> icon-col: !root.enabled
+        ? Theme.text-muted
+        : (root.force-dark-hero
+            ? (Theme.dark ? #FFFFFF : Theme.primary-bg)
+            : Theme.primary-text);
+
     body := Rectangle {
         x: 0;
-        y: ta.pressed ? 3px : (ta.has-hover ? 0px : 1.5px);
+        y: ta.pressed ? 2px : (ta.has-hover && root.enabled ? 0px : 1px);
         width: parent.width;
         height: 40px;
         border-radius: Theme.radius-pill;
@@ -133,47 +143,20 @@ export component CinemaPlayButton inherits Rectangle {
             ? Theme.surface-pill
             : (root.force-dark-hero
                 ? (Theme.dark
-                    ? (ta.pressed ? #DCDFE6 : (ta.has-hover ? #FFFFFF : #F1F2F6))
-                    : (ta.pressed ? #D96B12 : (ta.has-hover ? #FF9436 : Theme.primary-bg)))
+                    ? (ta.pressed ? #FFFFFF20 : (ta.has-hover ? #FFFFFF34 : #FFFFFF26))
+                    : (ta.pressed ? #E2E4ECE8 : (ta.has-hover ? #FFFFFFF6 : #FFFFFFE2)))
                 : (ta.pressed ? Theme.primary-hover : (ta.has-hover ? Theme.primary-hover : Theme.primary-bg)));
         border-width: 1px;
         border-color: !root.enabled
             ? transparent
             : (root.force-dark-hero
-                ? (Theme.dark ? #FFFFFF88 : #FFFFFF44)
-                : #FFFFFF30);
-        drop-shadow-blur: ta.has-hover && root.enabled ? 20px : 10px;
-        drop-shadow-offset-y: ta.pressed ? 2px : (ta.has-hover ? 7px : 4px);
-        drop-shadow-color: !root.enabled
-            ? transparent
-            : (root.force-dark-hero
-                ? (Theme.dark ? #00000060 : Theme.primary-bg.with-alpha(ta.has-hover ? 0.38 : 0.24))
-                : Theme.primary-bg.with-alpha(ta.has-hover ? 0.36 : 0.20));
-        animate y { duration: ta.pressed ? 85ms : 420ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
-        animate background { duration: 180ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-        animate drop-shadow-blur { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-
-        // #001 顶沿微折射柔光弧
-        Rectangle {
-            x: parent.width * 0.09;
-            y: 1px;
-            width: parent.width * 0.82;
-            height: 15px;
-            border-radius: 8px;
-            background: @linear-gradient(180deg,
-                root.force-dark-hero && Theme.dark ? #FFFFFF70 : #FFFFFF2C 0%,
-                #FFFFFF00 100%);
-        }
-
-        // #001 悬停斜向流光扫过
-        Rectangle {
-            x: ta.has-hover && root.enabled ? parent.width * 1.15 : -parent.width * 0.55;
-            y: -6px;
-            width: parent.width * 0.42;
-            height: parent.height + 12px;
-            background: @linear-gradient(105deg, #FFFFFF00 0%, #FFFFFF36 50%, #FFFFFF00 100%);
-            animate x { duration: 680ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-        }
+                ? (Theme.dark
+                    ? (ta.has-hover ? #FFFFFF38 : #FFFFFF24)
+                    : (ta.has-hover ? #1C1C1E24 : #1C1C1E14))
+                : transparent);
+        animate y { duration: ta.pressed ? 80ms : 260ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
+        animate background { duration: 160ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+        animate border-color { duration: 160ms; }
 
         HorizontalLayout {
             padding-left: 20px;
@@ -192,14 +175,14 @@ export component CinemaPlayButton inherits Rectangle {
                         height: 15px;
                         x: ta.has-hover && root.enabled ? 1.5px : 0px;
                         y: 0px;
-                        colorize: root.force-dark-hero ? (Theme.dark ? #14161A : #FFFFFF) : Theme.primary-text;
-                        animate x { duration: 360ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
+                        colorize: root.icon-col;
+                        animate x { duration: 320ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
                     }
                 }
             }
             Text {
                 text: root.label;
-                color: root.force-dark-hero ? (Theme.dark ? #14161A : #FFFFFF) : Theme.primary-text;
+                color: root.fg-col;
                 font-size: 13.5px;
                 font-weight: 700;
                 vertical-alignment: center;
@@ -214,9 +197,8 @@ export component CinemaPlayButton inherits Rectangle {
     }
 }
 
-// Lucian UX/UI Prompt #001 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#001
 // Lucian UX/UI Prompt #438 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#438
-// ── 统一规范操作按钮(移植 #001 顶沿高光扫光 + #438 弹性按压光晕与加载态) ────────
+// ── 平直现代哑光操作按钮（去除顶亮线、塑料扫光与厚重阴影，保留弹性按压与加载态） ──
 export component AccentButton inherits Rectangle {
     in property <string> label;
     in property <image> icon;
@@ -226,13 +208,13 @@ export component AccentButton inherits Rectangle {
     in property <length> btn-height: 36px;
     callback clicked();
 
-    height: root.btn-height + 4px;
+    height: root.btn-height + 2px;
     width: max(86px, body.preferred-width);
     background: transparent;
 
     body := Rectangle {
         x: 0;
-        y: ta.pressed ? 3px : (ta.has-hover && root.enabled && !root.loading ? 0.5px : 2px);
+        y: ta.pressed ? 2px : (ta.has-hover && root.enabled && !root.loading ? 0px : 1px);
         width: parent.width;
         height: root.btn-height;
         border-radius: 10px;
@@ -240,33 +222,9 @@ export component AccentButton inherits Rectangle {
         background: !root.enabled
             ? Theme.surface-pill
             : (ta.pressed || ta.has-hover ? Theme.primary-hover : Theme.primary-bg);
-        border-width: 1px;
-        border-color: root.enabled ? #FFFFFF28 : transparent;
-        drop-shadow-blur: ta.has-hover && root.enabled ? 18px : 8px;
-        drop-shadow-offset-y: ta.pressed ? 1px : (ta.has-hover ? 6px : 3px);
-        drop-shadow-color: root.enabled ? Theme.primary-bg.with-alpha(ta.has-hover ? 0.34 : 0.18) : transparent;
-        animate y { duration: ta.pressed ? 85ms : 420ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
-        animate background { duration: 180ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-        animate drop-shadow-blur { duration: 240ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-
-        // 顶沿 1px 微亮内边
-        if root.enabled: Rectangle {
-            x: 8px;
-            y: 0px;
-            width: max(0px, parent.width - 16px);
-            height: 1px;
-            background: #FFFFFF38;
-        }
-
-        // #001 悬停流光
-        Rectangle {
-            x: ta.has-hover && root.enabled && !root.loading ? parent.width * 1.15 : -parent.width * 0.55;
-            y: -4px;
-            width: parent.width * 0.40;
-            height: parent.height + 8px;
-            background: @linear-gradient(105deg, #FFFFFF00 0%, #FFFFFF30 50%, #FFFFFF00 100%);
-            animate x { duration: 640ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-        }
+        border-width: 0px;
+        animate y { duration: ta.pressed ? 80ms : 260ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
+        animate background { duration: 160ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
 
         HorizontalLayout {
             padding-left: 16px;
@@ -299,8 +257,7 @@ export component AccentButton inherits Rectangle {
     }
 }
 
-// Lucian UX/UI Prompt #001 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#001
-// ── 通透液态玻璃次级按钮(移植 #001 顶沿微折射高光 + 悬停柔光扫过 + --ux-spring 弹性按压) ─
+// ── 平直哑光轻雾次级按钮（无反光无扫光，与详情页 RectActionButton 完全统一） ────
 export component GlassButton inherits Rectangle {
     in property <string> label;
     in property <image> icon;
@@ -313,7 +270,7 @@ export component GlassButton inherits Rectangle {
     in property <length> btn-height: 36px;
     callback clicked();
 
-    height: root.btn-height + 4px;
+    height: root.btn-height + 2px;
     width: body.preferred-width;
     background: transparent;
     opacity: root.enabled ? 1.0 : 0.45;
@@ -321,12 +278,12 @@ export component GlassButton inherits Rectangle {
     property <color> fg: root.danger
         ? Theme.danger
         : (root.on-dark-media
-            ? (Theme.dark ? #FFFFFF : #1A1E24)
+            ? (Theme.dark ? #FFFFFF : #1C1C1E)
             : (root.active ? Theme.primary-text : Theme.text));
 
     body := Rectangle {
         x: 0;
-        y: ta.pressed ? 3px : (ta.has-hover && root.enabled ? 0.5px : 2px);
+        y: ta.pressed ? 2px : (ta.has-hover && root.enabled ? 0px : 1px);
         width: parent.width;
         height: root.btn-height;
         border-radius: root.pill ? Theme.radius-pill : 10px;
@@ -335,39 +292,20 @@ export component GlassButton inherits Rectangle {
             ? (ta.has-hover ? Theme.danger.with-alpha(0.20) : Theme.danger-soft)
             : (root.on-dark-media
                 ? (Theme.dark
-                    ? (root.active ? #F5822038 : (ta.pressed ? #FFFFFF34 : (ta.has-hover ? #FFFFFF28 : #FFFFFF1A)))
-                    : (root.active ? #F5822026 : (ta.pressed ? #E2E4EC : (ta.has-hover ? #FFFFFFF4 : #FFFFFFCE))))
+                    ? (root.active ? #F5822030 : (ta.pressed ? #FFFFFF2C : (ta.has-hover ? #FFFFFF24 : #FFFFFF16)))
+                    : (root.active ? #F5822022 : (ta.pressed ? #E2E4ECE8 : (ta.has-hover ? #FFFFFFF2 : #FFFFFFCC))))
                 : (root.active
                     ? Theme.primary-bg
                     : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill))));
         border-width: 1px;
         border-color: root.danger
-            ? Theme.danger.with-alpha(ta.has-hover ? 0.72 : 0.45)
+            ? Theme.danger.with-alpha(ta.has-hover ? 0.62 : 0.38)
             : (root.on-dark-media
-                ? (root.active ? #FF94366E : (Theme.dark ? (ta.has-hover ? #FFFFFF3C : #FFFFFF1C) : (ta.has-hover ? #1C1C1E26 : #1C1C1E14)))
-                : (root.active ? #FFFFFF28 : (ta.has-hover ? Theme.border-strong : Theme.border)));
-        animate y { duration: ta.pressed ? 85ms : 420ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
+                ? (root.active ? #FF943658 : (Theme.dark ? (ta.has-hover ? #FFFFFF2E : #FFFFFF14) : (ta.has-hover ? #1C1C1E22 : #1C1C1E12)))
+                : (root.active ? transparent : (ta.has-hover ? Theme.border-strong : Theme.border)));
+        animate y { duration: ta.pressed ? 80ms : 260ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
         animate background { duration: 160ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
         animate border-color { duration: 160ms; }
-
-        // #001 细腻顶沿微光边
-        Rectangle {
-            x: 10px;
-            y: 0px;
-            width: max(0px, parent.width - 20px);
-            height: 1px;
-            background: Theme.dark ? #FFFFFF1F : #FFFFFF8A;
-        }
-
-        // #001 轻柔流光扫过
-        Rectangle {
-            x: ta.has-hover && root.enabled ? parent.width * 1.15 : -parent.width * 0.55;
-            y: -4px;
-            width: parent.width * 0.36;
-            height: parent.height + 8px;
-            background: @linear-gradient(105deg, #FFFFFF00 0%, Theme.dark ? #FFFFFF1E : #FFFFFF66 50%, #FFFFFF00 100%);
-            animate x { duration: 640ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-        }
 
         HorizontalLayout {
             padding-left: 14px;
@@ -424,7 +362,7 @@ export component CircleIconButton inherits Rectangle {
         height: root.size;
         border-radius: root.size / 2;
         background: root.on-dark-media
-            ? (ta.pressed ? #FFFFFF36 : (ta.has-hover ? #FFFFFF28 : (root.subtle ? transparent : #0000007A)))
+            ? (ta.pressed ? #FFFFFF38 : (ta.has-hover ? #FFFFFF2C : (root.subtle ? transparent : #FFFFFF1C)))
             : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill-h : (root.subtle ? transparent : Theme.chip-bg)));
         border-width: root.subtle && !ta.has-hover ? 0px : 1px;
         border-color: root.on-dark-media
@@ -1726,25 +1664,12 @@ export component CinemaContinueCard inherits Rectangle {
     width: root.card-width;
     height: root.thumb-h + 58px;
     background: transparent;
+    clip: true;
 
     // Lucian UX/UI Prompt #228 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#228
     property <bool> hovered: !root.scrolling && (ta.has-hover || play-ta.has-hover);
     property <length> box-y: ta.pressed ? 3px : (root.hovered ? 0px : 4px);
     animate box-y { duration: ta.pressed ? 90ms : 360ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
-
-    // 底部内缩柔和接触影：仅向下弥散不外溢侧边
-    Rectangle {
-        x: 6px;
-        y: root.box-y + 6px;
-        width: root.card-width - 12px;
-        height: root.thumb-h - 6px;
-        border-radius: 11px;
-        background: Theme.dark ? #00000068 : #1C1C1E12;
-        drop-shadow-blur: root.hovered ? 20px : 14px;
-        drop-shadow-offset-y: root.hovered ? 8px : 5px;
-        drop-shadow-color: Theme.dark ? #00000062 : #1C1C1E22;
-        animate drop-shadow-blur { duration: 240ms; }
-    }
 
     card-shell := Rectangle {
         x: 0;
@@ -1928,24 +1853,12 @@ export component CinemaLibraryBanner inherits Rectangle {
     width: root.card-width;
     height: root.card-height + 8px;
     background: transparent;
+    clip: true;
 
     // Lucian UX/UI Prompt #228 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#228
     property <bool> hovered: !root.scrolling && ta.has-hover;
     property <length> box-y: ta.pressed ? 3px : (root.hovered ? 0px : 4px);
     animate box-y { duration: ta.pressed ? 90ms : 360ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
-
-    Rectangle {
-        x: 6px;
-        y: root.box-y + 6px;
-        width: root.card-width - 12px;
-        height: root.card-height - 6px;
-        border-radius: 11px;
-        background: Theme.dark ? #00000068 : #1C1C1E12;
-        drop-shadow-blur: root.hovered ? 20px : 14px;
-        drop-shadow-offset-y: root.hovered ? 8px : 5px;
-        drop-shadow-color: Theme.dark ? #00000062 : #1C1C1E22;
-        animate drop-shadow-blur { duration: 240ms; }
-    }
 
     Rectangle {
         x: 0;

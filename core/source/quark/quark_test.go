@@ -246,3 +246,71 @@ func TestQRLoginFlow(t *testing.T) {
 		t.Fatalf("unexpected confirmed result: nickname=%q cookie=%q", p2.Nickname, p2.Cookie)
 	}
 }
+
+func TestReloginOverridesStaleCookieAndConcurrentRotateMerges(t *testing.T) {
+	var lastListCookie string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/file/sort":
+			lastListCookie = r.Header.Get("Cookie")
+			if strings.Contains(lastListCookie, "old_pus") {
+				http.SetCookie(w, &http.Cookie{Name: "__puus", Value: "rotated_old"})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": 200, "code": 0,
+				"data": map[string]any{"list": []any{}},
+			})
+		case "/file/download":
+			http.SetCookie(w, &http.Cookie{Name: "dl_k", Value: "from_dl"})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": 200, "code": 0,
+				"data": []any{map[string]any{"fid": "f1", "download_url": "https://cdn.example/f1.mp4"}},
+			})
+		case "/file/v2/play":
+			http.SetCookie(w, &http.Cookie{Name: "tr_k", Value: "from_tr"})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": 200, "code": 0,
+				"data": map[string]any{"video_list": []any{
+					map[string]any{"resolution": "high", "video_info": map[string]any{"url": "https://cdn.example/f1.m3u8"}},
+				}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := newWithBases(srv.URL, srv.URL, srv.URL)
+	oldTok := "__pus=old_pus"
+	sOld := &source.Server{ID: "Quark", Token: &oldTok}
+	if _, err := b.ListDir(context.Background(), srv.Client(), sOld, ""); err != nil {
+		t.Fatalf("first ListDir failed: %v", err)
+	}
+	if !strings.Contains(b.cookieOf(sOld), "__puus=rotated_old") {
+		t.Fatalf("expected rotated old cookie cached, got %q", b.cookieOf(sOld))
+	}
+
+	// 1) 同一 serverID 重新登录换入新 Cookie：必须立刻覆写旧缓存而不是死咬旧 Cookie
+	newTok := "__pus=fresh_pus"
+	sNew := &source.Server{ID: "Quark", Token: &newTok}
+	if _, err := b.ListDir(context.Background(), srv.Client(), sNew, ""); err != nil {
+		t.Fatalf("relogin ListDir failed: %v", err)
+	}
+	if !strings.Contains(lastListCookie, "__pus=fresh_pus") || strings.Contains(lastListCookie, "old_pus") {
+		t.Fatalf("relogin sent stale cookie: %q", lastListCookie)
+	}
+
+	// 2) ResolvePlay 并发拉取直链与转码列表分别下发不同 Set-Cookie：两者必须全部保留
+	rp, err := b.ResolvePlay(context.Background(), srv.Client(), sNew, &source.Entry{ID: "f1", Name: "v.mp4"}, "")
+	if err != nil {
+		t.Fatalf("ResolvePlay failed: %v", err)
+	}
+	gotCK := rp.HTTPHeaders["Cookie"]
+	if !strings.Contains(gotCK, "dl_k=from_dl") || !strings.Contains(gotCK, "tr_k=from_tr") {
+		t.Fatalf("concurrent cookie rotation lost update: %q", gotCK)
+	}
+	rot := b.TakeRotatedCredentials("Quark")["cookie"]
+	if !strings.Contains(rot, "dl_k=from_dl") || !strings.Contains(rot, "tr_k=from_tr") {
+		t.Fatalf("rotated credentials lost update: %q", rot)
+	}
+}

@@ -484,6 +484,7 @@ fun SettingsSubPage(nav: NavController, entry: NavBackStackEntry) {
 @Composable
 private fun AppearancePanel() {
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     val theme = when (xyz.linplayer.app.data.UiPrefs.theme.value) {
         "dark" -> "深色"; "light" -> "浅色"; else -> "跟随系统"
     }
@@ -498,11 +499,13 @@ private fun AppearancePanel() {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val path = importFont(ctx, uri)
-        if (path == null) app.toast("这个文件不是能用的字体", ToastKind.Error)
-        else {
-            xyz.linplayer.app.data.UiPrefs.setFont(ctx, path)
-            app.toast("字体已换", ToastKind.Ok)
+        scope.launch {
+            val path = importFont(ctx, uri)
+            if (path == null) app.toast("这个文件不是能用的字体（或超过 64 MB）", ToastKind.Error)
+            else {
+                xyz.linplayer.app.data.UiPrefs.setFont(ctx, path)
+                app.toast("字体已换", ToastKind.Ok)
+            }
         }
     }
     Panel(Modifier.padding(Sp.x16)) {
@@ -527,36 +530,58 @@ private fun AppearancePanel() {
             Hairline()
             LpCell("恢复默认字体", arrow = false, onClick = {
                 xyz.linplayer.app.data.UiPrefs.setFont(ctx, "")
-                clearFonts(ctx)
+                scope.launch(Dispatchers.IO) { clearFonts(ctx) }
             })
         }
     }
 }
 
+private const val MAX_FONT_BYTES = 64L * 1024L * 1024L
+
 /**
- * 把选中的字体复制进应用私有目录并返回落点。不是字体就返回 null。
- *
- * ☠ **必须复制一份。** SAF 给的 Uri 重启之后多半就没权限了,而字体是每次冷启动
- *   第一帧就要读的东西 —— 存 Uri 的表现是「今天好好的,明天开机字体没了」。
- * ☠ 文件名带时间戳:覆盖同一个路径的话,偏好里那个字符串没变,
- *   界面上那层 `remember(path)` 不会重算 —— 换了字体却一点变化都没有。
- * ★ 复制完当场 `createFromFile` 验一次。不验的话用户选了张图片进来,
- *   得到的是「设置显示已换、界面还是老样子」。
+ * 把选中的字体在 IO 线程流式复制进临时文件并校验有效后再原子替换，避免阻塞主线程或误删旧字体。
  */
-private fun importFont(ctx: android.content.Context, uri: android.net.Uri): String? = runCatching {
-    clearFonts(ctx)
-    val dst = java.io.File(ctx.filesDir, "ui-font-" + System.currentTimeMillis() + ".ttf")
-    ctx.contentResolver.openInputStream(uri)!!.use { i -> dst.outputStream().use { o -> i.copyTo(o) } }
-    if (android.graphics.Typeface.createFromFile(dst) == null) {
-        dst.delete()
-        return null
+private suspend fun importFont(ctx: android.content.Context, uri: android.net.Uri): String? =
+    withContext(Dispatchers.IO) {
+        val ts = System.currentTimeMillis()
+        val tmp = java.io.File(ctx.filesDir, "ui-font-tmp-$ts.tmp")
+        runCatching {
+            val input = ctx.contentResolver.openInputStream(uri) ?: return@runCatching null
+            var total = 0L
+            input.use { i ->
+                tmp.outputStream().use { o ->
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = i.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_FONT_BYTES) {
+                            tmp.delete()
+                            return@runCatching null
+                        }
+                        o.write(buf, 0, n)
+                    }
+                }
+            }
+            if (total == 0L || android.graphics.Typeface.createFromFile(tmp) == null) {
+                tmp.delete()
+                return@runCatching null
+            }
+            val dst = java.io.File(ctx.filesDir, "ui-font-$ts.ttf")
+            if (!tmp.renameTo(dst)) {
+                tmp.copyTo(dst, overwrite = true)
+                tmp.delete()
+            }
+            clearFonts(ctx, keepName = dst.name)
+            dst.absolutePath
+        }.onFailure { tmp.delete() }.getOrNull()
     }
-    dst.absolutePath
-}.getOrNull()
 
 /** 旧字体不留 —— 每换一次留一份的话,私有目录里会攒一堆几十 MB 的中文字体。 */
-private fun clearFonts(ctx: android.content.Context) {
-    ctx.filesDir.listFiles { f -> f.name.startsWith("ui-font-") }?.forEach { it.delete() }
+private fun clearFonts(ctx: android.content.Context, keepName: String? = null) {
+    ctx.filesDir.listFiles { f ->
+        f.name.startsWith("ui-font-") && (keepName == null || f.name != keepName)
+    }?.forEach { it.delete() }
 }
 
 @Composable
@@ -1038,13 +1063,19 @@ private fun DanmakuSettingsPanel() {
     var reload by remember { mutableStateOf(0) }
 
     LaunchedEffect(reload) {
-        // 三个请求互不依赖 —— 串起来的话这一页要等三个往返才画得出来
-        official = runCatching { app.call("danmaku.getOfficialDanmaku") }.getOrNull().obj()
-        sources = runCatching { app.call("danmaku.getDanmakuConfig") }.getOrNull().arr()
-            .mapNotNull { it.obj() }.filter { !it.bool("official") }
-        val bw = runCatching { app.call("danmaku.getBlockwords") }.getOrNull().obj()
-        words = bw?.strList("words").orEmpty().joinToString("\n")
-        userCount = bw?.strList("users").orEmpty().size
+        // 三个请求互不依赖，并发发出避免串行等待三次往返
+        launch {
+            official = runCatching { app.call("danmaku.getOfficialDanmaku") }.getOrNull().obj()
+        }
+        launch {
+            sources = runCatching { app.call("danmaku.getDanmakuConfig") }.getOrNull().arr()
+                .mapNotNull { it.obj() }.filter { !it.bool("official") }
+        }
+        launch {
+            val bw = runCatching { app.call("danmaku.getBlockwords") }.getOrNull().obj()
+            words = bw?.strList("words").orEmpty().joinToString("\n")
+            userCount = bw?.strList("users").orEmpty().size
+        }
     }
 
     suspend fun saveSources(list: List<JsonObject>) {

@@ -1,6 +1,6 @@
 import { Theme, MediaItemData, HeroSlideData, ExternalRatingData, LibraryViewData, HomeShelfData } from "../tokens.slint";
 import {
-    CinemaPlayButton, GlassButton, CircleIconButton, MetaTag, RatingBadgesRow,
+    CinemaPlayButton, GlassButton, RatingBadgesRow,
     CinemaPosterCard, CinemaContinueCard, CinemaLibraryBanner, ShelfHeader, SmoothScroll
 } from "../components.slint";
 
@@ -60,9 +60,6 @@ export component HomePage inherits Rectangle {
     in property <HeroSlideData> hero;
     in property <HeroSlideData> prev-hero;
     in property <bool> hero-flip: false;
-    in property <int> hero-from-slot: 0;
-    in property <int> hero-dir: 1;
-    in property <[HeroSlideData]> hero-slides;
     in property <int> hero-count: 0;
     in property <int> hero-index: 0;
     in property <color> hero-tone: #151518;
@@ -405,11 +402,11 @@ export component HomePage inherits Rectangle {
                             }
                         }
 
-                        // 轮播指示点（点击直达任意推荐影片）
+                        // 轮播指示点（按索引数量稳定渲染，不随切页重建节点，220ms 宽度形变动效平滑生效）
                         HorizontalLayout {
                             spacing: 6px;
                             alignment: center;
-                            for slide[idx] in root.hero-slides: VerticalLayout {
+                            for idx in root.hero-count: VerticalLayout {
                                 alignment: center;
                                 Rectangle {
                                     width: idx == root.hero-index ? 22px : 7px;

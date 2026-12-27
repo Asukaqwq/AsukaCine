@@ -20,24 +20,32 @@ import (
 只靠章节的话,没刮章节的库上这个功能是**完全静默地不存在**的。
 */
 
-// skipKeyOf 手动设定的存储键 + 三个第三方源要的查询依据。
-//
-// ★ 键按**剧**取,不按集:一部剧的片头片尾每集都是同一段,按集存等于让用户设一百遍。
-// ★ 外部 id 也要取**剧级**的:分集上的 ProviderIds 常常只有一个分集号,
-//   而三个源要的都是剧(或影片)的 id。
-func skipKeyOf(ctx context.Context, s *emby.Session, itemID string, runtime float64) (string, segments.Meta) {
+// skipOwnerOf 仅通过 ItemForHistory 解析剧级存储键，不发起任何剧集 Provider 或外网 TMDB 请求。
+func skipOwnerOf(ctx context.Context, s *emby.Session, itemID string, runtime float64) (key, owner string, it *emby.Item, effRuntime float64) {
 	it, err := prefsClient.ItemForHistory(ctx, s, itemID)
 	if err != nil || it == nil {
-		return "", segments.Meta{}
+		return "", "", nil, runtime
 	}
-	m := segments.Meta{RuntimeSecs: runtime}
-	if m.RuntimeSecs <= 0 && it.RuntimeSecs > 0 {
-		m.RuntimeSecs = it.RuntimeSecs
+	effRuntime = runtime
+	if effRuntime <= 0 && it.RuntimeSecs > 0 {
+		effRuntime = it.RuntimeSecs
 	}
-	ids := it.ProviderIDs
-	owner := it.ID
+	owner = it.ID
 	if it.SeriesID != nil && *it.SeriesID != "" {
 		owner = *it.SeriesID
+	}
+	return s.Server + "|" + owner, owner, it, effRuntime
+}
+
+// skipMetaOf 仅在需要联网查第三方片头片尾库时才组装外部 ID 与 TMDB 跨季折算，
+// 保证 SkipUseOnline=false 及 setSkipRange/getSkipRange 零外网请求。
+func skipMetaOf(ctx context.Context, s *emby.Session, it *emby.Item, owner string, runtime float64) segments.Meta {
+	if it == nil {
+		return segments.Meta{}
+	}
+	m := segments.Meta{RuntimeSecs: runtime}
+	ids := it.ProviderIDs
+	if it.SeriesID != nil && *it.SeriesID != "" {
 		if seriesIDs := prefsClient.SeriesProviders(ctx, s, owner); len(seriesIDs) > 0 {
 			ids = seriesIDs
 		}
@@ -70,7 +78,7 @@ func skipKeyOf(ctx context.Context, s *emby.Session, itemID string, runtime floa
 			m.Season, m.Episode = emby.ResolveTMDBSeasonEpisode(ctx, m.TMDb, m.Season, m.Episode)
 		}
 	}
-	return s.Server + "|" + owner, m
+	return m
 }
 
 // fillSkip 按三层优先级把 info 的 Intro / Outro 填满,返回数据出处与是否命中手动设定。
@@ -96,9 +104,9 @@ func fillSkip(ctx context.Context, s *emby.Session, itemID string,
 		from = "服务端章节"
 	}
 
-	key, meta := skipKeyOf(ctx, s, itemID, runtime)
-	if runtime <= 0 && meta.RuntimeSecs > 0 {
-		runtime = meta.RuntimeSecs
+	key, owner, it, effRuntime := skipOwnerOf(ctx, s, itemID, runtime)
+	if runtime <= 0 && effRuntime > 0 {
+		runtime = effRuntime
 	}
 	if ov, ok := pf.SkipOverrides[key]; ok && key != "" {
 		hasManual = true
@@ -123,6 +131,7 @@ func fillSkip(ctx context.Context, s *emby.Session, itemID string,
 	if !pf.SkipUseOnline || !need {
 		return from, hasManual
 	}
+	meta := skipMetaOf(ctx, s, it, owner, runtime)
 	r := segments.Lookup(ctx, meta)
 	if r == nil {
 		return from, hasManual
@@ -169,7 +178,7 @@ func registerSkip() {
 		if r.IntroEnd < r.IntroStart || r.OutroEnd < r.OutroStart || r.OutroLen < 0 || r.OutroTail < 0 || (r.OutroLen > 0 && r.OutroTail >= r.OutroLen) {
 			return nil, bus.NewErr(bus.EInvalid, "结束时间不能早于开始时间")
 		}
-		key, _ := skipKeyOf(ctx, sess, id, 0)
+		key, _, _, _ := skipOwnerOf(ctx, sess, id, 0)
 		if key == "" {
 			return nil, bus.NewErr(bus.EInternal, "取不到这一集所属的剧,先确认服务器连得上")
 		}
@@ -197,7 +206,7 @@ func registerSkip() {
 		if err != nil {
 			return nil, err
 		}
-		key, _ := skipKeyOf(ctx, sess, id, 0)
+		key, _, _, _ := skipOwnerOf(ctx, sess, id, 0)
 		pf := config.ReloadIfDiskExists().PrefsOf()
 		if ov, ok := pf.SkipOverrides[key]; ok {
 			return map[string]any{"key": key, "range": ov}, nil

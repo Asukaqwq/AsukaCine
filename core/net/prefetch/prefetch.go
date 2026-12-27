@@ -175,7 +175,11 @@ func (h *Handle) CachePathForTest() string { return h.origin.disk.path }
 // Close 停服并删掉缓存文件。
 func (h *Handle) Close() {
 	h.origin.closed.Store(true)
-	h.origin.stop.notifyAll()
+	h.origin.stopOnce.Do(func() {
+		if h.origin.stopCh != nil {
+			close(h.origin.stopCh)
+		}
+	})
 	h.origin.closeDual()
 	_ = h.ln.Close()
 	if h.origin.client != nil {
@@ -210,7 +214,9 @@ type origin struct {
 	ua               string
 	headers          map[string]string
 	closed           atomic.Bool
-	stop             notifier
+	stopCh           chan struct{}
+	stopOnce         sync.Once
+	resignMu         sync.Mutex
 	client           *http.Client
 	onInvalid        ResignFn
 	onInvalidHeaders ResignWithHeadersFn
@@ -314,6 +320,7 @@ func start(ctx context.Context, upstreamURL string, threads int, cacheLimit int6
 		url: upstreamURL, threads: threads, ua: ua,
 		headers:          cloneHeaderMap(headers),
 		readAheadChunks:  readAheadChunks,
+		stopCh:           make(chan struct{}),
 		onInvalid:        onInvalid,
 		onInvalidHeaders: onInvalidHeaders,
 		liveMap:          map[int64]*live{},
@@ -596,7 +603,19 @@ func (o *origin) fetchOnce(ctx context.Context, u string, start, end int64, l *l
 // 等这部片真的播到签名过期(长片常见)时,已经没人能换地址了 → 断流。
 func (o *origin) refreshUpstream(ctx context.Context) {
 	o.upMu.Lock()
-	if (o.onInvalid == nil && o.onInvalidHeaders == nil) || o.resignDisabled {
+	if (o.onInvalid == nil && o.onInvalidHeaders == nil) || o.resignDisabled || o.over() {
+		o.upMu.Unlock()
+		return
+	}
+	prevURL := o.url
+	o.upMu.Unlock()
+
+	// 并发 403 串行合并：若已有同行完成换链则直接复用，不再重复打重签接口
+	o.resignMu.Lock()
+	defer o.resignMu.Unlock()
+
+	o.upMu.Lock()
+	if (o.onInvalid == nil && o.onInvalidHeaders == nil) || o.resignDisabled || o.over() || o.url != prevURL {
 		o.upMu.Unlock()
 		return
 	}
@@ -614,7 +633,10 @@ func (o *origin) refreshUpstream(ctx context.Context) {
 	o.upMu.Lock()
 	defer o.upMu.Unlock()
 	if strings.TrimSpace(fresh) == "" {
-		o.resignDisabled = true // 回调压根拿不到地址,停用避免刷接口
+		// seek / 停播导致的 ctx 取消不算回调能力缺失，绝不永久停用重签
+		if ctx.Err() == nil && !o.over() {
+			o.resignDisabled = true
+		}
 		return
 	}
 	o.url = fresh

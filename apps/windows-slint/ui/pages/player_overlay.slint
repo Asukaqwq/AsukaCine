@@ -1328,16 +1328,16 @@ export component PlayerOverlayWindow inherits Window {
             }
         }
 
-        // ── 右侧悬浮影院玻璃面板（深蓝灰磨砂玻璃，悬浮于顶栏与底部悬浮控制岛之间）──
+        // ── 右侧悬浮影院玻璃面板（仅对与窗口宽度无关的相对偏移做动画，最大化/拉宽零闪现）──
         Rectangle {
-            property <length> drawer-x: root.drawer-open ? (parent.width - root.drawer-w - 18px) : (parent.width + 18px);
-            x: self.drawer-x;
+            property <length> drawer-offset: root.drawer-open ? 0px : (root.drawer-w + 36px);
+            x: parent.width - root.drawer-w - 18px + self.drawer-offset;
             y: 62px;
             width: root.drawer-w;
             height: max(180px, parent.height - 190px);
             background: transparent;
-            visible: self.drawer-x < parent.width + 14px;
-            animate drawer-x { duration: 190ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+            visible: self.drawer-offset < root.drawer-w + 32px;
+            animate drawer-offset { duration: 190ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
 
             Rectangle {
                 x: 0px;

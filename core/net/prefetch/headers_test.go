@@ -117,3 +117,38 @@ func TestStartWithHeadersPropagatesHeadersAcrossRedirectsAndResign(t *testing.T)
 		t.Fatalf("after resign: url=%q cookie=%q", gotURL, gotCookie)
 	}
 }
+
+func TestRefreshUpstreamCanceledCtxDoesNotDisableResign(t *testing.T) {
+	calls := atomic.Int32{}
+	o := &origin{
+		url:    "http://127.0.0.1/v1",
+		stopCh: make(chan struct{}),
+		onInvalidHeaders: func(ctx context.Context) (string, map[string]string) {
+			calls.Add(1)
+			if ctx.Err() != nil {
+				return "", nil
+			}
+			return "http://127.0.0.1/v2", map[string]string{"Cookie": "k=2"}
+		},
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	o.refreshUpstream(canceledCtx)
+
+	o.upMu.Lock()
+	disabled := o.resignDisabled
+	o.upMu.Unlock()
+	if disabled {
+		t.Fatalf("canceled ctx must not permanently disable resign")
+	}
+
+	o.refreshUpstream(context.Background())
+	o.upMu.Lock()
+	gotURL := o.url
+	gotCK := o.headers["Cookie"]
+	o.upMu.Unlock()
+	if gotURL != "http://127.0.0.1/v2" || gotCK != "k=2" {
+		t.Fatalf("subsequent resign failed: url=%q cookie=%q calls=%d", gotURL, gotCK, calls.Load())
+	}
+}

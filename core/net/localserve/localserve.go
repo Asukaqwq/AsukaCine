@@ -585,13 +585,19 @@ func (s *Server) fetchSingleflight(
 
 		b, err := s.fetch(ctx, upstream, headers)
 		if err != nil {
+			var uerr *upstreamStatusError
+			if errors.As(err, &uerr) && uerr.status == http.StatusTooManyRequests {
+				s.recordCooldown(origin, uerr.retryAfter)
+			}
 			call.err = err
 			return
 		}
 		if !raw {
 			b = downscaleLimited(b, wantH)
 		}
-		imgcache.Put2L(key, b)
+		if isLikelyImage(b) {
+			imgcache.Put2L(key, b)
+		}
 		call.body = b
 	}()
 

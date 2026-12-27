@@ -142,13 +142,16 @@ fun MediaCard(
     thumb: Boolean = false,
     /** 长按菜单项。**null = 这一处不给长按菜单**(跨服结果就是这样,理由见 §7.5)。 */
     menu: List<CardAction>? = null,
+    /** 惰性长按菜单提供器：仅在真正长按弹出时构造动作列表，避免列表滚动期为每张卡分配动作列表与闭包。 */
+    menuProvider: (() -> List<CardAction>)? = null,
     showCaption: Boolean = true,
-    /** 长按交给调用方(插件的 `onLongPress`)。[menu] 在时以菜单为准:同一块区域只能有一个长按。 */
+    /** 长按交给调用方(插件的 `onLongPress`)。[menu]/[menuProvider] 在时以菜单为准:同一块区域只能有一个长按。 */
     onLongPress: (() -> Unit)? = null,
 ) {
     val c = Lp.colors
     val haptic = LocalHapticFeedback.current
     var menuOpen by remember { mutableStateOf(false) }
+    val hasMenu = menuProvider != null || menu != null
     val width = if (thumb) ThumbW else PosterW
 
     // 整卡读成一条:TalkBack 逐个念「图片」「标题」「年份」是噪音
@@ -159,7 +162,7 @@ fun MediaCard(
                     .combinedClickable(
                         onClick = onOpen,
                         onLongClick = when {
-                            menu != null -> {
+                            hasMenu -> {
                                 { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menuOpen = true }
                             }
                             onLongPress != null -> {
@@ -260,7 +263,10 @@ fun MediaCard(
                     }
                 }
             }
-            if (menu != null) CardMenu(menuOpen, { menuOpen = false }, menu)
+            if (hasMenu && menuOpen) {
+                val actions = menuProvider?.invoke() ?: menu.orEmpty()
+                CardMenu(true, { menuOpen = false }, actions)
+            }
         }
         if (showCaption) {
             Spacer(Modifier.height(Sp.x6))
@@ -359,7 +365,10 @@ fun LpRow(
         ) {
             // key + contentType:不给的话滚动时 item 复用会让 Coil 重复发请求
             items(items, key = { it.id }, contentType = { if (thumb) "thumb" else "poster" }) {
-                MediaCard(it, imageUrl(it), { onOpen(it) }, thumb = thumb, menu = menu?.invoke(it))
+                MediaCard(
+                    it, imageUrl(it), { onOpen(it) }, thumb = thumb,
+                    menuProvider = menu?.let { fn -> { fn(it) } },
+                )
             }
         }
     }

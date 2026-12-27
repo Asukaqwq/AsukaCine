@@ -9,6 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"linplayer/core/imgcache"
+	"linplayer/core/paths"
 )
 
 // tinyPNG 合法的 1×1 PNG 字节，用于校验 isLikelyImage 与缓存路径。
@@ -222,5 +225,64 @@ func TestActorAvatar_MultiSourceFailoverCooldownAndSharedCache(t *testing.T) {
 	}
 	if tailscaleHits != beforeHits {
 		t.Fatalf("expected 0 extra hits on shared cache hit, got +%d", tailscaleHits-beforeHits)
+	}
+}
+
+func TestActorAvatar_TransientErrorsDoNotPoisonCache(t *testing.T) {
+	paths.SetRoot(t.TempDir())
+	imgcache.Clear()
+
+	var primaryStatus int = http.StatusTooManyRequests
+	primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch primaryStatus {
+		case http.StatusTooManyRequests:
+			w.Header().Set("Retry-After", "5")
+			w.WriteHeader(http.StatusTooManyRequests)
+		case http.StatusOK:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"error":"not an image"}`))
+		}
+	}))
+	defer primarySrv.Close()
+
+	fbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer fbSrv.Close()
+
+	srv, err := Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	srv.MinFetchInterval = 0
+	srv.Allow(primarySrv.URL, http.Header{"X-Emby-Token": {"tok"}})
+	srv.SetActorAvatarSource(fbSrv.URL)
+
+	// 1) 主图返回 429：触发同源冷却，不写 primaryNeg；fallback 返回 503：不写 5 分钟 fallbackNeg
+	u1 := BuildActorAvatarURL("瞬态测试演员1", primarySrv.URL+"/Items/p1/Images/Primary?tag=t1")
+	resp1, _ := getProxied(t, srv, u1)
+	if resp1.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 when both fail, got %d", resp1.StatusCode)
+	}
+	if srv.cooldownRemaining(primarySrv.URL) <= 0 {
+		t.Fatalf("expected 429 to set origin cooldown")
+	}
+	if srv.isActorNeg(true, primarySrv.URL+"/Items/p1/Images/Primary?tag=t1") {
+		t.Fatalf("429 should not poison primary negative cache")
+	}
+	if srv.isActorNeg(false, actorFallbackCacheKey("瞬态测试演员1")) {
+		t.Fatalf("503 should not poison fallback negative cache")
+	}
+
+	// 2) 主图返回 200+JSON 非图片体：绝不写入 imgcache
+	srv.paceMu.Lock()
+	delete(srv.cooldown, primarySrv.URL)
+	srv.paceMu.Unlock()
+	primaryStatus = http.StatusOK
+	jsonURL := primarySrv.URL + "/Items/p2/Images/Primary?tag=t2"
+	_, _ = getProxied(t, srv, BuildActorAvatarURL("瞬态测试演员2", jsonURL))
+	if got := imgcache.Get2L(jsonURL); got != nil {
+		t.Fatalf("non-image 200 response must not be cached in imgcache, got %d bytes", len(got))
 	}
 }

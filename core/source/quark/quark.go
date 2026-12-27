@@ -61,16 +61,19 @@ type dirCacheItem struct {
 	at      time.Time
 }
 
+const maxDirCacheEntries = 64
+
 // Backend 夸克网盘后端实现。
 type Backend struct {
 	apiBase string
 	panBase string
 	uopBase string
 
-	mu       sync.Mutex
-	cookies  map[string]string            // serverID -> 最新合并 Cookie
-	rotated  map[string]map[string]string // serverID -> 待落盘凭据
-	dirCache map[string]dirCacheItem      // serverID|pdir -> 目录缓存
+	mu         sync.Mutex
+	cookies    map[string]string            // serverID -> 最新合并 Cookie
+	cookieSeed map[string]string            // serverID -> 来源凭据基线（重新登录换新 Cookie 时自动失效旧缓存）
+	rotated    map[string]map[string]string // serverID -> 待落盘凭据
+	dirCache   map[string]dirCacheItem      // serverID|pdir -> 目录缓存
 }
 
 // New 创建生产环境夸克网盘后端。
@@ -80,12 +83,13 @@ func New() *Backend {
 
 func newWithBases(apiBase, panBase, uopBase string) *Backend {
 	return &Backend{
-		apiBase:  strings.TrimRight(apiBase, "/"),
-		panBase:  strings.TrimRight(panBase, "/"),
-		uopBase:  strings.TrimRight(uopBase, "/"),
-		cookies:  map[string]string{},
-		rotated:  map[string]map[string]string{},
-		dirCache: map[string]dirCacheItem{},
+		apiBase:    strings.TrimRight(apiBase, "/"),
+		panBase:    strings.TrimRight(panBase, "/"),
+		uopBase:    strings.TrimRight(uopBase, "/"),
+		cookies:    map[string]string{},
+		cookieSeed: map[string]string{},
+		rotated:    map[string]map[string]string{},
+		dirCache:   map[string]dirCacheItem{},
 	}
 }
 
@@ -120,39 +124,53 @@ func (b *Backend) cookieOf(s *source.Server) string {
 	if s == nil {
 		return ""
 	}
+	var inputCK string
+	if s.Extra != nil {
+		inputCK = NormalizeCookie(s.Extra["cookie"])
+	}
+	if inputCK == "" && s.Token != nil {
+		inputCK = NormalizeCookie(*s.Token)
+	}
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	cached := b.cookies[s.ID]
-	b.mu.Unlock()
-	if cached != "" {
+	if cached != "" && (inputCK == "" || inputCK == b.cookieSeed[s.ID] || inputCK == cached) {
 		return cached
 	}
-	if s.Extra != nil {
-		if ck := NormalizeCookie(s.Extra["cookie"]); ck != "" {
-			return ck
-		}
+	if inputCK != "" && s.ID != "" {
+		b.cookies[s.ID] = inputCK
+		b.cookieSeed[s.ID] = inputCK
+		delete(b.rotated, s.ID)
 	}
-	if s.Token != nil {
-		if ck := NormalizeCookie(*s.Token); ck != "" {
-			return ck
-		}
-	}
-	return ""
+	return inputCK
 }
 
 func (b *Backend) updateCookieFromResponse(serverID, baseCookie string, setCookies []*http.Cookie) string {
 	if len(setCookies) == 0 {
 		return baseCookie
 	}
-	merged, changed := mergeCookieHeader(baseCookie, setCookies)
+	if serverID == "" {
+		merged, changed := mergeCookieHeader(baseCookie, setCookies)
+		if !changed || merged == "" {
+			return baseCookie
+		}
+		return merged
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	cur := b.cookies[serverID]
+	if cur == "" {
+		cur = baseCookie
+		if b.cookieSeed[serverID] == "" && baseCookie != "" {
+			b.cookieSeed[serverID] = baseCookie
+		}
+	}
+	merged, changed := mergeCookieHeader(cur, setCookies)
 	if !changed || merged == "" {
-		return baseCookie
+		return cur
 	}
-	if serverID != "" {
-		b.mu.Lock()
-		b.cookies[serverID] = merged
-		b.rotated[serverID] = map[string]string{"cookie": merged}
-		b.mu.Unlock()
-	}
+	b.cookies[serverID] = merged
+	b.rotated[serverID] = map[string]string{"cookie": merged}
 	return merged
 }
 
@@ -257,8 +275,27 @@ func (b *Backend) ListDir(ctx context.Context, c *http.Client, s *source.Server,
 
 	source.SortEntriesNatural(out)
 
+	now := time.Now()
 	b.mu.Lock()
-	b.dirCache[s.ID+"|"+pdir] = dirCacheItem{entries: append([]source.Entry(nil), out...), at: time.Now()}
+	for k, v := range b.dirCache {
+		if now.Sub(v.at) > dirCacheTTL {
+			delete(b.dirCache, k)
+		}
+	}
+	key := s.ID + "|" + pdir
+	if _, exists := b.dirCache[key]; !exists && len(b.dirCache) >= maxDirCacheEntries {
+		var oldestKey string
+		var oldestAt time.Time
+		for k, v := range b.dirCache {
+			if oldestKey == "" || v.at.Before(oldestAt) {
+				oldestKey, oldestAt = k, v.at
+			}
+		}
+		if oldestKey != "" {
+			delete(b.dirCache, oldestKey)
+		}
+	}
+	b.dirCache[key] = dirCacheItem{entries: append([]source.Entry(nil), out...), at: now}
 	b.mu.Unlock()
 
 	return out, nil
@@ -358,16 +395,16 @@ func (b *Backend) ResolvePlay(ctx context.Context, c *http.Client, s *source.Ser
 
 	wg.Wait()
 
-	// 合并最新 Cookie
+	// 读取并发响应原子合并后的最新 Cookie（避免 dlCK 与 trCK 互相覆盖）
 	latestCK := b.cookieOf(s)
 	if latestCK == "" {
-		latestCK = ck
-	}
-	if dlCK != "" && dlCK != ck {
-		latestCK = dlCK
-	}
-	if trCK != "" && trCK != ck {
-		latestCK = trCK
+		if trCK != "" {
+			latestCK = trCK
+		} else if dlCK != "" {
+			latestCK = dlCK
+		} else {
+			latestCK = ck
+		}
 	}
 
 	// 汇总所有可用清晰度选项（高优先级在前）
@@ -617,10 +654,15 @@ func (b *Backend) resolveSiblingSubtitles(ctx context.Context, c *http.Client, s
 		return []source.Subtitle{}
 	}
 
+	cacheKey := serverID + "|" + rawMeta.PdirFid
 	b.mu.Lock()
-	ci, ok := b.dirCache[serverID+"|"+rawMeta.PdirFid]
+	ci, ok := b.dirCache[cacheKey]
+	if ok && time.Since(ci.at) > dirCacheTTL {
+		delete(b.dirCache, cacheKey)
+		ok = false
+	}
 	b.mu.Unlock()
-	if !ok || time.Since(ci.at) > dirCacheTTL {
+	if !ok {
 		return []source.Subtitle{}
 	}
 

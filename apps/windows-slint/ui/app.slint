@@ -13,7 +13,7 @@ import {
     BrowseEntryData, BrowseCrumbData
 } from "tokens.slint";
 import {
-    CircleIconButton, ToastBanner, GlobalContextMenu, QuickSearchOverlay,
+    ToastBanner, GlobalContextMenu, QuickSearchOverlay,
     ShortcutsHelpModal, KeyHintsOverlay, LucianDayNightSwitch, LucianCommandKButton,
     ServerBrandIcon, LucianBackButton, LucianRefreshButton
 } from "components.slint";
@@ -261,9 +261,6 @@ export component MainWindow inherits Window {
     in-out property <HeroSlideData> home-hero;
     in-out property <HeroSlideData> home-prev-hero;
     in-out property <bool> home-hero-flip: false;
-    in-out property <int> home-hero-from-slot: 0;
-    in-out property <int> home-hero-dir: 1;
-    in-out property <[HeroSlideData]> home-hero-slides;
     in-out property <int> home-hero-count: 0;
     in-out property <int> home-hero-index: 0;
     in-out property <color> home-hero-tone: #151518;
@@ -340,7 +337,6 @@ export component MainWindow inherits Window {
     in-out property <image> detail-poster;
     in-out property <bool> detail-has-backdrop: false;
     in-out property <image> detail-backdrop;
-    in-out property <bool> detail-backdrop-dark: true;
     in-out property <color> detail-tone-top: #151518;
     in-out property <color> detail-tone-mid: #111114;
     in-out property <color> detail-tone-light-top: #F1F1F4;
@@ -1088,9 +1084,6 @@ export component MainWindow inherits Window {
                 hero: root.home-hero;
                 prev-hero: root.home-prev-hero;
                 hero-flip: root.home-hero-flip;
-                hero-from-slot: root.home-hero-from-slot;
-                hero-dir: root.home-hero-dir;
-                hero-slides: root.home-hero-slides;
                 hero-count: root.home-hero-count;
                 hero-index: root.home-hero-index;
                 hero-tone: root.home-hero-tone;
@@ -1203,7 +1196,6 @@ export component MainWindow inherits Window {
                 poster: root.detail-poster;
                 has-backdrop: root.detail-has-backdrop;
                 backdrop: root.detail-backdrop;
-                backdrop-is-dark: root.detail-backdrop-dark;
                 tone-top: root.detail-tone-top;
                 tone-mid: root.detail-tone-mid;
                 tone-light-top: root.detail-tone-light-top;
@@ -2000,12 +1992,12 @@ export component MainWindow inherits Window {
             width: rail-tip-txt.preferred-width + 22px;
             height: 32px;
             border-radius: 9px;
-            background: Theme.dark ? #23242D : #16151B;
+            background: Theme.menu-bg;
             border-width: 1px;
-            border-color: Theme.dark ? #FFFFFF22 : #FFFFFF18;
+            border-color: Theme.border;
             drop-shadow-blur: 18px;
             drop-shadow-offset-y: 6px;
-            drop-shadow-color: #00000048;
+            drop-shadow-color: Theme.shadow-card;
             opacity: root.rail-tip-open && root.rail-tip-label != "" ? 1.0 : 0.0;
             visible: self.opacity > 0.01;
             animate y { duration: 420ms; easing: cubic-bezier(0.3, 1.35, 0.5, 1); }
@@ -2014,7 +2006,7 @@ export component MainWindow inherits Window {
 
             rail-tip-txt := Text {
                 text: root.rail-tip-label;
-                color: #F5F5F7;
+                color: Theme.text;
                 font-size: 12.5px;
                 font-weight: 600;
                 horizontal-alignment: center;

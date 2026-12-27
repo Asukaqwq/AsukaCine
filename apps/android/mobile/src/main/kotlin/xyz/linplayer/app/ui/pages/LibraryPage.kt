@@ -362,7 +362,7 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
                             it2, app.imageUrl(it2.id, "Primary", 480),
                             { nav.navigate(Route.Detail(it2.id, it2.type)) },
                             Modifier.fillMaxWidth(),
-                            menu = cardActions(app, scope, it2),
+                            menuProvider = { cardActions(app, scope, it2) },
                         )
                     }
                     if (loadingMore || loadMoreErr != null) {

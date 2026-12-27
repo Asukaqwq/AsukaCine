@@ -185,27 +185,31 @@ fun FavoritesPage(nav: NavController) {
                         }
                     }
                     items(items, key = { it.id }, contentType = { "media_card" }) { favItem ->
-                        val favMenu = cardActions(app, scope, favItem).map { act ->
-                            if (act.label == "收藏") {
-                                xyz.linplayer.app.ui.components.CardAction("取消收藏") {
-                                    scope.launch {
-                                        runCatching {
-                                            app.call("emby.setFavorite", args("item_id" to favItem.id, "fav" to false))
-                                        }.onSuccess {
-                                            block = block.let { b ->
-                                                if (b is Block.Ok) Block.Ok(b.value.filter { x -> x.id != favItem.id }) else b
-                                            }
-                                            app.invalidateItemMeta(favItem.id)
-                                            app.notifyInvalidate("library")
-                                            app.toast("已取消收藏", ToastKind.Ok)
-                                        }.onFailure { app.report(it) }
-                                    }
-                                }
-                            } else act
-                        }
-                        MediaCard(favItem, app.imageUrl(favItem.id, "Primary", 480),
+                        MediaCard(
+                            favItem, app.imageUrl(favItem.id, "Primary", 480),
                             { nav.navigate(Route.Detail(favItem.id, favItem.type)) },
-                            Modifier.fillMaxWidth(), menu = favMenu)
+                            Modifier.fillMaxWidth(),
+                            menuProvider = {
+                                cardActions(app, scope, favItem).map { act ->
+                                    if (act.label == "收藏") {
+                                        xyz.linplayer.app.ui.components.CardAction("取消收藏") {
+                                            scope.launch {
+                                                runCatching {
+                                                    app.call("emby.setFavorite", args("item_id" to favItem.id, "fav" to false))
+                                                }.onSuccess {
+                                                    block = block.let { b ->
+                                                        if (b is Block.Ok) Block.Ok(b.value.filter { x -> x.id != favItem.id }) else b
+                                                    }
+                                                    app.invalidateItemMeta(favItem.id)
+                                                    app.notifyInvalidate("library")
+                                                    app.toast("已取消收藏", ToastKind.Ok)
+                                                }.onFailure { app.report(it) }
+                                            }
+                                        }
+                                    } else act
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -549,7 +553,7 @@ fun FacetPage(nav: NavController, entry: androidx.navigation.NavBackStackEntry) 
                 items(items, key = { it.id }) {
                     MediaCard(it, app.imageUrl(it.id, "Primary", 330),
                         { nav.navigate(Route.Detail(it.id, it.type)) },
-                        Modifier.fillMaxWidth(), menu = cardActions(app, scope, it))
+                        Modifier.fillMaxWidth(), menuProvider = { cardActions(app, scope, it) })
                 }
                 if (loading || loadMoreErr != null) {
                     item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {

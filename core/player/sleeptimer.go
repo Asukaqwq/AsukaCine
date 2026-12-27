@@ -21,6 +21,7 @@ var (
 	sleepMode     = "off" // "off" | "15" | "30" | "60" | "episode"
 	sleepDeadline time.Time
 	sleepStopCh   chan struct{}
+	sleepGen      uint64
 	sleepFading   bool
 	sleepOrigVol  float64
 	sleepPausedAt bool
@@ -70,6 +71,7 @@ func emitSleepEvent(event, mode string, remaining int64) {
 // noteSleepManualVolume 在用户手动调节音量期间更新淡出恢复目标，避免盖回旧音量。
 func noteSleepManualVolume(v float64) {
 	sleepMu.Lock()
+	sleepGen++
 	if sleepFading {
 		sleepOrigVol = v
 		sleepFading = false
@@ -82,6 +84,7 @@ func cancelSleepTimer() {
 	sleepMu.Lock()
 	ch := sleepStopCh
 	sleepStopCh = nil
+	sleepGen++
 	restore := sleepFading
 	origVol := sleepOrigVol
 	sleepFading = false
@@ -102,6 +105,8 @@ func setSleepTimerMode(mode string) (string, int64) {
 	sleepMu.Lock()
 	oldCh := sleepStopCh
 	sleepStopCh = nil
+	sleepGen++
+	gen := sleepGen
 	restore := sleepFading
 	origVol := sleepOrigVol
 	sleepFading = false
@@ -127,62 +132,84 @@ func setSleepTimerMode(mode string) (string, int64) {
 		setProp("volume", strconv.FormatFloat(origVol, 'f', -1, 64))
 	}
 	if newCh != nil {
-		go runSleepTimerLoop(mode, deadline, newCh)
+		go runSleepTimerLoop(mode, deadline, gen, newCh)
 	}
 	emitSleepEvent("updated", curMode, rem)
 	return curMode, rem
 }
 
-func runSleepTimerLoop(mode string, deadline time.Time, stopCh <-chan struct{}) {
+func runSleepTimerLoop(mode string, deadline time.Time, gen uint64, stopCh <-chan struct{}) {
+	// 倒计时前段单次 Timer 休眠至淡出窗口，零空转唤醒；进入最后 5 秒再启 500ms 线性淡出
+	if wait := time.Until(deadline) - time.Duration(sleepFadeSecs*float64(time.Second)); wait > 0 {
+		timer := time.NewTimer(wait)
+		select {
+		case <-stopCh:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return
+		case <-timer.C:
+		}
+	}
+
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
-		select {
-		case <-stopCh:
-			return
-		case now := <-ticker.C:
-			rem := deadline.Sub(now).Seconds()
-			if rem > sleepFadeSecs {
-				continue
+		now := time.Now()
+		rem := deadline.Sub(now).Seconds()
+		if rem > 0 {
+			sleepMu.Lock()
+			if sleepStopCh != stopCh {
+				sleepMu.Unlock()
+				return
 			}
-			if rem > 0 {
+			needProbe := !sleepFading && !sleepPausedAt
+			fading := sleepFading
+			origVol := sleepOrigVol
+			sleepMu.Unlock()
+
+			// 在锁外读取 mpv 属性，绝不持 sleepMu 阻塞 CGo 调用
+			if needProbe {
+				paused := prop("pause") == "yes"
+				var curVol float64
+				if !paused {
+					curVol = propF("volume")
+				}
 				sleepMu.Lock()
 				if sleepStopCh != stopCh {
 					sleepMu.Unlock()
 					return
 				}
-				if !sleepFading && !sleepPausedAt {
-					// 暂停态不做淡出，直接等倒计时到点再收尾。
-					if prop("pause") != "yes" {
-						v := propF("volume")
-						if v > 0 {
-							sleepOrigVol = v
-							sleepFading = true
-						}
-					} else {
+				if !sleepFading && !sleepPausedAt && sleepGen == gen {
+					if paused {
 						sleepPausedAt = true
+					} else if curVol > 0 {
+						sleepOrigVol = curVol
+						sleepFading = true
 					}
 				}
-				fading := sleepFading
-				origVol := sleepOrigVol
+				fading = sleepFading
+				origVol = sleepOrigVol
 				sleepMu.Unlock()
-
-				if fading {
-					scale := rem / sleepFadeSecs
-					if scale < 0 {
-						scale = 0
-					}
-					if scale > 1 {
-						scale = 1
-					}
-					target := origVol * scale
-					setProp("volume", strconv.FormatFloat(target, 'f', 2, 64))
-				}
-				continue
 			}
 
-			// 倒计时到点：先静音尾音再暂停，稍候恢复原音量避免下次起播没声。
+			if fading {
+				scale := rem / sleepFadeSecs
+				if scale < 0 {
+					scale = 0
+				}
+				if scale > 1 {
+					scale = 1
+				}
+				target := origVol * scale
+				setProp("volume", strconv.FormatFloat(target, 'f', 2, 64))
+			}
+		} else {
+			// 倒计时到点：先暂停，稍候恢复原音量避免下次起播没声。
 			sleepMu.Lock()
 			if sleepStopCh != stopCh {
 				sleepMu.Unlock()
@@ -199,11 +226,32 @@ func runSleepTimerLoop(mode string, deadline time.Time, stopCh <-chan struct{}) 
 
 			setProp("pause", "yes")
 			if restore {
-				time.Sleep(120 * time.Millisecond)
-				setProp("volume", strconv.FormatFloat(origVol, 'f', -1, 64))
+				rt := time.NewTimer(120 * time.Millisecond)
+				select {
+				case <-stopCh:
+					if !rt.Stop() {
+						select {
+						case <-rt.C:
+						default:
+						}
+					}
+				case <-rt.C:
+					sleepMu.Lock()
+					stillValid := sleepGen == gen
+					sleepMu.Unlock()
+					if stillValid {
+						setProp("volume", strconv.FormatFloat(origVol, 'f', -1, 64))
+					}
+				}
 			}
 			emitSleepEvent("triggered", mode, 0)
 			return
+		}
+
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
 		}
 	}
 }

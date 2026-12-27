@@ -126,50 +126,6 @@ impl DecodedImage {
         Image::from_rgba8(self.buf.clone())
     }
 
-    /// 检测详情页 Backdrop 右侧标题与操作按钮叠加区域的感知亮度（ITU-R BT.709），
-    /// 返回 true 表示背景偏深，前景文字与按钮图标应自动反转为浅色以保证清晰可读。
-    pub fn hero_region_is_dark(&self) -> bool {
-        let w = self.buf.width() as usize;
-        let h = self.buf.height() as usize;
-        if w == 0 || h == 0 {
-            return true;
-        }
-        // DetailPage Backdrop 采用顶对齐 cover 铺满，名义宽高比约 2.8:1；
-        // 右侧主标题 / 元信息 / 操作按钮大致落在可视画幅 x:[22%, 72%]、y:[45%, 88%]。
-        let img_aspect = (w as f64) / (h as f64);
-        let visible_h_frac = (img_aspect / 2.8).clamp(0.35, 1.0);
-        let x0 = ((w as f64) * 0.22) as usize;
-        let x1 = (((w as f64) * 0.72) as usize).max(x0 + 1).min(w);
-        let y0 = ((h as f64) * (0.45 * visible_h_frac)) as usize;
-        let y1 = (((h as f64) * (0.88 * visible_h_frac)) as usize)
-            .max(y0 + 1)
-            .min(h);
-
-        let step_x = ((x1 - x0) / 32).max(1);
-        let step_y = ((y1 - y0) / 24).max(1);
-        let pixels = self.buf.as_slice();
-
-        let mut lum_sum = 0.0_f64;
-        let mut count = 0u64;
-        let mut y = y0;
-        while y < y1 {
-            let row_off = y * w;
-            let mut x = x0;
-            while x < x1 {
-                let p = pixels[row_off + x];
-                let lum = (0.2126 * p.r as f64 + 0.7152 * p.g as f64 + 0.0722 * p.b as f64) / 255.0;
-                lum_sum += lum;
-                count += 1;
-                x += step_x;
-            }
-            y += step_y;
-        }
-        if count == 0 {
-            return true;
-        }
-        (lum_sum / (count as f64)) < 0.54
-    }
-
     /// 提取封面主色调并返回适配深/浅双主题的沉浸背景色组。
     /// 采用 12 色相桶圆周加权算法（与 Android Tone.kt 一致），避免红蓝/橙青等多彩海报在 RGB 空间平均成浑浊灰，
     /// 再将主色明度/饱和度收敛至影院沉浸区间并与中性炭黑 / 宣纸画廊底色融色。
@@ -613,6 +569,42 @@ impl ImageScheduler {
         st.scope_gens.get(&scope).copied().unwrap_or(0)
     }
 
+    fn rebind_item_to_live_listener_locked(st: &mut SchedulerState, item: &mut QueueItem) -> bool {
+        let mut chosen: Option<(Scope, u64)> = None;
+        let remove_empty = {
+            let scope_gens = &st.scope_gens;
+            let active = st.active_scope;
+            let Some(ls) = st.inflight.get_mut(&item.cache_key) else {
+                return false;
+            };
+            ls.retain(|l| {
+                l.scope == Scope::Global
+                    || scope_gens.get(&l.scope).copied().unwrap_or(0) == l.generation
+            });
+            for l in ls.iter() {
+                let runnable = l.scope == Scope::Global || active == Some(l.scope);
+                if runnable {
+                    chosen = Some((l.scope, l.generation));
+                    break;
+                }
+                if chosen.is_none() {
+                    chosen = Some((l.scope, l.generation));
+                }
+            }
+            ls.is_empty()
+        };
+        if remove_empty {
+            st.inflight.remove(&item.cache_key);
+            return false;
+        }
+        if let Some((scope, generation)) = chosen {
+            item.scope = scope;
+            item.generation = generation;
+            return true;
+        }
+        false
+    }
+
     fn is_scope_runnable_locked(st: &SchedulerState, scope: Scope) -> bool {
         scope == Scope::Global || st.active_scope == Some(scope)
     }
@@ -799,7 +791,7 @@ impl ImageScheduler {
     fn cache_worker_loop(&self) {
         let mut conn = KeepAliveConn::default();
         loop {
-            let item = match self.pop_next_cache_probe() {
+            let mut item = match self.pop_next_cache_probe() {
                 Some(it) => it,
                 None => return,
             };
@@ -845,12 +837,10 @@ impl ImageScheduler {
                     }
                 }
                 FetchOutcome::CacheMiss | FetchOutcome::Failed | FetchOutcome::RateLimited(_) => {
-                    // 本地磁盘未命中：转交慢速回源通道按节奏在后台平稳拉取
+                    // 本地磁盘未命中：转交慢速回源通道按节奏在后台平稳拉取；若原 generation 已过期则自动改绑到同键活 listener
                     let mut st = self.state.lock().unwrap();
                     st.in_progress.remove(&item.cache_key);
-                    let valid = Self::is_gen_valid_locked(&st, item.scope, item.generation)
-                        && st.inflight.get(&item.cache_key).is_some_and(|ls| !ls.is_empty());
-                    if valid {
+                    if Self::rebind_item_to_live_listener_locked(&mut st, &mut item) {
                         if Self::is_scope_runnable_locked(&st, item.scope) {
                             st.queue.push(item);
                         } else {
@@ -869,8 +859,10 @@ impl ImageScheduler {
             if st.shutdown {
                 return None;
             }
-            while let Some(it) = st.cache_queue.pop() {
-                if !Self::is_gen_valid_locked(&st, it.scope, it.generation) {
+            while let Some(mut it) = st.cache_queue.pop() {
+                if !Self::is_gen_valid_locked(&st, it.scope, it.generation)
+                    && !Self::rebind_item_to_live_listener_locked(&mut st, &mut it)
+                {
                     continue;
                 }
                 if !Self::is_scope_runnable_locked(&st, it.scope) {
@@ -945,12 +937,10 @@ impl ImageScheduler {
                     if st.cooldown_until.map_or(true, |prev| until > prev) {
                         st.cooldown_until = Some(until);
                     }
-                    let has_valid_listeners = st
-                        .inflight
-                        .get(&item.cache_key)
-                        .is_some_and(|ls| !ls.is_empty());
-                    if item.retries == 0 && has_valid_listeners {
-                        let mut retry_item = item;
+                    let mut retry_item = item;
+                    if retry_item.retries == 0
+                        && Self::rebind_item_to_live_listener_locked(&mut st, &mut retry_item)
+                    {
                         retry_item.retries = 1;
                         if Self::is_scope_runnable_locked(&st, retry_item.scope) {
                             st.queue.push(retry_item);
@@ -959,7 +949,7 @@ impl ImageScheduler {
                         }
                         self.cv.notify_all();
                     } else {
-                        let listeners = st.inflight.remove(&item.cache_key).unwrap_or_default();
+                        let listeners = st.inflight.remove(&retry_item.cache_key).unwrap_or_default();
                         drop(st);
                         for l in listeners {
                             (l.callback)(None);
@@ -1017,8 +1007,10 @@ impl ImageScheduler {
 
             // 2. 尝试从优先队列取出最靠前、且属于当前活跃页的有效项
             let mut candidate: Option<QueueItem> = None;
-            while let Some(it) = st.queue.pop() {
-                if !Self::is_gen_valid_locked(&st, it.scope, it.generation) {
+            while let Some(mut it) = st.queue.pop() {
+                if !Self::is_gen_valid_locked(&st, it.scope, it.generation)
+                    && !Self::rebind_item_to_live_listener_locked(&mut st, &mut it)
+                {
                     continue;
                 }
                 if !Self::is_scope_runnable_locked(&st, it.scope) {
@@ -2082,23 +2074,6 @@ mod tests {
     }
 
     #[test]
-    fn hero_region_luminance_detects_dark_and_bright_backdrops() {
-        let make_solid = |r: u8, g: u8, b: u8| -> DecodedImage {
-            let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(320, 180);
-            for p in buf.make_mut_slice() {
-                *p = Rgba8Pixel { r, g, b, a: 255 };
-            }
-            DecodedImage { buf }
-        };
-        // 深蓝/深灰背景 → 判定为暗背景（前景反转为白色）
-        assert!(make_solid(18, 34, 58).hero_region_is_dark());
-        assert!(make_solid(90, 95, 105).hero_region_is_dark());
-        // 明亮白色/浅暖色背景 → 判定为亮背景（前景使用深色）
-        assert!(!make_solid(245, 242, 236).hero_region_is_dark());
-        assert!(!make_solid(205, 190, 175).hero_region_is_dark());
-    }
-
-    #[test]
     fn dominant_tone_extracts_saturated_cinema_tint() {
         let make_solid = |r: u8, g: u8, b: u8| -> DecodedImage {
             let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(64, 36);
@@ -2252,6 +2227,69 @@ mod tests {
             1080,
         );
         assert!(matches!(m_hi, Some(CachedMatch::Preview(_))));
+        sched.shutdown();
+    }
+
+    #[test]
+    fn rebinds_coalesced_listener_after_scope_refresh() {
+        let png = tiny_png();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+        let (base_url, _) = spawn_mock_img_server(move |path| {
+            if path.contains("cache_only=1") {
+                if let Some(tx) = entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_secs(3));
+                return (204, "", Vec::new());
+            }
+            (200, "X-LP-Cache: miss\r\n", png.clone())
+        });
+
+        let sched = ImageScheduler::new(SchedulerConfig {
+            worker_count: 1,
+            cache_probe_workers: 1,
+            min_miss_interval: Duration::from_millis(0),
+            batch_size: 8,
+            batch_pause: Duration::from_millis(0),
+        });
+        sched.set_active_scope(Some(Scope::Home));
+        let url = "https://main.example.com/Items/99/Images/Primary?quality=90".to_string();
+
+        sched.enqueue(
+            base_url.clone(),
+            "tok".into(),
+            Scope::Home,
+            Priority::Primary,
+            url.clone(),
+            330,
+            |_| {},
+        );
+        entered_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+
+        // 在快道 probe 途中刷新 Scope::Home（代次 +1）并合并挂入新 listener
+        sched.begin_scope(Scope::Home);
+        let (tx2, rx2) = mpsc::channel();
+        sched.enqueue(
+            base_url,
+            "tok".into(),
+            Scope::Home,
+            Priority::Primary,
+            url,
+            330,
+            move |res| {
+                let _ = tx2.send(res.is_some());
+            },
+        );
+        let _ = release_tx.send(());
+
+        assert!(
+            rx2.recv_timeout(Duration::from_secs(3)).unwrap(),
+            "coalesced listener from new generation must receive fetched image"
+        );
+        assert!(sched.state.lock().unwrap().inflight.is_empty());
         sched.shutdown();
     }
 }

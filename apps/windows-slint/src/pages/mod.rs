@@ -241,9 +241,10 @@ impl AppCtx {
             metacache::invalidate(&format!("{scope}|home:views"));
             metacache::invalidate(&format!("{scope}|home:counts"));
             metacache::invalidate(&format!("{scope}|home:hero_v2"));
-            metacache::invalidate_prefix(&format!("{scope}|home:shelf:"));
-            metacache::invalidate_prefix(&format!("{scope}|lib:page0:"));
-            metacache::invalidate_prefix(&format!("{scope}|lib:filters:"));
+            let p_shelf = format!("{scope}|home:shelf:");
+            let p_lib0 = format!("{scope}|lib:page0:");
+            let p_libf = format!("{scope}|lib:filters:");
+            metacache::invalidate_prefixes(&[&p_shelf, &p_lib0, &p_libf]);
         }
     }
 

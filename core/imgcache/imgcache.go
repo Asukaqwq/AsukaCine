@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -226,14 +227,13 @@ func Put(key string, b []byte) {
 		return
 	}
 	p := fileOf(key)
-	/* ★ 先写临时文件再 rename:直接写目标文件的话,写到一半进程被杀,
-	   留下的半张图会被后续 Get 当成有效缓存读出来 —— 表现为「封面永远是坏的,
-	   删缓存才好」。rename 在同一分区上是原子的。 */
-	tmp := p + ".tmp"
-	f, err := os.Create(tmp)
+	/* ★ 先写独立临时文件再原子 rename:
+	   直接写目标文件会留下半张图，共用固定 .tmp 文件则在同 key 并发 Put 时互相截断。 */
+	f, err := os.CreateTemp(Dir(), filepath.Base(p)+".tmp-*")
 	if err != nil {
 		return
 	}
+	tmp := f.Name()
 	_, werr := f.Write(b)
 	cerr := f.Close()
 	if werr != nil || cerr != nil || os.Rename(tmp, p) != nil {
@@ -277,6 +277,13 @@ func Sweep() {
 			continue
 		}
 		p := filepath.Join(Dir(), e.Name())
+		// 清理遗留临时文件（超过 5 分钟未 rename 说明写入中断）
+		if strings.Contains(e.Name(), ".tmp") {
+			if time.Since(info.ModTime()) > 5*time.Minute {
+				_ = os.Remove(p)
+			}
+			continue
+		}
 		// 过期的直接删,不参与容量计算
 		if time.Since(info.ModTime()) > TTL {
 			_ = os.Remove(p)

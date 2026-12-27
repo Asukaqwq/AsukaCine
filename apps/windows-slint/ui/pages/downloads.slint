@@ -146,7 +146,7 @@ component DownloadPosterCard inherits Rectangle {
             border-radius: Theme.radius-pill;
             background: root.group.completed-count == root.group.total-count && root.group.total-count > 0
                 ? Theme.success
-                : ((Theme.is-hills && !Theme.dark) ? Theme.primary-bg : #000000C4);
+                : Theme.primary-bg;
 
             badge-lbl := Text {
                 text: root.group.badge-text;

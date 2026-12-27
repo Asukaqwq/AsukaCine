@@ -1035,11 +1035,11 @@ pub fn select_hero(ctx: &AppCtx, index: usize) {
 pub fn show_hero_with_slot(
     ctx: &AppCtx,
     index: usize,
-    from_slot: i32,
-    dir: i32,
+    _from_slot: i32,
+    _dir: i32,
     animate: bool,
 ) {
-    let (slide, all_slides, next_slide, count, idx_usize) = {
+    let (slide, next_slide, count, idx_usize) = {
         let g = ctx.hero_slides.read().unwrap();
         if g.is_empty() {
             return;
@@ -1051,7 +1051,7 @@ pub fn show_hero_with_slot(
         } else {
             None
         };
-        (g[idx].clone(), g.clone(), next, n, idx)
+        (g[idx].clone(), next, n, idx)
     };
     if let Ok(mut ix) = ctx.hero_index.write() {
         *ix = idx_usize;
@@ -1090,9 +1090,6 @@ pub fn show_hero_with_slot(
                 next_hero.has_logo = true;
             }
 
-            let dot_rows: Vec<HeroSlideData> =
-                all_slides.into_iter().map(|s| s.into_slint()).collect();
-
             if let Some(tone) = pre_main_tone {
                 ui.set_home_hero_tone(tone.dark_top);
                 ui.set_home_hero_tone_mid(tone.dark_mid);
@@ -1112,17 +1109,13 @@ pub fn show_hero_with_slot(
 
             if should_anim {
                 ui.set_home_prev_hero(old_hero);
-                ui.set_home_hero_from_slot(from_slot.clamp(0, 2));
-                ui.set_home_hero_dir(if dir < 0 { -1 } else { 1 });
                 ui.set_home_hero(next_hero);
-                ui.set_home_hero_slides(ModelRc::from(Rc::new(VecModel::from(dot_rows))));
                 ui.set_home_hero_index(idx_i32);
                 ui.set_home_hero_count(cnt_i32);
                 ui.set_home_hero_flip(!ui.get_home_hero_flip());
             } else {
                 ui.set_home_prev_hero(next_hero.clone());
                 ui.set_home_hero(next_hero);
-                ui.set_home_hero_slides(ModelRc::from(Rc::new(VecModel::from(dot_rows))));
                 ui.set_home_hero_index(idx_i32);
                 ui.set_home_hero_count(cnt_i32);
             }

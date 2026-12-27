@@ -201,7 +201,7 @@ func (s *stream) worker(ctx context.Context) {
 			select {
 			case <-connGone: // pin 时恒为 nil channel,永远不会被选中
 				cancel()
-			case <-s.o.stop.wait():
+			case <-s.o.stopCh:
 				cancel()
 			case <-fetchCtx.Done():
 			}
@@ -366,7 +366,7 @@ func (o *origin) serveDirect(conn *net.TCPConn, start, end int64, hasRange bool)
 	defer cancel()
 	go func() {
 		select {
-		case <-o.stop.wait():
+		case <-o.stopCh:
 			cancel()
 		case <-ctx.Done():
 		}

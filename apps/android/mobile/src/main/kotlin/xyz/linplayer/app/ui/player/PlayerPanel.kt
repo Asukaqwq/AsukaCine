@@ -56,6 +56,7 @@ import xyz.linplayer.app.data.ToastKind
 import xyz.linplayer.app.data.arr
 import xyz.linplayer.app.data.bool
 import xyz.linplayer.app.data.boolOrNull
+import xyz.linplayer.app.data.cachedBlock
 import xyz.linplayer.app.data.dbl
 import xyz.linplayer.app.data.fetchSeasonEpisodesCached
 import xyz.linplayer.app.data.obj
@@ -280,56 +281,69 @@ private fun VideoTabContent(
     var curInterp by remember(itemId, exo) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(itemId, exo, externalVersions) {
-        val pf = runCatching { app.call("player.getPlaybackPrefs") }.getOrNull().obj()
-        skipIntro = pf.bool("skip_intro")
-        skipOutro = pf.bool("skip_outro")
-        skipAuto = pf.bool("skip_auto")
-        interpEcoMode = pf.str("interp_eco_mode")?.ifBlank { "balanced" } ?: "balanced"
+        launch {
+            val pf = runCatching { app.call("player.getPlaybackPrefs") }.getOrNull().obj()
+            skipIntro = pf.bool("skip_intro")
+            skipOutro = pf.bool("skip_outro")
+            skipAuto = pf.bool("skip_auto")
+            interpEcoMode = pf.str("interp_eco_mode")?.ifBlank { "balanced" } ?: "balanced"
+        }
 
         if (externalVersions != null) {
             versions = externalVersions
         } else {
-            val sr = runCatching { app.call("player.getSkipRange", args("item_id" to itemId)) }.getOrNull().obj()
-            val r = sr?.get("range").obj()
-            if (r != null) {
-                introEnd = (r.dbl("intro_end") ?: 0.0).toInt().coerceAtLeast(0)
-                outroLen = (r.dbl("outro_len") ?: 0.0).toInt().coerceAtLeast(0)
+            launch {
+                val sr = runCatching { app.call("player.getSkipRange", args("item_id" to itemId)) }.getOrNull().obj()
+                val r = sr?.get("range").obj()
+                if (r != null) {
+                    introEnd = (r.dbl("intro_end") ?: 0.0).toInt().coerceAtLeast(0)
+                    outroLen = (r.dbl("outro_len") ?: 0.0).toInt().coerceAtLeast(0)
+                }
             }
-
-            val m = runCatching { app.call("emby.itemMedia", args("item_id" to itemId)) }.getOrNull()
-            versions = m.arr().mapNotNull {
-                val o = it.obj() ?: return@mapNotNull null
-                Triple(
-                    o.str("id") ?: return@mapNotNull null,
-                    if (o.bool("preferred")) "推荐" else null,
-                    o.str("name") ?: "版本",
-                )
+            launch {
+                val m = app.cachedBlock(
+                    "media:$itemId",
+                    1_800_000L,
+                    "emby.itemMedia",
+                    args("item_id" to itemId),
+                ).valueOrNull
+                versions = m.arr().mapNotNull {
+                    val o = it.obj() ?: return@mapNotNull null
+                    Triple(
+                        o.str("id") ?: return@mapNotNull null,
+                        if (o.bool("preferred")) "推荐" else null,
+                        o.str("name") ?: "版本",
+                    )
+                }
             }
         }
 
         if (exo == null) {
-            val lv = runCatching { app.call("player.shaderLevels") }.getOrNull().arr()
-            shaders = lv.mapNotNull {
-                val o = it.obj() ?: return@mapNotNull null
-                val id = o.str("id") ?: return@mapNotNull null
-                if (id != "off" && o.boolOrNull("will_run") == false) return@mapNotNull null
-                Triple(id, o.str("group"), o.str("name") ?: "档位")
-            }
-            curShader = lv.firstOrNull { it.obj().bool("selected") }.obj().str("id")
-
-            val st = runCatching {
-                app.call("player.interpLevels", args("display_hz" to displayHz.toDouble()))
-            }.getOrNull().obj()
-            if (st != null && st.bool("supported")) {
-                val il = st["levels"].arr()
-                interps = il.mapNotNull {
+            launch {
+                val lv = runCatching { app.call("player.shaderLevels") }.getOrNull().arr()
+                shaders = lv.mapNotNull {
                     val o = it.obj() ?: return@mapNotNull null
                     val id = o.str("id") ?: return@mapNotNull null
                     if (id != "off" && o.boolOrNull("will_run") == false) return@mapNotNull null
-                    val fps = o.str("fps")
-                    Triple(id, o.str("group"), (o.str("name") ?: "档位") + if (fps.isNullOrEmpty()) "" else " · $fps")
+                    Triple(id, o.str("group"), o.str("name") ?: "档位")
                 }
-                curInterp = il.firstOrNull { it.obj().bool("selected") }.obj().str("id")
+                curShader = lv.firstOrNull { it.obj().bool("selected") }.obj().str("id")
+            }
+            launch {
+                val st = runCatching {
+                    app.call("player.interpLevels", args("display_hz" to displayHz.toDouble()))
+                }.getOrNull().obj()
+                if (st != null && st.bool("supported")) {
+                    val il = st["levels"].arr()
+                    interps = il.mapNotNull {
+                        val o = it.obj() ?: return@mapNotNull null
+                        val id = o.str("id") ?: return@mapNotNull null
+                        if (id != "off" && o.boolOrNull("will_run") == false) return@mapNotNull null
+                        val fps = o.str("fps")
+                        Triple(id, o.str("group"), (o.str("name") ?: "档位") + if (fps.isNullOrEmpty()) "" else " · $fps")
+                    }
+                    curInterp = il.firstOrNull { it.obj().bool("selected") }.obj().str("id")
+                }
             }
         }
     }
@@ -465,12 +479,17 @@ private fun VideoTabContent(
         item("sleep_timer") {
             if (exo == null) {
                 var remSecs by remember { mutableStateOf(0L) }
-                LaunchedEffect(sleepTimerMode) {
+                // 仅在抽屉首次展开时同步一次核心层定时状态，避免乐观切换模式后被无参查询覆写回旧值
+                LaunchedEffect(Unit) {
                     val r = runCatching { app.call("player.setSleepTimer") }.getOrNull().obj()
                     val m = r?.str("mode") ?: "off"
                     if (m != sleepTimerMode) onSleepTimerMode(m)
                     remSecs = r?.dbl("remaining_secs")?.toLong() ?: 0L
-                    while (m in setOf("15", "30", "60") && remSecs > 0L) {
+                }
+                val counting = sleepTimerMode in setOf("15", "30", "60") && remSecs > 0L
+                LaunchedEffect(sleepTimerMode, counting) {
+                    if (!counting) return@LaunchedEffect
+                    while (remSecs > 0L) {
                         kotlinx.coroutines.delay(1000L)
                         remSecs = (remSecs - 1L).coerceAtLeast(0L)
                     }
@@ -498,14 +517,25 @@ private fun VideoTabContent(
                                     .background(if (selected) Color.White else Color.White.copy(alpha = 0.12f))
                                     .pressable(onClick = {
                                         val prev = sleepTimerMode
+                                        val prevRem = remSecs
                                         onSleepTimerMode(id)
+                                        remSecs = when (id) {
+                                            "15" -> 15L * 60L
+                                            "30" -> 30L * 60L
+                                            "60" -> 60L * 60L
+                                            else -> 0L
+                                        }
                                         scope.launch {
                                             runCatching { app.call("player.setSleepTimer", args("mode" to id)) }
                                                 .onSuccess { res ->
                                                     val r = res.obj()
                                                     remSecs = r?.dbl("remaining_secs")?.toLong() ?: 0L
                                                 }
-                                                .onFailure { onSleepTimerMode(prev); app.report(it) }
+                                                .onFailure {
+                                                    onSleepTimerMode(prev)
+                                                    remSecs = prevRem
+                                                    app.report(it)
+                                                }
                                         }
                                     }),
                                 contentAlignment = Alignment.Center,

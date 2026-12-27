@@ -21,7 +21,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -313,27 +312,16 @@ fun GlassIcon(
     m: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    // 统一轻盈悬浮液态玻璃圆钮：深色模式烟黑高光玻璃，浅色模式清透白玻璃 + 顶部柔光弧
+    // 统一平直哑光轻雾圆钮：无顶反光弧、无厚投影，与切换服务器胶囊和全站按钮完全同材质
     val c = Lp.colors
     val shape = RoundedCornerShape(R.pill)
-    val bg = if (c.isDark) Color.Black.copy(alpha = .32f) else Color.White.copy(alpha = .82f)
-    val borderColor = if (c.isDark) Color.White.copy(alpha = .24f) else Color.Black.copy(alpha = .11f)
-    val sheen = Brush.verticalGradient(
-        0f to Color.White.copy(alpha = if (c.isDark) .18f else .52f),
-        0.55f to Color.Transparent,
-    )
+    val bg = if (c.isDark) Color.White.copy(alpha = .15f) else Color.White.copy(alpha = .86f)
+    val borderColor = if (c.isDark) Color.White.copy(alpha = .18f) else Color(0x141C1C1E)
     val iconTint = if (c.isDark) Color.White else c.fg
     Box(
         m.size(38.dp)
-            .shadow(
-                elevation = if (c.isDark) 8.dp else 6.dp,
-                shape = shape,
-                ambientColor = Color.Black.copy(alpha = if (c.isDark) 0.35f else 0.14f),
-                spotColor = Color.Black.copy(alpha = if (c.isDark) 0.42f else 0.16f),
-            )
             .clip(shape)
             .background(bg)
-            .background(sheen)
             .border(Dim.hairline, borderColor, shape)
             .pressable(onClick),
         contentAlignment = Alignment.Center,

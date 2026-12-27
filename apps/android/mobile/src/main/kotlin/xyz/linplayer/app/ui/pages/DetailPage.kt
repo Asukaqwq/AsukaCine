@@ -48,14 +48,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -1142,40 +1140,38 @@ private fun VidHubDetailHead(
                         .width(wideBackdropW)
                         .fillMaxHeight()
                         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = Brush.horizontalGradient(
-                                    0.00f to Color.Transparent,
-                                    0.14f to Color.Black.copy(alpha = 0.24f),
-                                    0.34f to Color.Black.copy(alpha = 0.82f),
-                                    0.52f to Color.Black,
-                                    1.00f to Color.Black,
-                                ),
-                                blendMode = BlendMode.DstIn,
+                        .drawWithCache {
+                            val hMask = Brush.horizontalGradient(
+                                0.00f to Color.Transparent,
+                                0.14f to Color.Black.copy(alpha = 0.24f),
+                                0.34f to Color.Black.copy(alpha = 0.82f),
+                                0.52f to Color.Black,
+                                1.00f to Color.Black,
                             )
-                            drawRect(
-                                brush = if (isDark) {
-                                    Brush.verticalGradient(
-                                        0.00f to Color.Black.copy(alpha = 0.82f),
-                                        0.16f to Color.Black,
-                                        0.64f to Color.Black,
-                                        0.86f to Color.Black.copy(alpha = 0.28f),
-                                        0.97f to Color.Transparent,
-                                        1.00f to Color.Transparent,
-                                    )
-                                } else {
-                                    Brush.verticalGradient(
-                                        0.00f to Color.Black.copy(alpha = 0.68f),
-                                        0.16f to Color.Black,
-                                        0.62f to Color.Black.copy(alpha = 0.94f),
-                                        0.84f to Color.Black.copy(alpha = 0.26f),
-                                        0.97f to Color.Transparent,
-                                        1.00f to Color.Transparent,
-                                    )
-                                },
-                                blendMode = BlendMode.DstIn,
-                            )
+                            val vMask = if (isDark) {
+                                Brush.verticalGradient(
+                                    0.00f to Color.Black.copy(alpha = 0.82f),
+                                    0.16f to Color.Black,
+                                    0.64f to Color.Black,
+                                    0.86f to Color.Black.copy(alpha = 0.28f),
+                                    0.97f to Color.Transparent,
+                                    1.00f to Color.Transparent,
+                                )
+                            } else {
+                                Brush.verticalGradient(
+                                    0.00f to Color.Black.copy(alpha = 0.68f),
+                                    0.16f to Color.Black,
+                                    0.62f to Color.Black.copy(alpha = 0.94f),
+                                    0.84f to Color.Black.copy(alpha = 0.26f),
+                                    0.97f to Color.Transparent,
+                                    1.00f to Color.Transparent,
+                                )
+                            }
+                            onDrawWithContent {
+                                drawContent()
+                                drawRect(brush = hMask, blendMode = BlendMode.DstIn)
+                                drawRect(brush = vMask, blendMode = BlendMode.DstIn)
+                            }
                         },
                 ) {
                     NetImage(
@@ -1199,30 +1195,30 @@ private fun VidHubDetailHead(
                     .height(phoneBgH)
                     .clipToBounds()
                     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                    .drawWithContent {
-                        drawContent()
-                        drawRect(
-                            brush = if (isDark) {
-                                Brush.verticalGradient(
-                                    0.00f to Color.Black.copy(alpha = 0.72f),
-                                    0.18f to Color.Black,
-                                    0.56f to Color.Black,
-                                    0.80f to Color.Black.copy(alpha = 0.30f),
-                                    0.97f to Color.Transparent,
-                                    1.00f to Color.Transparent,
-                                )
-                            } else {
-                                Brush.verticalGradient(
-                                    0.00f to Color.Black.copy(alpha = 0.50f),
-                                    0.16f to Color.Black.copy(alpha = 0.92f),
-                                    0.54f to Color.Black.copy(alpha = 0.92f),
-                                    0.78f to Color.Black.copy(alpha = 0.28f),
-                                    0.97f to Color.Transparent,
-                                    1.00f to Color.Transparent,
-                                )
-                            },
-                            blendMode = BlendMode.DstIn,
-                        )
+                    .drawWithCache {
+                        val vMask = if (isDark) {
+                            Brush.verticalGradient(
+                                0.00f to Color.Black.copy(alpha = 0.72f),
+                                0.18f to Color.Black,
+                                0.56f to Color.Black,
+                                0.80f to Color.Black.copy(alpha = 0.30f),
+                                0.97f to Color.Transparent,
+                                1.00f to Color.Transparent,
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                0.00f to Color.Black.copy(alpha = 0.50f),
+                                0.16f to Color.Black.copy(alpha = 0.92f),
+                                0.54f to Color.Black.copy(alpha = 0.92f),
+                                0.78f to Color.Black.copy(alpha = 0.28f),
+                                0.97f to Color.Transparent,
+                                1.00f to Color.Transparent,
+                            )
+                        }
+                        onDrawWithContent {
+                            drawContent()
+                            drawRect(brush = vMask, blendMode = BlendMode.DstIn)
+                        }
                     },
             ) {
                 NetImage(
@@ -1362,8 +1358,7 @@ private fun DetailArtTitle(
     }
 }
 
-/** 详情页顶栏液态玻璃圆钮（与首页 GlassIcon 统一质感，确保海报亮暗区清晰可读）。 */
-// Lucian UX/UI Prompt #001 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#001
+/** 详情页顶栏平直哑光轻雾圆钮（无塑料反光渐变，与全站按钮风格统一）。 */
 @Composable
 private fun DetailTopIcon(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -1373,17 +1368,12 @@ private fun DetailTopIcon(
 ) {
     val c = Lp.colors
     val shape = RoundedCornerShape(19.dp)
-    val bg = if (c.isDark) Color.Black.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.72f)
-    val borderColor = if (c.isDark) Color.White.copy(alpha = 0.20f) else Color.Black.copy(alpha = 0.09f)
-    val sheen = Brush.verticalGradient(
-        0f to Color.White.copy(alpha = if (c.isDark) 0.14f else 0.45f),
-        0.55f to Color.Transparent,
-    )
+    val bg = if (c.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.84f)
+    val borderColor = if (c.isDark) Color.White.copy(alpha = 0.18f) else Color(0x141C1C1E)
     Box(
         Modifier.size(38.dp)
             .clip(shape)
             .background(bg)
-            .background(sheen)
             .border(Dim.hairline, borderColor, shape)
             .pressable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -1411,11 +1401,10 @@ private fun DetailActionIcon(
 }
 
 /**
- * Infuse / Lucian #001 双主题左→右进度填充主播放胶囊：
- * - 深色主题：柔亮白磨砂底 + 按播放进度从左到右渲染炭黑填充（clipRect 双层反色纯白字，任意断点清晰锐利）
- * - 浅色主题：彻底去除黑底；未播为清透纯白玻璃，有进度时为浅雾玻璃底 + 从左到右渲染相反的纯白进度层
+ * Infuse 同系平直哑光双阶玻璃主播放胶囊（零反光弧、零厚重投影、零黑块，与全站按钮 100% 同材质）：
+ * - 深色模式：无进度为柔亮哑光磨砂白玻璃；有进度为轻雾玻璃底槽 + 左→右提亮磨砂白玻璃进度，全胶囊统一纯白前景
+ * - 浅色模式：无进度为清透哑光柔白玻璃；有进度为浅雾玻璃底槽 + 左→右纯净哑光纯白进度，全胶囊统一深炭字 + 暖橙图标
  */
-// Lucian UX/UI Prompt #001 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#001
 @Composable
 private fun VidHubPlayButton(
     title: String,
@@ -1428,39 +1417,55 @@ private fun VidHubPlayButton(
     val c = Lp.colors
     val isDark = c.isDark
     val motion = LocalMotionScale.current
-    val animProg by animateFloatAsState(
+    val animProg = animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
         animationSpec = tween((380 * motion).toInt().coerceAtLeast(0), easing = LpEasing.uxEase),
         label = "detailPlayProg",
     )
-    val showProg = animProg > 0.01f
-    val shape = RoundedCornerShape(25.dp)
+    val showProg = progress > 0.01f
+    val shape = RoundedCornerShape(24.dp)
 
-    // 底层（未播区域）：深色=柔亮珍珠白；浅色无进度=清透纯白，有进度=柔和半透冷雾玻璃（绝非黑底）
     val baseBg = if (isDark) {
-        Color(0xFFF0F2F6).copy(alpha = 0.90f)
-    } else if (showProg) {
-        Color(0x1C182234)
+        if (showProg) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.22f)
     } else {
-        Color(0xF5FFFFFF)
+        if (showProg) Color(0x141C1C1E) else Color(0xE8FFFFFF)
     }
-    val baseFg = Color(0xFF14161A)
-    val baseSub = Color(0xFF4A505C)
-    val baseIconTint = if (isDark) Color(0xFF14161A) else c.acc
-    val sheen = Brush.verticalGradient(
-        0f to Color.White.copy(alpha = if (isDark) 0.42f else 0.48f),
-        0.52f to Color.Transparent,
-    )
+    val fillColor = if (isDark) Color.White.copy(alpha = 0.22f) else Color(0xF2FFFFFF)
     val rimColor = if (isDark) {
-        Color.White.copy(alpha = 0.55f)
-    } else if (showProg) {
-        Color(0x28182234)
+        Color.White.copy(alpha = if (showProg) 0.16f else 0.22f)
     } else {
-        Color(0x1E182234)
+        Color(0x161C1C1E)
     }
 
-    @Composable
-    fun PlayLabelRow(iconTint: Color, fg: Color, sub: Color) {
+    val fg = if (isDark) Color.White else Color(0xFF1C1C1E)
+    val sub = if (isDark) Color.White.copy(alpha = 0.78f) else Color(0xFF5C5C62)
+    val iconTint = if (isDark) Color.White else c.acc
+
+    Box(
+        m.height(48.dp)
+            .clip(shape)
+            .background(baseBg)
+            .drawBehind {
+                val p = animProg.value
+                if (p > 0.01f) {
+                    val fillW = size.width * p
+                    drawRect(
+                        color = fillColor,
+                        size = androidx.compose.ui.geometry.Size(fillW, size.height),
+                    )
+                    if (!isDark) {
+                        drawRect(
+                            color = Color(0x141C1C1E),
+                            topLeft = androidx.compose.ui.geometry.Offset((fillW - 1.dp.toPx()).coerceAtLeast(0f), 0f),
+                            size = androidx.compose.ui.geometry.Size(1.dp.toPx(), size.height),
+                        )
+                    }
+                }
+            }
+            .border(0.75.dp, rimColor, shape)
+            .pressable(onClick, onLongClick),
+        contentAlignment = Alignment.Center,
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
@@ -1486,73 +1491,6 @@ private fun VidHubPlayButton(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-        }
-    }
-
-    Box(
-        m.height(50.dp)
-            .shadow(
-                elevation = if (isDark) 12.dp else 8.dp,
-                shape = shape,
-                ambientColor = Color.Black.copy(alpha = if (isDark) 0.36f else 0.14f),
-                spotColor = Color.Black.copy(alpha = if (isDark) 0.44f else 0.16f),
-            )
-            .clip(shape)
-            .background(baseBg)
-            .drawBehind {
-                // 浅色主题进度层：从左到右渲染纯白（与深色主题炭黑进度层严格反色）
-                if (!isDark && showProg) {
-                    val fillW = size.width * animProg
-                    drawRect(
-                        color = Color(0xF8FFFFFF),
-                        size = androidx.compose.ui.geometry.Size(fillW, size.height),
-                    )
-                    drawRect(
-                        color = Color(0x22182234),
-                        topLeft = androidx.compose.ui.geometry.Offset((fillW - 1.dp.toPx()).coerceAtLeast(0f), 0f),
-                        size = androidx.compose.ui.geometry.Size(1.dp.toPx(), size.height),
-                    )
-                }
-            }
-            .background(sheen)
-            .border(0.75.dp, rimColor, shape)
-            .pressable(onClick, onLongClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        PlayLabelRow(iconTint = baseIconTint, fg = baseFg, sub = baseSub)
-
-        // 深色主题炭黑进度层 + clipRect 双层反色纯白前景（从左到右精准渲染黑色进度）
-        if (isDark && showProg) {
-            Box(
-                Modifier.matchParentSize()
-                    .drawWithContent {
-                        clipRect(left = 0f, top = 0f, right = size.width * animProg, bottom = size.height) {
-                            this@drawWithContent.drawContent()
-                        }
-                    }
-                    .background(Color(0xEE12151C))
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.White.copy(alpha = 0.14f),
-                            0.52f to Color.Transparent,
-                        )
-                    )
-                    .drawBehind {
-                        val edgeX = (size.width * animProg - 1.dp.toPx()).coerceAtLeast(0f)
-                        drawRect(
-                            color = Color.White.copy(alpha = 0.20f),
-                            topLeft = androidx.compose.ui.geometry.Offset(edgeX, 0f),
-                            size = androidx.compose.ui.geometry.Size(1.dp.toPx(), size.height),
-                        )
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                PlayLabelRow(
-                    iconTint = Color.White,
-                    fg = Color.White,
-                    sub = Color.White.copy(alpha = 0.78f),
-                )
             }
         }
     }

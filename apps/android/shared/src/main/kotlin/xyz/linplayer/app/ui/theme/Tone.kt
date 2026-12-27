@@ -149,26 +149,41 @@ fun rememberToneState(
     fallbackUrl: String? = null,
 ): State<Color> {
     val ctx = LocalContext.current
-    val cacheKey = url ?: fallbackUrl
-    var raw by remember(cacheKey, fallbackUrl) {
-        mutableStateOf(
-            url?.let { toneCache[it] } ?: fallbackUrl?.let { toneCache[it] }
-        )
+    var raw by remember(url, fallbackUrl) {
+        val u = url?.takeIf { it.isNotEmpty() }
+        val fb = fallbackUrl?.takeIf { it.isNotEmpty() && it != u }
+        val cachedU = u?.let { toneCache[it] }
+        val initial = when {
+            cachedU != null && cachedU != Color.Unspecified -> cachedU
+            u != null && cachedU == null -> null
+            fb != null -> toneCache[fb]
+            else -> Color.Unspecified
+        }
+        mutableStateOf(initial)
     }
 
     LaunchedEffect(url, fallbackUrl) {
         if (raw != null) return@LaunchedEffect
-        val primary = url?.takeIf { it.isNotEmpty() }?.let { extractToneFromUrl(ctx, it) }
-        val got = primary ?: fallbackUrl
-            ?.takeIf { it.isNotEmpty() && it != url }
-            ?.let { extractToneFromUrl(ctx, it) }
-        if (got != null) {
-            cacheKey?.let { toneCache.put(it, got) }
-            raw = got
-        }
+        val u = url?.takeIf { it.isNotEmpty() }
+        val primary = if (u != null) {
+            when (val cached = toneCache[u]) {
+                null -> extractToneFromUrl(ctx, u).also { toneCache.put(u, it ?: Color.Unspecified) }
+                Color.Unspecified -> null
+                else -> cached
+            }
+        } else null
+        val fb = fallbackUrl?.takeIf { it.isNotEmpty() && it != u }
+        val got = primary ?: if (fb != null) {
+            when (val cached = toneCache[fb]) {
+                null -> extractToneFromUrl(ctx, fb).also { toneCache.put(fb, it ?: Color.Unspecified) }
+                Color.Unspecified -> null
+                else -> cached
+            }
+        } else null
+        raw = got ?: Color.Unspecified
     }
 
-    val target = raw ?: fallback
+    val target = raw?.takeIf { it != Color.Unspecified } ?: fallback
     return animateColorAsState(target, lpTween(T.T10), label = "tone")
 }
 

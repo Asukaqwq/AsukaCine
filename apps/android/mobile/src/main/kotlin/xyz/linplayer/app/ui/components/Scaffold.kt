@@ -10,7 +10,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -45,9 +44,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -232,7 +236,6 @@ fun LpTabBar(current: Int, coverTonedSurface: Boolean = false, onPick: (Int) -> 
     val useLightInk = c.isDark
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val dockShape = RoundedCornerShape(28.dp)
-    val pillShape = RoundedCornerShape(22.dp)
     val dockBg = if (c.isDark) Color(0xE6151519) else Color(0xF2FFFFFF)
     val dockBorder = if (useLightInk) Color.White.copy(alpha = 0.16f) else c.line2
     val pillBg = if (useLightInk) c.acc.copy(alpha = 0.20f) else c.acc.copy(alpha = 0.13f)
@@ -243,12 +246,12 @@ fun LpTabBar(current: Int, coverTonedSurface: Boolean = false, onPick: (Int) -> 
     val goingRight = safeCur >= prevCur
     LaunchedEffect(safeCur) { prevCur = safeCur }
 
-    val animL by animateFloatAsState(
+    val animL = animateFloatAsState(
         targetValue = safeCur / 4f,
         animationSpec = tween(((if (goingRight) 420 else 240) * motion).toInt().coerceAtLeast(0), easing = LpEasing.uxTab),
         label = "dockL",
     )
-    val animR by animateFloatAsState(
+    val animR = animateFloatAsState(
         targetValue = (safeCur + 1) / 4f,
         animationSpec = tween(((if (goingRight) 240 else 420) * motion).toInt().coerceAtLeast(0), easing = LpEasing.uxTab),
         label = "dockR",
@@ -260,7 +263,7 @@ fun LpTabBar(current: Int, coverTonedSurface: Boolean = false, onPick: (Int) -> 
             .padding(start = 18.dp, end = 18.dp, bottom = navBottom + 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        BoxWithConstraints(
+        Box(
             Modifier
                 .widthIn(max = 460.dp)
                 .fillMaxWidth()
@@ -282,23 +285,34 @@ fun LpTabBar(current: Int, coverTonedSurface: Boolean = false, onPick: (Int) -> 
                     )
                 )
                 .border(0.7.dp, dockBorder, dockShape)
-                .padding(horizontal = 5.dp, vertical = 5.dp),
+                .padding(horizontal = 5.dp, vertical = 5.dp)
+                // #039 / #416 连续弹性拉伸高亮胶囊：仅在 drawBehind 阶段读取动画值，零组合期重组
+                .drawBehind {
+                    val l = animL.value.coerceIn(0f, 1f)
+                    val pillX = size.width * l
+                    val pillW = (size.width * (animR.value - l).coerceAtLeast(0.25f))
+                        .coerceAtMost((size.width - pillX).coerceAtLeast(0f))
+                    val cr = 22.dp.toPx()
+                    val sw = 0.6.dp.toPx()
+                    val half = sw / 2f
+                    drawRoundRect(
+                        color = pillBg,
+                        topLeft = Offset(pillX, 0f),
+                        size = Size(pillW, size.height),
+                        cornerRadius = CornerRadius(cr, cr),
+                    )
+                    if (pillW > sw && size.height > sw) {
+                        val icr = (cr - half).coerceAtLeast(0f)
+                        drawRoundRect(
+                            color = pillBorder,
+                            topLeft = Offset(pillX + half, half),
+                            size = Size(pillW - sw, size.height - sw),
+                            cornerRadius = CornerRadius(icr, icr),
+                            style = Stroke(width = sw),
+                        )
+                    }
+                },
         ) {
-            val innerW = maxWidth
-            val pillX = innerW * animL.coerceIn(0f, 1f)
-            val pillW = (innerW * (animR - animL).coerceAtLeast(0.25f)).coerceAtMost(innerW - pillX)
-
-            // #039 / #416 连续弹性拉伸高亮胶囊
-            Box(
-                Modifier
-                    .offset(x = pillX)
-                    .width(pillW)
-                    .fillMaxHeight()
-                    .clip(pillShape)
-                    .background(pillBg)
-                    .border(0.6.dp, pillBorder, pillShape),
-            )
-
             Row(
                 Modifier.fillMaxSize(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -337,16 +351,18 @@ fun LpSideRail(current: Int, coverTonedSurface: Boolean = false, onPick: (Int) -
     val itemH = 58.dp
     val gapH = 10.dp
     val stepH = itemH + gapH
-    val animTop by animateFloatAsState(
+    val animTop = animateFloatAsState(
         targetValue = safeCur.toFloat(),
         animationSpec = tween(((if (goingDown) 400 else 230) * motion).toInt().coerceAtLeast(0), easing = LpEasing.uxTab),
         label = "railTop",
     )
-    val animBot by animateFloatAsState(
+    val animBot = animateFloatAsState(
         targetValue = (safeCur + 1).toFloat(),
         animationSpec = tween(((if (goingDown) 230 else 400) * motion).toInt().coerceAtLeast(0), easing = LpEasing.uxTab),
         label = "railBot",
     )
+    val railPillBg = if (useLightInk) c.acc.copy(alpha = 0.18f) else c.accDim
+    val railPillBorder = c.acc.copy(alpha = 0.28f)
 
     Row(Modifier.fillMaxHeight().background(railBg)) {
         Box(
@@ -357,19 +373,35 @@ fun LpSideRail(current: Int, coverTonedSurface: Boolean = false, onPick: (Int) -
             contentAlignment = Alignment.Center,
         ) {
             val totalH = itemH * 4 + gapH * 3
-            Box(Modifier.fillMaxWidth().height(totalH)) {
-                val pillY = stepH * animTop.coerceAtLeast(0f)
-                val pillH = (stepH * (animBot - animTop) - gapH).coerceAtLeast(itemH)
-                val pillShape = RoundedCornerShape(15.dp)
-                Box(
-                    Modifier
-                        .offset(y = pillY)
-                        .fillMaxWidth()
-                        .height(pillH)
-                        .clip(pillShape)
-                        .background(if (useLightInk) c.acc.copy(alpha = 0.18f) else c.accDim)
-                        .border(0.6.dp, c.acc.copy(alpha = 0.28f), pillShape),
-                )
+            Box(
+                Modifier.fillMaxWidth().height(totalH).drawBehind {
+                    val stepPx = stepH.toPx()
+                    val gapPx = gapH.toPx()
+                    val itemPx = itemH.toPx()
+                    val topIdx = animTop.value.coerceAtLeast(0f)
+                    val pillY = stepPx * topIdx
+                    val pillH = (stepPx * (animBot.value - topIdx) - gapPx).coerceAtLeast(itemPx)
+                    val cr = 15.dp.toPx()
+                    val sw = 0.6.dp.toPx()
+                    val half = sw / 2f
+                    drawRoundRect(
+                        color = railPillBg,
+                        topLeft = Offset(0f, pillY),
+                        size = Size(size.width, pillH),
+                        cornerRadius = CornerRadius(cr, cr),
+                    )
+                    if (size.width > sw && pillH > sw) {
+                        val icr = (cr - half).coerceAtLeast(0f)
+                        drawRoundRect(
+                            color = railPillBorder,
+                            topLeft = Offset(half, pillY + half),
+                            size = Size(size.width - sw, pillH - sw),
+                            cornerRadius = CornerRadius(icr, icr),
+                            style = Stroke(width = sw),
+                        )
+                    }
+                },
+            ) {
                 Column(
                     Modifier.fillMaxSize(),
                     horizontalAlignment = Alignment.CenterHorizontally,
