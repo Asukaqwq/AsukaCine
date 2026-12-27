@@ -1,6 +1,7 @@
 package xyz.linplayer.app.ui.pages
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,9 +9,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -46,11 +49,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -92,6 +97,8 @@ import xyz.linplayer.app.ui.components.LpButton
 import xyz.linplayer.app.ui.components.LpDialog
 import xyz.linplayer.app.ui.components.LpImmersive
 import xyz.linplayer.app.ui.components.LpRow
+import xyz.linplayer.app.ui.components.LucianHeartBurstButton
+import xyz.linplayer.app.ui.components.LucianStretchingPager
 import xyz.linplayer.app.ui.components.NetImage
 import xyz.linplayer.app.ui.components.OptRow
 import xyz.linplayer.app.ui.components.PrimaryAction
@@ -108,6 +115,7 @@ import xyz.linplayer.app.ui.components.dissolve
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.toneScene
 import xyz.linplayer.app.ui.theme.Dim
+import xyz.linplayer.app.ui.theme.LocalMotionScale
 import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.Lp
@@ -124,7 +132,7 @@ import xyz.linplayer.app.ui.theme.rememberToneState
 
 
 /** 一位演职人员。 */
-internal data class Person(val id: String, val name: String)
+internal data class Person(val id: String, val name: String, val imageUrl: String? = null)
 
 /**
  * 唯一的「会播哪个版本」算法。
@@ -214,7 +222,11 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
         mutableStateOf(
             preDetailObj?.get("people").arr().mapNotNull {
                 val p = it.obj() ?: return@mapNotNull null
-                Person(p.str("id") ?: return@mapNotNull null, p.str("name") ?: "")
+                Person(
+                    p.str("id") ?: return@mapNotNull null,
+                    p.str("name") ?: "",
+                    p.str("image_url")?.takeIf { s -> s.isNotBlank() },
+                )
             }.distinctBy { it.id }
         )
     }
@@ -286,6 +298,14 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                         detail = Block.Ok(fo)
                         favorite = fo.bool("is_favorite")
                         played = fo.bool("played")
+                        people = fo["people"].arr().mapNotNull {
+                            val p = it.obj() ?: return@mapNotNull null
+                            Person(
+                                p.str("id") ?: return@mapNotNull null,
+                                p.str("name") ?: "",
+                                p.str("image_url")?.takeIf { s -> s.isNotBlank() },
+                            )
+                        }.distinctBy { it.id }
                     }
                 },
             )
@@ -299,7 +319,11 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             played = o.bool("played")
             people = o?.get("people").arr().mapNotNull {
                 val p = it.obj() ?: return@mapNotNull null
-                Person(p.str("id") ?: return@mapNotNull null, p.str("name") ?: "")
+                Person(
+                    p.str("id") ?: return@mapNotNull null,
+                    p.str("name") ?: "",
+                    p.str("image_url")?.takeIf { s -> s.isNotBlank() },
+                )
             }.distinctBy { it.id }
 
             val seriesId = o.str("series_id") ?: route.itemId.takeIf { route.type == "Series" }
@@ -628,34 +652,18 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                 )
             }
         ) {
-            LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
-                item("hero") {
-                    Anchored(PluginAnchors.DETAIL_HEADER) {
-                        VidHubDetailHead(
-                            app = app,
-                            id = route.itemId,
-                            d = d,
-                            ep = activeEp,
-                            epDetail = activeDetail,
-                            ver = ver,
-                            seasonCount = seasons.size,
-                            isEpisode = isEpisode,
-                            list = list,
-                            onSeries = {
-                                d.str("series_id")?.let { sid ->
-                                    nav.navigate(Route.Detail(sid, "Series"))
-                                }
-                            },
-                        )
-                    }
-                }
-
-                item("anchor-title") { Anchored(PluginAnchors.DETAIL_TITLE, Modifier.padding(horizontal = Sp.x16)) {} }
-
-                item("actions") { Anchored(PluginAnchors.DETAIL_ACTIONS, Modifier.padding(horizontal = Sp.x16)) {
+            val wide = xyz.linplayer.app.ui.components.isTabletLandscape()
+            val actionsBlock: @Composable () -> Unit = {
+                Anchored(
+                    PluginAnchors.DETAIL_ACTIONS,
+                    if (wide) Modifier else Modifier.padding(horizontal = Sp.x16),
+                ) {
                     if (isBoxSet) return@Anchored
                     val resume = activeDetail.dbl("resume_secs") ?: activeEp?.resumeSecs ?: 0.0
                     val runtime = activeDetail.dbl("runtime_secs") ?: activeEp?.runtimeSecs ?: d.dbl("runtime_secs") ?: 0.0
+                    val playProgress = if (resume > 0.0 && runtime > resume) {
+                        (resume / runtime).toFloat().coerceIn(0f, 1f)
+                    } else 0f
                     val playTarget = actionItemId
                     val epCode = activeEp?.let { "S${it.seasonNo ?: 1}E${it.episodeNo ?: 1}" }
                     val epTitle = activeDetail.str("name")?.takeIf { it.isNotBlank() } ?: activeEp?.name
@@ -670,26 +678,27 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                         isEpisodic && !epTitle.isNullOrBlank() -> epTitle
                         else -> null
                     }
-                    val wide = xyz.linplayer.app.ui.components.isTabletLandscape()
                     val playReady = !isSeries || activeEp != null || detail !is Block.Loading
                     val actionTint = if (c.isDark) Color.White.copy(alpha = 0.90f) else c.fg.copy(alpha = 0.85f)
                     val actionIcons: @Composable () -> Unit = {
-                        DetailActionIcon(
-                            icon = if (favorite) LpIcons.heartOn else LpIcons.heart,
-                            desc = "收藏",
-                            tint = if (favorite) Color(0xFFFF453A) else actionTint,
-                        ) {
-                            scope.launch {
-                                val want = !favorite
-                                favorite = want
-                                runCatching {
-                                    app.call("emby.setFavorite", args("item_id" to favoriteTargetId, "fav" to want))
-                                }.onSuccess {
-                                    app.invalidateItemMeta(favoriteTargetId, curSeason?.id)
-                                    app.notifyInvalidate("library")
-                                }.onFailure { favorite = !want; app.report(it) }
-                            }
-                        }
+                        // Lucian UX/UI Prompt #022 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#022
+                        LucianHeartBurstButton(
+                            liked = favorite,
+                            tint = actionTint,
+                            likedColor = Color(0xFFFF4D6D),
+                            onClick = {
+                                scope.launch {
+                                    val want = !favorite
+                                    favorite = want
+                                    runCatching {
+                                        app.call("emby.setFavorite", args("item_id" to favoriteTargetId, "fav" to want))
+                                    }.onSuccess {
+                                        app.invalidateItemMeta(favoriteTargetId, curSeason?.id)
+                                        app.notifyInvalidate("library")
+                                    }.onFailure { favorite = !want; app.report(it) }
+                                }
+                            },
+                        )
                         DetailActionIcon(
                             icon = LpIcons.check,
                             desc = if (displayPlayed) "标未看" else "标已看",
@@ -752,19 +761,20 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                     }
                     if (wide) {
                         Row(
-                            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = Sp.x8),
+                            Modifier.fillMaxWidth().padding(top = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
                             VidHubPlayButton(
                                 title = if (playReady) primaryTitle else "正在加载分集…",
                                 subtitle = if (playReady) primarySub else null,
-                                m = Modifier.width(264.dp),
+                                progress = if (playReady) playProgress else 0f,
+                                m = Modifier.width(268.dp),
                                 onLongClick = { if (playReady) toPlayer(playTarget, xyz.linplayer.app.data.UiPrefs.otherEngine()) },
                                 onClick = { if (playReady) toPlayer(playTarget, null) },
                             )
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 actionIcons()
@@ -775,10 +785,10 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                             Modifier.fillMaxWidth().padding(top = Sp.x10),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            // VidHub 标志性大胶囊双行主播放按钮（大气磨砂柔白质感，无割裂分块）
                             VidHubPlayButton(
                                 title = if (playReady) primaryTitle else "正在加载分集…",
                                 subtitle = if (playReady) primarySub else null,
+                                progress = if (playReady) playProgress else 0f,
                                 m = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
                                 onLongClick = { if (playReady) toPlayer(playTarget, xyz.linplayer.app.data.UiPrefs.otherEngine()) },
                                 onClick = { if (playReady) toPlayer(playTarget, null) },
@@ -786,7 +796,6 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
 
                             Spacer(Modifier.height(12.dp))
 
-                            // 轻盈图标操作栏（收藏 / 已看 / 下载 / 版本与音轨字幕选择）
                             Row(
                                 Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(26.dp, Alignment.CenterHorizontally),
@@ -796,9 +805,14 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                             }
                         }
                     }
-                } }
+                }
+            }
 
-                item("overview") { Anchored(PluginAnchors.DETAIL_OVERVIEW, Modifier.padding(horizontal = Sp.x16)) {
+            val overviewBlock: @Composable () -> Unit = {
+                Anchored(
+                    PluginAnchors.DETAIL_OVERVIEW,
+                    if (wide) Modifier else Modifier.padding(horizontal = Sp.x16),
+                ) {
                     val ov = activeDetail.str("overview")?.takeIf { it.isNotBlank() }
                         ?: activeEp?.overview?.takeIf { it.isNotBlank() }
                         ?: d.str("overview")?.takeIf { it.isNotBlank() }
@@ -825,7 +839,43 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                             fallbackRating = rating,
                         )
                     }
-                } }
+                }
+            }
+
+            LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
+                item("hero") {
+                    Anchored(PluginAnchors.DETAIL_HEADER) {
+                        VidHubDetailHead(
+                            app = app,
+                            id = route.itemId,
+                            d = d,
+                            ep = activeEp,
+                            epDetail = activeDetail,
+                            ver = ver,
+                            seasonCount = seasons.size,
+                            isEpisode = isEpisode,
+                            list = list,
+                            onSeries = {
+                                d.str("series_id")?.let { sid ->
+                                    nav.navigate(Route.Detail(sid, "Series"))
+                                }
+                            },
+                            wideExtras = if (wide) {
+                                {
+                                    Anchored(PluginAnchors.DETAIL_TITLE) {}
+                                    actionsBlock()
+                                    overviewBlock()
+                                }
+                            } else null,
+                        )
+                    }
+                }
+
+                if (!wide) {
+                    item("anchor-title") { Anchored(PluginAnchors.DETAIL_TITLE, Modifier.padding(horizontal = Sp.x16)) {} }
+                    item("actions") { actionsBlock() }
+                    item("overview") { overviewBlock() }
+                }
 
                 item("episodes") { Anchored(PluginAnchors.DETAIL_EPISODES, Modifier.padding(horizontal = Sp.x16)) {
                     if (seasons.isEmpty() && episodes.isEmpty()) return@Anchored
@@ -1035,14 +1085,18 @@ private fun VidHubDetailHead(
     isEpisode: Boolean,
     list: androidx.compose.foundation.lazy.LazyListState,
     onSeries: () -> Unit,
+    wideExtras: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
+    val cfg = androidx.compose.ui.platform.LocalConfiguration.current
+    val wide = xyz.linplayer.app.ui.components.isTabletLandscape()
     val seriesId = d.str("series_id")?.takeIf { it.isNotBlank() }
     val visualId = if (isEpisode && seriesId != null) seriesId else id
     val hasBackdrop = d?.bool("has_backdrop") != false
     val bgKind = if (hasBackdrop) "Backdrop" else "Primary"
-    val bgUrl = app.detailImageUrl(d, visualId, bgKind, 720)
-        ?: app.detailImageUrl(d, visualId, "Primary", 720)
-        ?: app.imageUrl(visualId, bgKind, 720)
+    val reqW = if (wide) 1600 else 1280
+    val bgUrl = app.detailImageUrl(d, visualId, bgKind, reqW)
+        ?: app.detailImageUrl(d, visualId, "Primary", reqW)
+        ?: app.imageUrl(visualId, bgKind, reqW)
     val logoUrl = app.imageUrl(visualId, "Logo", 360)
     val mainTitle = if (isEpisode) (d.str("series_name") ?: d.str("name") ?: "") else (d.str("name") ?: "")
 
@@ -1066,109 +1120,190 @@ private fun VidHubDetailHead(
         resCodec,
     ).joinToString(" · ")
 
-    val wide = xyz.linplayer.app.ui.components.isTabletLandscape()
-    val artTopPad = if (wide) {
-        (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.22f)
-            .dp.coerceIn(120.dp, 185.dp)
-    } else {
-        (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.27f)
-            .dp.coerceIn(220.dp, 265.dp)
-    }
+    val stageMinH = (cfg.screenHeightDp * 0.56f).dp.coerceIn(410.dp, 510.dp)
+    val wideBackdropW = minOf(cfg.screenWidthDp.dp * 0.76f, stageMinH * 1.82f)
+    val phoneBgH = (cfg.screenWidthDp * 0.72f).dp.coerceIn(260.dp, 330.dp)
+    val artTopPad = (phoneBgH * 0.64f).coerceIn(170.dp, 220.dp)
 
     val c = Lp.colors
     val headFg = if (c.isDark) Color.White else c.fg
     val headSub = if (c.isDark) Color.White.copy(alpha = 0.72f) else c.fg2
-    Box(Modifier.fillMaxWidth()) {
-        // 离屏 DstIn 羽化头图底缘至 0% 透明，内部剧照仍保留 0.35× 视差滚动，彻底消除剧照与下方正文的水平分界线
-        val isDark = c.isDark
-        Box(
-            Modifier.matchParentSize()
-                .clipToBounds()
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    drawRect(
-                        brush = if (isDark) {
-                            Brush.verticalGradient(
-                                0.00f to Color.Black.copy(alpha = 0.62f),
-                                0.20f to Color.Black,
-                                0.48f to Color.Black,
-                                0.74f to Color.Black.copy(alpha = 0.32f),
-                                0.90f to Color.Transparent,
-                                1.00f to Color.Transparent,
+    val isDark = c.isDark
+
+    Box(
+        if (wide) Modifier.fillMaxWidth().heightIn(min = stageMinH)
+        else Modifier.fillMaxWidth()
+    ) {
+        if (wide) {
+            // 平板横屏：Infuse 右置自然 16:9 高清剧照舞台，左缘与底缘双向 DstIn 羽化融进封面主色画布，彻底杜绝超宽扁条放大裁切
+            Box(Modifier.matchParentSize().clipToBounds()) {
+                Box(
+                    Modifier.align(Alignment.TopEnd)
+                        .width(wideBackdropW)
+                        .fillMaxHeight()
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    0.00f to Color.Transparent,
+                                    0.14f to Color.Black.copy(alpha = 0.24f),
+                                    0.34f to Color.Black.copy(alpha = 0.82f),
+                                    0.52f to Color.Black,
+                                    1.00f to Color.Black,
+                                ),
+                                blendMode = BlendMode.DstIn,
                             )
-                        } else {
-                            Brush.verticalGradient(
-                                0.00f to Color.Black.copy(alpha = 0.30f),
-                                0.16f to Color.Black.copy(alpha = 0.72f),
-                                0.30f to Color.Black,
-                                0.50f to Color.Black.copy(alpha = 0.80f),
-                                0.72f to Color.Black.copy(alpha = 0.22f),
-                                0.90f to Color.Transparent,
-                                1.00f to Color.Transparent,
+                            drawRect(
+                                brush = if (isDark) {
+                                    Brush.verticalGradient(
+                                        0.00f to Color.Black.copy(alpha = 0.82f),
+                                        0.16f to Color.Black,
+                                        0.64f to Color.Black,
+                                        0.86f to Color.Black.copy(alpha = 0.28f),
+                                        0.97f to Color.Transparent,
+                                        1.00f to Color.Transparent,
+                                    )
+                                } else {
+                                    Brush.verticalGradient(
+                                        0.00f to Color.Black.copy(alpha = 0.68f),
+                                        0.16f to Color.Black,
+                                        0.62f to Color.Black.copy(alpha = 0.94f),
+                                        0.84f to Color.Black.copy(alpha = 0.26f),
+                                        0.97f to Color.Transparent,
+                                        1.00f to Color.Transparent,
+                                    )
+                                },
+                                blendMode = BlendMode.DstIn,
                             )
                         },
-                        blendMode = BlendMode.DstIn,
+                ) {
+                    NetImage(
+                        bgUrl, null,
+                        Modifier.fillMaxSize().graphicsLayer {
+                            val off = if (list.firstVisibleItemIndex == 0)
+                                list.firstVisibleItemScrollOffset.toFloat() else size.height
+                            translationY = off * 0.24f
+                        },
+                        corner = 0.dp,
+                        scale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
                     )
-                    if (wide) {
+                }
+            }
+        } else {
+            // 手机竖屏：顶部自然宽画幅剧照（TopCenter 对齐 + 底部羽化），完整展现 16:9 画面主体人物
+            Box(
+                Modifier.align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(phoneBgH)
+                    .clipToBounds()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
                         drawRect(
-                            brush = Brush.horizontalGradient(
-                                0.00f to Color.Black.copy(alpha = 0.14f),
-                                0.40f to Color.Black.copy(alpha = 0.54f),
-                                0.72f to Color.Black,
-                                1.00f to Color.Black,
-                            ),
+                            brush = if (isDark) {
+                                Brush.verticalGradient(
+                                    0.00f to Color.Black.copy(alpha = 0.72f),
+                                    0.18f to Color.Black,
+                                    0.56f to Color.Black,
+                                    0.80f to Color.Black.copy(alpha = 0.30f),
+                                    0.97f to Color.Transparent,
+                                    1.00f to Color.Transparent,
+                                )
+                            } else {
+                                Brush.verticalGradient(
+                                    0.00f to Color.Black.copy(alpha = 0.50f),
+                                    0.16f to Color.Black.copy(alpha = 0.92f),
+                                    0.54f to Color.Black.copy(alpha = 0.92f),
+                                    0.78f to Color.Black.copy(alpha = 0.28f),
+                                    0.97f to Color.Transparent,
+                                    1.00f to Color.Transparent,
+                                )
+                            },
                             blendMode = BlendMode.DstIn,
                         )
-                    }
-                },
-        ) {
-            NetImage(
-                bgUrl, null,
-                Modifier.fillMaxSize().graphicsLayer {
-                    val off = if (list.firstVisibleItemIndex == 0)
-                        list.firstVisibleItemScrollOffset.toFloat() else size.height
-                    translationY = off * 0.35f
-                },
-                0.dp,
-            )
+                    },
+            ) {
+                NetImage(
+                    bgUrl, null,
+                    Modifier.fillMaxSize().graphicsLayer {
+                        val off = if (list.firstVisibleItemIndex == 0)
+                            list.firstVisibleItemScrollOffset.toFloat() else size.height
+                        translationY = off * 0.28f
+                    },
+                    corner = 0.dp,
+                    scale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                )
+            }
         }
 
         Column(
             if (wide) {
-                Modifier.fillMaxWidth()
-                    .padding(top = artTopPad, start = 28.dp, end = 28.dp, bottom = 12.dp)
+                Modifier.align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(top = 74.dp, start = 28.dp, end = 28.dp, bottom = 14.dp)
             } else {
                 Modifier.fillMaxWidth()
                     .padding(top = artTopPad, start = Sp.x20, end = Sp.x20, bottom = Sp.x8)
             },
             horizontalAlignment = if (wide) Alignment.Start else Alignment.CenterHorizontally,
         ) {
-            DetailArtTitle(
-                logoUrl,
-                mainTitle,
-                align = if (wide) Alignment.Start else Alignment.CenterHorizontally,
-                maxW = if (wide) 340f else 275f,
-                maxH = if (wide) 92f else 84f,
-            )
+            Column(
+                modifier = if (wide) Modifier.widthIn(max = 540.dp) else Modifier.fillMaxWidth(),
+                horizontalAlignment = if (wide) Alignment.Start else Alignment.CenterHorizontally,
+            ) {
+                DetailArtTitle(
+                    logoUrl,
+                    mainTitle,
+                    align = if (wide) Alignment.Start else Alignment.CenterHorizontally,
+                    maxW = if (wide) 340f else 275f,
+                    maxH = if (wide) 90f else 82f,
+                )
 
-            if (isEpisode || ep != null) {
-                Spacer(Modifier.height(6.dp))
-                val epLabel = listOfNotNull(
-                    (epDetail.long("season_no") ?: ep?.seasonNo ?: d.long("season_no"))?.let { "S$it" },
-                    (epDetail.long("episode_no") ?: ep?.episodeNo ?: d.long("episode_no"))?.let { "E$it" },
-                ).joinToString("·")
-                val epName = epDetail.str("name")?.takeIf { it.isNotBlank() }
-                    ?: ep?.name?.takeIf { it.isNotBlank() }
-                    ?: if (isEpisode) d.str("name").orEmpty() else ""
-                val text = listOf(epLabel, epName).filter { it.isNotBlank() }.joinToString(" · ")
-                if (text.isNotBlank()) {
+                if (isEpisode || ep != null) {
+                    Spacer(Modifier.height(6.dp))
+                    val epLabel = listOfNotNull(
+                        (epDetail.long("season_no") ?: ep?.seasonNo ?: d.long("season_no"))?.let { "S$it" },
+                        (epDetail.long("episode_no") ?: ep?.episodeNo ?: d.long("episode_no"))?.let { "E$it" },
+                    ).joinToString("·")
+                    val epName = epDetail.str("name")?.takeIf { it.isNotBlank() }
+                        ?: ep?.name?.takeIf { it.isNotBlank() }
+                        ?: if (isEpisode) d.str("name").orEmpty() else ""
+                    val text = listOf(epLabel, epName).filter { it.isNotBlank() }.joinToString(" · ")
+                    if (text.isNotBlank()) {
+                        Text(
+                            text,
+                            if (isEpisode && seriesId != null) Modifier.clickable(onClick = onSeries) else Modifier,
+                            color = headFg.copy(alpha = 0.94f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = if (wide) TextAlign.Start else TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                if (metaLine1.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
                     Text(
-                        text,
-                        if (isEpisode && seriesId != null) Modifier.clickable(onClick = onSeries) else Modifier,
+                        metaLine1,
                         color = headFg.copy(alpha = 0.94f),
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = if (wide) TextAlign.Start else TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (metaLine2.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        metaLine2,
+                        color = headSub,
+                        fontSize = 11.5.sp,
                         textAlign = if (wide) TextAlign.Start else TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1176,28 +1311,8 @@ private fun VidHubDetailHead(
                 }
             }
 
-            if (metaLine1.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    metaLine1,
-                    color = headFg.copy(alpha = 0.94f),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = if (wide) TextAlign.Start else TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (metaLine2.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    metaLine2,
-                    color = headSub,
-                    fontSize = 11.5.sp,
-                    textAlign = if (wide) TextAlign.Start else TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (wide && wideExtras != null) {
+                wideExtras()
             }
         }
     }
@@ -1247,7 +1362,8 @@ private fun DetailArtTitle(
     }
 }
 
-/** 轻盈无边框顶栏图标按钮（VidHub 风格，不垫突兀灰圈）。 */
+/** 详情页顶栏液态玻璃圆钮（与首页 GlassIcon 统一质感，确保海报亮暗区清晰可读）。 */
+// Lucian UX/UI Prompt #001 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#001
 @Composable
 private fun DetailTopIcon(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -1255,13 +1371,24 @@ private fun DetailTopIcon(
     tint: Color,
     onClick: () -> Unit,
 ) {
+    val c = Lp.colors
+    val shape = RoundedCornerShape(19.dp)
+    val bg = if (c.isDark) Color.Black.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.72f)
+    val borderColor = if (c.isDark) Color.White.copy(alpha = 0.20f) else Color.Black.copy(alpha = 0.09f)
+    val sheen = Brush.verticalGradient(
+        0f to Color.White.copy(alpha = if (c.isDark) 0.14f else 0.45f),
+        0.55f to Color.Transparent,
+    )
     Box(
         Modifier.size(38.dp)
-            .clip(RoundedCornerShape(19.dp))
+            .clip(shape)
+            .background(bg)
+            .background(sheen)
+            .border(Dim.hairline, borderColor, shape)
             .pressable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, desc, Modifier.size(21.dp), tint = tint)
+        Icon(icon, desc, Modifier.size(20.dp), tint = tint)
     }
 }
 
@@ -1274,8 +1401,8 @@ private fun DetailActionIcon(
     onClick: () -> Unit,
 ) {
     Box(
-        Modifier.size(38.dp)
-            .clip(RoundedCornerShape(19.dp))
+        Modifier.size(40.dp)
+            .clip(RoundedCornerShape(20.dp))
             .pressable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -1283,38 +1410,68 @@ private fun DetailActionIcon(
     }
 }
 
-/** VidHub 风格大气胶囊主播放按钮（深色模式磨砂柔白底，浅色模式深墨底，双主题高对比）。 */
+/**
+ * Infuse / Lucian #001 双主题左→右进度填充主播放胶囊：
+ * - 深色主题：柔亮白磨砂底 + 按播放进度从左到右渲染炭黑填充（clipRect 双层反色纯白字，任意断点清晰锐利）
+ * - 浅色主题：彻底去除黑底；未播为清透纯白玻璃，有进度时为浅雾玻璃底 + 从左到右渲染相反的纯白进度层
+ */
+// Lucian UX/UI Prompt #001 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#001
 @Composable
 private fun VidHubPlayButton(
     title: String,
     subtitle: String?,
+    progress: Float = 0f,
     m: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    val isDark = Lp.colors.isDark
+    val c = Lp.colors
+    val isDark = c.isDark
+    val motion = LocalMotionScale.current
+    val animProg by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween((380 * motion).toInt().coerceAtLeast(0), easing = LpEasing.uxEase),
+        label = "detailPlayProg",
+    )
+    val showProg = animProg > 0.01f
     val shape = RoundedCornerShape(25.dp)
-    val bgColor = if (isDark) Color(0xFFECEEF2).copy(alpha = 0.88f) else Color(0xFF1C1E24)
-    val fgColor = if (isDark) Color(0xFF14161A) else Color.White
-    val subColor = if (isDark) Color(0xFF4A505C) else Color.White.copy(alpha = 0.72f)
-    Box(
-        m.height(50.dp)
-            .clip(shape)
-            .background(bgColor)
-            .pressable(onClick, onLongClick),
-        contentAlignment = Alignment.Center,
-    ) {
+
+    // 底层（未播区域）：深色=柔亮珍珠白；浅色无进度=清透纯白，有进度=柔和半透冷雾玻璃（绝非黑底）
+    val baseBg = if (isDark) {
+        Color(0xFFF0F2F6).copy(alpha = 0.90f)
+    } else if (showProg) {
+        Color(0x1C182234)
+    } else {
+        Color(0xF5FFFFFF)
+    }
+    val baseFg = Color(0xFF14161A)
+    val baseSub = Color(0xFF4A505C)
+    val baseIconTint = if (isDark) Color(0xFF14161A) else c.acc
+    val sheen = Brush.verticalGradient(
+        0f to Color.White.copy(alpha = if (isDark) 0.42f else 0.48f),
+        0.52f to Color.Transparent,
+    )
+    val rimColor = if (isDark) {
+        Color.White.copy(alpha = 0.55f)
+    } else if (showProg) {
+        Color(0x28182234)
+    } else {
+        Color(0x1E182234)
+    }
+
+    @Composable
+    fun PlayLabelRow(iconTint: Color, fg: Color, sub: Color) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
             modifier = Modifier.padding(horizontal = Sp.x16),
         ) {
-            Icon(LpIcons.play, null, Modifier.size(18.dp), tint = fgColor)
+            Icon(LpIcons.play, null, Modifier.size(18.dp), tint = iconTint)
             Spacer(Modifier.width(9.dp))
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     title,
-                    color = fgColor,
+                    color = fg,
                     fontSize = 14.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -1322,13 +1479,80 @@ private fun VidHubPlayButton(
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         subtitle,
-                        color = subColor,
+                        color = sub,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+        }
+    }
+
+    Box(
+        m.height(50.dp)
+            .shadow(
+                elevation = if (isDark) 12.dp else 8.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = if (isDark) 0.36f else 0.14f),
+                spotColor = Color.Black.copy(alpha = if (isDark) 0.44f else 0.16f),
+            )
+            .clip(shape)
+            .background(baseBg)
+            .drawBehind {
+                // 浅色主题进度层：从左到右渲染纯白（与深色主题炭黑进度层严格反色）
+                if (!isDark && showProg) {
+                    val fillW = size.width * animProg
+                    drawRect(
+                        color = Color(0xF8FFFFFF),
+                        size = androidx.compose.ui.geometry.Size(fillW, size.height),
+                    )
+                    drawRect(
+                        color = Color(0x22182234),
+                        topLeft = androidx.compose.ui.geometry.Offset((fillW - 1.dp.toPx()).coerceAtLeast(0f), 0f),
+                        size = androidx.compose.ui.geometry.Size(1.dp.toPx(), size.height),
+                    )
+                }
+            }
+            .background(sheen)
+            .border(0.75.dp, rimColor, shape)
+            .pressable(onClick, onLongClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        PlayLabelRow(iconTint = baseIconTint, fg = baseFg, sub = baseSub)
+
+        // 深色主题炭黑进度层 + clipRect 双层反色纯白前景（从左到右精准渲染黑色进度）
+        if (isDark && showProg) {
+            Box(
+                Modifier.matchParentSize()
+                    .drawWithContent {
+                        clipRect(left = 0f, top = 0f, right = size.width * animProg, bottom = size.height) {
+                            this@drawWithContent.drawContent()
+                        }
+                    }
+                    .background(Color(0xEE12151C))
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = 0.14f),
+                            0.52f to Color.Transparent,
+                        )
+                    )
+                    .drawBehind {
+                        val edgeX = (size.width * animProg - 1.dp.toPx()).coerceAtLeast(0f)
+                        drawRect(
+                            color = Color.White.copy(alpha = 0.20f),
+                            topLeft = androidx.compose.ui.geometry.Offset(edgeX, 0f),
+                            size = androidx.compose.ui.geometry.Size(1.dp.toPx(), size.height),
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                PlayLabelRow(
+                    iconTint = Color.White,
+                    fg = Color.White,
+                    sub = Color.White.copy(alpha = 0.78f),
+                )
             }
         }
     }
@@ -1352,8 +1576,8 @@ private fun VidHubOverview(
     }
     Column(
         if (wide) {
-            Modifier.padding(start = 12.dp, end = 12.dp, top = Sp.x12)
-                .widthIn(max = 680.dp)
+            Modifier.padding(top = Sp.x12)
+                .widthIn(max = 560.dp)
                 .fillMaxWidth()
         } else {
             Modifier.fillMaxWidth().padding(start = Sp.x20, end = Sp.x20, top = Sp.x12)
@@ -1479,39 +1703,21 @@ private fun VidHubEpisodeSection(
         }
 
         if (chunkCount > 1) {
-            Spacer(Modifier.height(Sp.x10))
-            Row(
-                Modifier.fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = Sp.x16),
-                horizontalArrangement = Arrangement.spacedBy(Sp.x8),
-            ) {
-                repeat(chunkCount) { ci ->
+            // Lucian UX/UI Prompt #043 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#043
+            val chunkLabels = remember(episodes.size, chunkCount) {
+                List(chunkCount) { ci ->
                     val startNo = ci * chunkSize + 1
                     val endNo = minOf((ci + 1) * chunkSize, episodes.size)
-                    val selected = ci == activeChunk
-                    Box(
-                        Modifier.clip(RoundedCornerShape(R.pill))
-                            .background(if (selected) c.acc else c.s1)
-                            .border(
-                                1.dp,
-                                if (selected) c.acc else c.line2,
-                                RoundedCornerShape(R.pill),
-                            )
-                            .pressable(onClick = {
-                                scope.launch { epListState.animateScrollToItem(ci * chunkSize) }
-                            })
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            "$startNo-$endNo",
-                            color = if (selected) c.accFg else c.fg2,
-                            fontSize = 12.5.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        )
-                    }
+                    "$startNo-$endNo"
                 }
             }
+            Spacer(Modifier.height(Sp.x10))
+            LucianStretchingPager(
+                labels = chunkLabels,
+                selectedIndex = activeChunk,
+                onSelect = { ci -> scope.launch { epListState.animateScrollToItem(ci * chunkSize) } },
+                modifier = Modifier.padding(horizontal = Sp.x16),
+            )
         }
     }
 
@@ -1564,7 +1770,8 @@ private fun People(app: xyz.linplayer.app.data.AppState, people: List<Person>, o
                     .pressable(onClick = { onPick(p) }),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                NetImage(app.imageUrl(p.id, "Primary", 180), p.name, Modifier.size(74.dp, 92.dp), 12.dp)
+                val avatarUrl = p.imageUrl?.let { app.proxiedImage(it, 180) } ?: app.imageUrl(p.id, "Primary", 180)
+                NetImage(avatarUrl, p.name, Modifier.size(74.dp, 92.dp), 12.dp)
                 Spacer(Modifier.height(6.dp))
                 Text(p.name, color = c.fg, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 2,
                     overflow = TextOverflow.Ellipsis,

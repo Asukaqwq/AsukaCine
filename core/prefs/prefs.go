@@ -13,10 +13,12 @@ package prefs
 
 import (
 	"context"
+	"net/url"
 	"strings"
 
 	"linplayer/core/bus"
 	"linplayer/core/config"
+	"linplayer/core/net/localserve"
 	"linplayer/core/system"
 )
 
@@ -161,6 +163,19 @@ func RegisterCommands(version string) {
 		}
 		if v, ok := a["calendar_notify"].(bool); ok {
 			p.CalendarNotify = v
+		}
+		if v, ok := a["actor_avatar_source"].(string); ok {
+			trimmed := strings.Trim(strings.TrimSpace(v), `"'`)
+			if trimmed != "" {
+				low := strings.ToLower(trimmed)
+				if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
+					if u, err := url.Parse(trimmed); err != nil || u.Host == "" {
+						return nil, bus.NewErr(bus.EInvalid, "演员头像源地址格式无效: %s", trimmed)
+					}
+				}
+			}
+			p.ActorAvatarSource = trimmed
+			localserve.SetActorAvatarSourceDefault(trimmed)
 		}
 		return p, save(c, p)
 	})

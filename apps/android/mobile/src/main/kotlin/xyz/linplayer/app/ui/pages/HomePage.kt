@@ -1,6 +1,9 @@
 package xyz.linplayer.app.ui.pages
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -9,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -97,6 +102,7 @@ import xyz.linplayer.app.ui.components.Skeleton
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.rememberExternalRatings
 import xyz.linplayer.app.ui.theme.Dim
+import xyz.linplayer.app.ui.theme.LocalMotionScale
 import xyz.linplayer.app.ui.theme.heroHeight
 import xyz.linplayer.app.ui.theme.rememberLogoIsMonochromeLight
 import xyz.linplayer.app.ui.theme.rememberToneState
@@ -323,7 +329,7 @@ fun HomePage(nav: NavController) {
            改成它自己吃掉剩余宽度,名字放不下就省略号。 */
         var anchorH by remember { mutableStateOf(0) }
         Box(Modifier.weight(1f).onSizeChanged { anchorH = it.height }) {
-            ServerChip(accounts.firstOrNull { it.isActive }) { pickServer = !pickServer }
+            ServerChip(accounts.firstOrNull { it.isActive }, expanded = pickServer) { pickServer = !pickServer }
             ServerMenu(
                 open = pickServer, anchorH = anchorH, accounts = accounts,
                 onClose = { pickServer = false },
@@ -437,18 +443,36 @@ fun HomePage(nav: NavController) {
  * ★ 名字那一段 `weight(1f, fill = false)`:**能省略,但不占满** ——
  *   短名字的胶囊就该是短的,不该拉成一整条。
  */
+// Lucian UX/UI Prompt #001, #413 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#413
 @Composable
-private fun ServerChip(account: Account?, onClick: () -> Unit) {
+private fun ServerChip(account: Account?, expanded: Boolean = false, onClick: () -> Unit) {
     val c = Lp.colors
+    val motion = LocalMotionScale.current
     val icon = account?.id?.let { rememberServerIcon(it) }
     val shape = RoundedCornerShape(R.pill)
-    val chipBg = if (c.isDark) Color.Black.copy(alpha = .28f) else Color.White.copy(alpha = .78f)
-    val chipBorder = if (c.isDark) Color.White.copy(alpha = .22f) else Color.Black.copy(alpha = .10f)
+    val chipBg = if (c.isDark) Color.Black.copy(alpha = .32f) else Color.White.copy(alpha = .82f)
+    val chipBorder = if (c.isDark) Color.White.copy(alpha = .24f) else Color.Black.copy(alpha = .11f)
+    val sheen = Brush.verticalGradient(
+        0f to Color.White.copy(alpha = if (c.isDark) .16f else .52f),
+        0.55f to Color.Transparent,
+    )
     val chipFg = if (c.isDark) Color.White else c.fg
+    val chevRot by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween((360 * motion).toInt().coerceAtLeast(0), easing = LpEasing.uxSpring),
+        label = "srvChevRot",
+    )
     Row(
         Modifier.height(38.dp)
+            .shadow(
+                elevation = if (c.isDark) 8.dp else 6.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = if (c.isDark) 0.32f else 0.12f),
+                spotColor = Color.Black.copy(alpha = if (c.isDark) 0.40f else 0.14f),
+            )
             .clip(shape)
             .background(chipBg)
+            .background(sheen)
             .border(Dim.hairline, chipBorder, shape)
             .pressable(onClick)
             .padding(start = 8.dp, end = 12.dp),
@@ -465,8 +489,11 @@ private fun ServerChip(account: Account?, onClick: () -> Unit) {
             color = chipFg, fontSize = 13.5.sp, fontWeight = FontWeight.Medium,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
-        Icon(LpIcons.chevD, null, Modifier.padding(start = Sp.x4).size(14.dp),
-            tint = chipFg.copy(alpha = .82f))
+        Icon(
+            LpIcons.chevD, null,
+            Modifier.padding(start = Sp.x4).size(14.dp).graphicsLayer { rotationZ = chevRot },
+            tint = chipFg.copy(alpha = .82f),
+        )
     }
 }
 
@@ -570,10 +597,12 @@ private fun Hero(
     val cfg = androidx.compose.ui.platform.LocalConfiguration.current
     val wide = xyz.linplayer.app.ui.components.isTabletLandscape()
     val h = if (wide) {
-        (cfg.screenHeightDp * 0.62f).dp.coerceIn(360.dp, 490.dp)
+        (cfg.screenHeightDp * 0.58f).dp.coerceIn(370.dp, 480.dp)
     } else {
-        (cfg.screenHeightDp * 0.65f).dp.coerceIn(500.dp, 630.dp)
+        (cfg.screenHeightDp * 0.57f).dp.coerceIn(440.dp, 515.dp)
     }
+    val wideBackdropW = minOf(cfg.screenWidthDp.dp * 0.78f, h * 1.85f)
+    val phoneBackdropH = (cfg.screenWidthDp * 0.74f).dp.coerceIn(270.dp, 335.dp)
     when (block) {
         is Block.Loading -> Skeleton(Modifier.fillMaxWidth().height(h), R.none)
         is Block.Fail -> Unit
@@ -614,54 +643,97 @@ private fun Hero(
                 HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
                     val cur = items[page]
                     val extRatings = rememberExternalRatings(app, cur.type, cur.tmdbId, cur.imdbId)
+                    val backdropUrl = app.itemImageUrl(cur, "Backdrop", if (wide) 1600 else 1280)
                     Box(Modifier.fillMaxSize().pressable({ open(cur) })) {
                         val isDark = c.isDark
-                        // 离屏 DstIn 柔化羽化底缘至 0% 不透明，剧照直接融进底层整页动态氛围背景，任意机高/滚动偏移 0 像素分界线
-                        Box(
-                            Modifier.fillMaxSize()
-                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                                .drawWithContent {
-                                    drawContent()
-                                    drawRect(
-                                        brush = if (isDark) {
-                                            Brush.verticalGradient(
-                                                0.00f to Color.Black.copy(alpha = 0.62f),
-                                                0.18f to Color.Black,
-                                                0.44f to Color.Black,
-                                                0.68f to Color.Black.copy(alpha = 0.34f),
-                                                0.88f to Color.Transparent,
-                                                1.00f to Color.Transparent,
-                                            )
-                                        } else {
-                                            Brush.verticalGradient(
-                                                0.00f to Color.Black.copy(alpha = 0.34f),
-                                                0.14f to Color.Black.copy(alpha = 0.78f),
-                                                0.28f to Color.Black,
-                                                0.48f to Color.Black.copy(alpha = 0.86f),
-                                                0.68f to Color.Black.copy(alpha = 0.24f),
-                                                0.88f to Color.Transparent,
-                                                1.00f to Color.Transparent,
-                                            )
-                                        },
-                                        blendMode = BlendMode.DstIn,
-                                    )
-                                    if (wide) {
+                        if (wide) {
+                            // 平板横屏：右置自然 16:9 高清剧照舞台 + 左/底双向 DstIn 羽化融进封面主色背景
+                            Box(
+                                Modifier.align(Alignment.TopEnd)
+                                    .width(wideBackdropW)
+                                    .fillMaxHeight()
+                                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                    .drawWithContent {
+                                        drawContent()
                                         drawRect(
                                             brush = Brush.horizontalGradient(
-                                                0.00f to Color.Black.copy(alpha = 0.14f),
-                                                0.36f to Color.Black.copy(alpha = 0.50f),
-                                                0.66f to Color.Black,
+                                                0.00f to Color.Transparent,
+                                                0.14f to Color.Black.copy(alpha = 0.24f),
+                                                0.36f to Color.Black.copy(alpha = 0.84f),
+                                                0.54f to Color.Black,
                                                 1.00f to Color.Black,
                                             ),
                                             blendMode = BlendMode.DstIn,
                                         )
-                                    }
-                                },
-                        ) {
-                            NetImage(
-                                app.itemImageUrl(cur, "Backdrop", 720), null,
-                                Modifier.fillMaxSize(), corner = 0.dp, scale = ContentScale.Crop,
-                            )
+                                        drawRect(
+                                            brush = if (isDark) {
+                                                Brush.verticalGradient(
+                                                    0.00f to Color.Black.copy(alpha = 0.80f),
+                                                    0.16f to Color.Black,
+                                                    0.64f to Color.Black,
+                                                    0.86f to Color.Black.copy(alpha = 0.28f),
+                                                    0.97f to Color.Transparent,
+                                                    1.00f to Color.Transparent,
+                                                )
+                                            } else {
+                                                Brush.verticalGradient(
+                                                    0.00f to Color.Black.copy(alpha = 0.68f),
+                                                    0.16f to Color.Black,
+                                                    0.62f to Color.Black.copy(alpha = 0.94f),
+                                                    0.84f to Color.Black.copy(alpha = 0.26f),
+                                                    0.97f to Color.Transparent,
+                                                    1.00f to Color.Transparent,
+                                                )
+                                            },
+                                            blendMode = BlendMode.DstIn,
+                                        )
+                                    },
+                            ) {
+                                NetImage(
+                                    backdropUrl, null,
+                                    Modifier.fillMaxSize(), corner = 0.dp,
+                                    scale = ContentScale.Crop, alignment = Alignment.TopCenter,
+                                )
+                            }
+                        } else {
+                            // 手机竖屏：顶部自然宽画幅展现 16:9 剧照主体（保留 ~82% 原画宽度，彻底告别左右严重裁切）
+                            Box(
+                                Modifier.align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(phoneBackdropH)
+                                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                    .drawWithContent {
+                                        drawContent()
+                                        drawRect(
+                                            brush = if (isDark) {
+                                                Brush.verticalGradient(
+                                                    0.00f to Color.Black.copy(alpha = 0.72f),
+                                                    0.16f to Color.Black,
+                                                    0.56f to Color.Black,
+                                                    0.80f to Color.Black.copy(alpha = 0.30f),
+                                                    0.97f to Color.Transparent,
+                                                    1.00f to Color.Transparent,
+                                                )
+                                            } else {
+                                                Brush.verticalGradient(
+                                                    0.00f to Color.Black.copy(alpha = 0.48f),
+                                                    0.16f to Color.Black.copy(alpha = 0.92f),
+                                                    0.54f to Color.Black.copy(alpha = 0.92f),
+                                                    0.78f to Color.Black.copy(alpha = 0.26f),
+                                                    0.97f to Color.Transparent,
+                                                    1.00f to Color.Transparent,
+                                                )
+                                            },
+                                            blendMode = BlendMode.DstIn,
+                                        )
+                                    },
+                            ) {
+                                NetImage(
+                                    backdropUrl, null,
+                                    Modifier.fillMaxSize(), corner = 0.dp,
+                                    scale = ContentScale.Crop, alignment = Alignment.TopCenter,
+                                )
+                            }
                         }
                         Column(
                             if (wide) {
@@ -671,7 +743,7 @@ private fun Hero(
                             } else {
                                 Modifier.align(Alignment.BottomCenter)
                                     .fillMaxWidth()
-                                    .padding(start = Sp.x20, end = Sp.x20, top = Sp.x8, bottom = 30.dp)
+                                    .padding(start = Sp.x20, end = Sp.x20, top = Sp.x8, bottom = 26.dp)
                             },
                             horizontalAlignment = if (wide) Alignment.Start else Alignment.CenterHorizontally,
                         ) {
@@ -742,7 +814,8 @@ private fun Hero(
                         }
                     }
                 }
-                // 点位:选中那颗**长成一条**。★ 画在 pager 外面 —— 跟着翻页一起滑走就没人看得见
+                // 点位:选中那颗以 Lucian #043 弹性拉长成暖橙胶囊（与 Windows 端 Hero 指示器统一语言）
+                // Lucian UX/UI Prompt #043 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#043
                 Row(
                     if (wide) {
                         Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = 18.dp)
@@ -750,17 +823,25 @@ private fun Hero(
                         Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
                     },
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val dotColor = if (c.isDark) Color.White else c.fg
+                    val motion = LocalMotionScale.current
+                    val idleDotColor = (if (c.isDark) Color.White else c.fg).copy(alpha = .32f)
                     items.indices.forEach { i ->
                         val on = i == pager.currentPage
                         val w by animateDpAsState(
-                            if (on) 18.dp else 5.dp,
-                            lpTween(T.T6, LpEasing.emphasizedDecelerate), label = "dotW",
+                            if (on) 22.dp else 5.dp,
+                            tween((360 * motion).toInt().coerceAtLeast(0), easing = LpEasing.uxTab),
+                            label = "dotW",
+                        )
+                        val dotBg by animateColorAsState(
+                            if (on) c.acc else idleDotColor,
+                            tween((220 * motion).toInt().coerceAtLeast(0), easing = LpEasing.uxEase),
+                            label = "dotBg",
                         )
                         Box(
                             Modifier.size(w, 5.dp).clip(RoundedCornerShape(R.pill))
-                                .background(if (on) dotColor else dotColor.copy(alpha = .32f))
+                                .background(dotBg)
                                 .pressable({ manual = true; scope.launch { pager.animateScrollToPage(i) } })
                         )
                     }

@@ -250,7 +250,7 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         refreshEpoch: Long = 0L,
     ): String? {
         if (itemId.isNullOrEmpty()) return null
-        if (itemId.startsWith("http://") || itemId.startsWith("https://")) return proxiedImage(itemId, height)
+        if (itemId.startsWith("http://") || itemId.startsWith("https://") || itemId.startsWith("lp-actor://")) return proxiedImage(itemId, height)
         val sess = _session.value ?: return null
         if (sess.isUhd) return null
         val base = core.localBaseUrl
@@ -271,7 +271,7 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         height: Int = 330,
     ): String? {
         if (itemId.isNullOrEmpty()) return null
-        if (itemId.startsWith("http://") || itemId.startsWith("https://")) return proxiedImage(itemId, height)
+        if (itemId.startsWith("http://") || itemId.startsWith("https://") || itemId.startsWith("lp-actor://")) return proxiedImage(itemId, height)
         val srv = serverBaseUrl?.trim()?.trimEnd('/')
         if (srv.isNullOrEmpty() || (!srv.startsWith("http://") && !srv.startsWith("https://"))) {
             return imageUrl(itemId, kind, height)

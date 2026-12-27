@@ -1,5 +1,17 @@
+// Lucian UX/UI Prompt #001 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#001
+// Lucian UX/UI Prompt #018 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#018
+// Lucian UX/UI Prompt #025 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#025
+// Lucian UX/UI Prompt #038 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#038
+// Lucian UX/UI Prompt #090 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#090
+// Lucian UX/UI Prompt #437 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#437
+// Lucian UX/UI Prompt #438 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#438
+// Lucian UX/UI Prompt #440 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#440
+// Lucian UX/UI Prompt #475 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#475
 package xyz.linplayer.app.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -7,6 +19,10 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -252,15 +268,25 @@ fun LpButton(
         BtnKind.Ghost -> Color.Transparent
     }
     // Lucian UX/UI Prompt #001 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#001
-    // 主操作按钮叠一层克制的顶沿微折射高光与细边，提升玻璃胶囊质感
+    // Lucian UX/UI Prompt #438 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#438
+    // 主/次操作按钮统一液态玻璃顶沿折射高光与 #438 加载圆弧过渡（保持按钮尺寸不跳变）
     val skin = when (kind) {
         BtnKind.Ghost -> Modifier.clip(shape)
         BtnKind.Primary -> Modifier
+            .shadow(8.dp, shape, ambientColor = bg.copy(alpha = 0.28f), spotColor = bg.copy(alpha = 0.32f))
             .clip(shape)
             .background(bg)
-            .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.Transparent, Color.Black.copy(alpha = 0.08f))))
-            .border(Dim.hairline, Color.White.copy(alpha = 0.24f), shape)
-        else -> Modifier.clip(shape).background(bg)
+            .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.20f), Color.Transparent, Color.Black.copy(alpha = 0.08f))))
+            .border(Dim.hairline, Color.White.copy(alpha = 0.26f), shape)
+        BtnKind.Secondary -> Modifier
+            .clip(shape)
+            .background(bg)
+            .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (c.isDark) 0.08f else 0.45f), Color.Transparent)))
+            .border(Dim.hairline, c.line2, shape)
+        else -> Modifier
+            .clip(shape)
+            .background(bg)
+            .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.14f), Color.Transparent)))
     }
     val fg = when (kind) {
         BtnKind.Primary, BtnKind.Danger -> c.accFg
@@ -268,21 +294,39 @@ fun LpButton(
         BtnKind.Secondary -> c.fg
     }
     val on = enabled && !loading
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (loading) 0f else 1f,
+        animationSpec = lpTween(220, LpEasing.uxEase),
+        label = "btnContentA",
+    )
+    val spinAlpha by animateFloatAsState(
+        targetValue = if (loading) 1f else 0f,
+        animationSpec = lpTween(220, LpEasing.uxEase),
+        label = "btnSpinA",
+    )
     Box(
         m.heightIn(min = 44.dp)
-            .graphicsLayer { alpha = if (on) 1f else 0.45f }
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .then(skin)
             .pressable(onClick, onLongClick, on)
             .padding(horizontal = Sp.x20, vertical = Sp.x10),
         contentAlignment = Alignment.Center,
     ) {
         Row(
+            modifier = Modifier.graphicsLayer { alpha = contentAlpha },
             horizontalArrangement = Arrangement.spacedBy(Sp.x6),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null) Icon(icon, null, Modifier.size(18.dp), tint = fg)
-            if (text.isNotEmpty() || loading) Text(
-                if (loading) "…" else text, color = fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+            if (text.isNotEmpty()) Text(
+                text, color = fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+            )
+        }
+        if (loading || spinAlpha > 0.01f) {
+            LucianButtonSpinner(
+                color = fg,
+                size = 18.dp,
+                modifier = Modifier.graphicsLayer { alpha = spinAlpha },
             )
         }
     }
@@ -306,6 +350,19 @@ fun LpField(
     enabled: Boolean = true,
 ) {
     val c = Lp.colors
+    val motion = xyz.linplayer.app.ui.theme.LocalMotionScale.current
+    val shakeX = remember { Animatable(0f) }
+    androidx.compose.runtime.LaunchedEffect(error) {
+        if (error != null && motion > 0f) {
+            val d = (68 * motion).toInt().coerceAtLeast(16)
+            shakeX.snapTo(0f)
+            shakeX.animateTo(-7f, tween(d, easing = LpEasing.uxEase))
+            shakeX.animateTo(6f, tween(d, easing = LpEasing.uxEase))
+            shakeX.animateTo(-4f, tween(d, easing = LpEasing.uxEase))
+            shakeX.animateTo(2f, tween(d, easing = LpEasing.uxEase))
+            shakeX.animateTo(0f, tween(d, easing = LpEasing.uxEase))
+        }
+    }
     Column(m) {
         if (label != null) Dim3(label, Modifier.padding(bottom = Sp.x6))
         OutlinedTextField(
@@ -316,7 +373,7 @@ fun LpField(
             singleLine = lines <= 1,
             minLines = lines,
             isError = error != null,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(14.dp),
             visualTransformation = if (password)
                 androidx.compose.ui.text.input.PasswordVisualTransformation() else
                 androidx.compose.ui.text.input.VisualTransformation.None,
@@ -327,10 +384,24 @@ fun LpField(
                 focusedIndicatorColor = c.acc, unfocusedIndicatorColor = c.line,
                 cursorColor = c.acc,
             ),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { translationX = shakeX.value.dp.toPx() },
         )
-        // ★ 错误挂在字段下面,不弹 toast:行内错误才指得出是哪一项(§6.3 的 E_INVALID)
-        if (error != null) Text(error, color = c.bad, fontSize = 11.sp, modifier = Modifier.padding(top = Sp.x4))
+        // #025 行内错误提示平滑展开，不弹 toast 干扰视野
+        AnimatedVisibility(
+            visible = error != null,
+            enter = expandVertically(lpTween(260, LpEasing.uxEase)) + fadeIn(lpTween(200)),
+            exit = shrinkVertically(lpTween(200, LpEasing.uxEase)) + fadeOut(lpTween(160)),
+        ) {
+            if (error != null) Text(
+                error,
+                color = c.bad,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(top = Sp.x6, start = 4.dp),
+            )
+        }
     }
 }
 
@@ -437,7 +508,7 @@ fun SegRow(
     }
 }
 
-/** 步进器:有明确步长的数值。**到头把按钮禁掉** —— 不禁的话用户会一直点还以为没反应。 */
+/** 步进器（移植 Lucian #018 Rolling quantity stepper）：里程表式数值滚动 + 触边界摇头提示。 */
 @Composable
 fun StepperRow(
     label: String,
@@ -450,28 +521,23 @@ fun StepperRow(
     sub: String? = null,
     fmt: (Double) -> String = { it.toString() },
 ) {
-    val c = Lp.colors
     Row(
         m.fillMaxWidth().padding(horizontal = Sp.x16, vertical = Sp.x10),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) { RowHead(label, sub, null) }
-        Row(
-            Modifier.clip(RoundedCornerShape(R.pill)).background(c.s2),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            LpIconButton(LpIcons.minus, "减少", size = 18,
-                tint = if (value <= min) c.fg3 else c.fg, onClick = {
-                    // 浮点步长(0.25)直接加会攒出 1.7500000000000002,固定小数位收掉
-                    onChange(kotlin.math.round((value - step).coerceIn(min, max) * 10000) / 10000)
-                })
-            Text(fmt(value), color = c.fg, fontSize = 14.sp, modifier = Modifier.width(56.dp),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-            LpIconButton(LpIcons.plus, "增加", size = 18,
-                tint = if (value >= max) c.fg3 else c.fg, onClick = {
-                    onChange(kotlin.math.round((value + step).coerceIn(min, max) * 10000) / 10000)
-                })
-        }
+        LucianOdometerStepper(
+            valueText = fmt(value),
+            valueKey = value,
+            canDecrease = value > min,
+            canIncrease = value < max,
+            onDecrease = {
+                onChange(kotlin.math.round((value - step).coerceIn(min, max) * 10000) / 10000)
+            },
+            onIncrease = {
+                onChange(kotlin.math.round((value + step).coerceIn(min, max) * 10000) / 10000)
+            },
+        )
     }
 }
 
@@ -661,10 +727,7 @@ fun SkeletonLine(width: androidx.compose.ui.unit.Dp, m: Modifier = Modifier) =
 // ---------------------------------------------------------------- 空态
 
 /**
- * 空态。**说明必须说清是「没有」还是「没配置」还是「被筛掉了」**(UI_MOBILE.md §6.4)。
- *
- * ☠「排行榜整屏白板一个字都没有」的根因是代码落进了 `if (busy) "加载中…" else ""` 分支
- * —— 那不是空态,那是白板。
+ * 空态（移植 Lucian #440 First-run empty state）：轻柔悬浮磨砂徽章 + 现代呼吸排版 + 弹性主按钮。
  */
 @Composable
 fun EmptyState(
@@ -676,43 +739,83 @@ fun EmptyState(
     m: Modifier = Modifier,
 ) {
     val c = Lp.colors
+    val motion = xyz.linplayer.app.ui.theme.LocalMotionScale.current
+    val bobY = if (motion > 0f) {
+        val tr = rememberInfiniteTransition(label = "u440Bob")
+        tr.animateFloat(
+            initialValue = 0f,
+            targetValue = -6f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = (1600 * motion).toInt().coerceAtLeast(400), easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "u440Y",
+        ).value
+    } else 0f
+
     Column(
         m.fillMaxWidth().padding(Sp.x34),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
-            Modifier.size(64.dp).clip(RoundedCornerShape(R.pill)).background(c.s2),
+            Modifier
+                .graphicsLayer { translationY = bobY.dp.toPx() }
+                .size(72.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(c.s2)
+                .background(Brush.verticalGradient(listOf(c.acc.copy(alpha = 0.14f), Color.Transparent)))
+                .border(Dim.hairline, c.line2, RoundedCornerShape(22.dp)),
             contentAlignment = Alignment.Center,
-        ) { Icon(icon, null, Modifier.size(28.dp), tint = c.fg3) }
+        ) {
+            Icon(icon, null, Modifier.size(30.dp), tint = c.acc.copy(alpha = 0.85f))
+        }
         Spacer(Modifier.height(Sp.x16))
-        Text(title, color = c.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text(title, color = c.fg, fontSize = 16.5.sp, fontWeight = FontWeight.Bold)
         if (desc != null) {
             Spacer(Modifier.height(Sp.x8))
             Text(desc, color = c.fg2, fontSize = 13.sp, lineHeight = 20.sp,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         }
         if (actionLabel != null && onAction != null) {
-            Spacer(Modifier.height(Sp.x16))
-            LpButton(actionLabel, onAction, kind = BtnKind.Secondary)
+            Spacer(Modifier.height(Sp.x20))
+            LpButton(actionLabel, onAction, kind = BtnKind.Primary)
         }
     }
 }
 
 /**
- * 行内错误态 + 重试。
- * ★ `E_NETWORK` **不弹 toast**(网络抖动时会刷屏),画在这里(UI_MOBILE.md §6.3)。
+ * 行内错误态（移植 Lucian #090 Error widget）：圆角错误卡片 + 状态胶囊 + 弹性重试按钮。
  */
 @Composable
 fun ErrorState(message: String, onRetry: (() -> Unit)? = null, m: Modifier = Modifier) {
     val c = Lp.colors
-    Column(m.fillMaxWidth().padding(Sp.x20), horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(LpIcons.info, null, Modifier.size(24.dp), tint = c.bad)
-        Spacer(Modifier.height(Sp.x8))
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        m.fillMaxWidth()
+            .padding(horizontal = Sp.x16, vertical = Sp.x12)
+            .clip(shape)
+            .background(c.s1)
+            .border(Dim.hairline, c.bad.copy(alpha = 0.28f), shape)
+            .padding(Sp.x20),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(R.pill))
+                .background(c.bad.copy(alpha = 0.14f))
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(LpIcons.info, null, Modifier.size(14.dp), tint = c.bad)
+            Text("加载失败", color = c.bad, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(Sp.x10))
         Text(message, color = c.fg2, fontSize = 13.sp, lineHeight = 20.sp,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         if (onRetry != null) {
-            Spacer(Modifier.height(Sp.x12))
-            LpButton("重试", onRetry, kind = BtnKind.Secondary)
+            Spacer(Modifier.height(Sp.x16))
+            LpButton("立即重试", onRetry, kind = BtnKind.Secondary)
         }
     }
 }
@@ -747,16 +850,28 @@ fun dialogWidth(screenWidthDp: Int): Int =
 @Composable
 fun LpDialog(onDismiss: () -> Unit, title: String? = null, content: @Composable () -> Unit) {
     val c = Lp.colors
-    val cardShape = RoundedCornerShape(20.dp)
+    val cardShape = RoundedCornerShape(22.dp)
     BasicAlertDialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(
             usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        // #475 弹性绽放进场（scale 0.92→1 + 位移 12dp→0 + 遮罩平滑渐显）
+        var shown by remember { mutableStateOf(false) }
+        androidx.compose.runtime.LaunchedEffect(Unit) { shown = true }
+        val cardScale by animateFloatAsState(
+            if (shown) 1f else 0.92f, lpTween(400, LpEasing.uxSpring), label = "dlgS",
+        )
+        val cardAlpha by animateFloatAsState(
+            if (shown) 1f else 0f, lpTween(180, LpEasing.uxEase), label = "dlgA",
+        )
+        val cardY by animateFloatAsState(
+            if (shown) 0f else 14f, lpTween(400, LpEasing.uxSpring), label = "dlgY",
+        )
         Box(
             Modifier.fillMaxSize()
                 // 统一使用柔和暗色压幕（深浅色都不再发白糊屏），焦点自然落在纯色卡片上
-                .background(Color.Black.copy(alpha = if (c.isDark) 0.62f else 0.42f))
+                .background(Color.Black.copy(alpha = (if (c.isDark) 0.62f else 0.42f) * cardAlpha))
                 .clickable(interactionSource = remember { MutableInteractionSource() },
                     indication = null, onClick = onDismiss)
                 .imePadding()
@@ -764,16 +879,22 @@ fun LpDialog(onDismiss: () -> Unit, title: String? = null, content: @Composable 
             contentAlignment = Alignment.Center,
         ) {
             Column(
-                Modifier.width(dialogWidth(
-                    androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp).dp)
+                Modifier
+                    .graphicsLayer {
+                        scaleX = cardScale; scaleY = cardScale
+                        alpha = cardAlpha
+                        translationY = cardY.dp.toPx()
+                    }
+                    .width(dialogWidth(
+                        androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp).dp)
                     .heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.84f).dp)
                     // ★ 吞掉点击:不吞的话点面板里的空白也会走到上面那层的 onDismiss
                     .clickable(interactionSource = remember { MutableInteractionSource() },
                         indication = null, onClick = {})
-                    .shadow(18.dp, cardShape, ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.28f))
+                    .shadow(22.dp, cardShape, ambientColor = Color.Black.copy(alpha = 0.28f), spotColor = Color.Black.copy(alpha = 0.30f))
                     .clip(cardShape)
                     .background(c.s1)
-                    .border(Dim.hairline, c.line, cardShape)
+                    .border(Dim.hairline, c.line2, cardShape)
                     .verticalScroll(rememberScrollState())
                     .padding(Sp.x20),
             ) {
@@ -781,7 +902,7 @@ fun LpDialog(onDismiss: () -> Unit, title: String? = null, content: @Composable 
                     Text(
                         title,
                         color = c.fg,
-                        fontSize = 17.sp,
+                        fontSize = 17.5.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(14.dp))
@@ -795,12 +916,8 @@ fun LpDialog(onDismiss: () -> Unit, title: String? = null, content: @Composable 
 // ---------------------------------------------------------------- 浮出菜单
 
 /**
- * 长按 / 下拉浮出来的那张小面板。
- *
- * ☠ **不用 M3 的 `DropdownMenu`**:它是 Material 自己的方盘 + 一条平淡的 fade,
- *   夹在这一套玻璃面里像贴上去的另一款应用(用户 2026-09-07 原话:
- *   「太丑了,没有做适配软件的 UI 和动效」)。
- * ★ 从**锚点那一角**长出来 —— 菜单的来处就是手指刚碰过的地方。
+ * 浮出菜单（移植 Lucian #038 Right-click context menu）：
+ * 从锚点角落以 400ms `--ux-spring` 弹性绽放，保留优雅圆角阴影与高对比边框。
  */
 @Composable
 fun LpMenu(
@@ -818,32 +935,32 @@ fun LpMenu(
         var shown by remember { mutableStateOf(false) }
         androidx.compose.runtime.LaunchedEffect(Unit) { shown = true }
         val sc by androidx.compose.animation.core.animateFloatAsState(
-            if (shown) 1f else .88f, lpTween(T.T5, LpEasing.emphasizedDecelerate), label = "menuZ")
+            if (shown) 1f else .85f, lpTween(400, LpEasing.uxSpring), label = "menuZ")
         val op by androidx.compose.animation.core.animateFloatAsState(
-            if (shown) 1f else 0f, lpTween(T.T4), label = "menuA")
+            if (shown) 1f else 0f, lpTween(150, LpEasing.uxEase), label = "menuA")
         val origin = androidx.compose.ui.graphics.TransformOrigin(
             if (alignment == Alignment.TopEnd || alignment == Alignment.BottomEnd) 1f else 0f,
             if (alignment == Alignment.BottomStart || alignment == Alignment.BottomEnd) 1f else 0f,
         )
-        val menuShape = RoundedCornerShape(14.dp)
+        val menuShape = RoundedCornerShape(16.dp)
         val c = Lp.colors
         Column(
             Modifier
                 .graphicsLayer { scaleX = sc; scaleY = sc; alpha = op; transformOrigin = origin }
-                .widthIn(min = 156.dp, max = 260.dp)
+                .widthIn(min = 164.dp, max = 268.dp)
                 .heightIn(max = 420.dp)
-                .shadow(12.dp, menuShape, ambientColor = Color.Black.copy(alpha = 0.22f), spotColor = Color.Black.copy(alpha = 0.24f))
+                .shadow(18.dp, menuShape, ambientColor = Color.Black.copy(alpha = 0.26f), spotColor = Color.Black.copy(alpha = 0.28f))
                 .clip(menuShape)
                 .background(c.s1)
-                .border(Dim.hairline, c.line, menuShape)
+                .border(Dim.hairline, c.line2, menuShape)
                 .verticalScroll(androidx.compose.foundation.rememberScrollState())
-                .padding(vertical = Sp.x6),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             content = content,
         )
     }
 }
 
-/** 菜单里的一行。两行:上面是名字,下面那行小字是「它到底是哪一个」。 */
+/** 菜单里的一行（#038 选中项柔和圆角底板 + 勾号）。 */
 @Composable
 fun LpMenuItem(
     label: String,
@@ -854,10 +971,13 @@ fun LpMenuItem(
     leading: (@Composable () -> Unit)? = null,
 ) {
     val c = Lp.colors
+    val rowShape = RoundedCornerShape(10.dp)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 40.dp)
+            .clip(rowShape)
+            .background(if (selected) c.accDim else Color.Transparent)
             .pressable(onClick)
-            .padding(horizontal = Sp.x12, vertical = Sp.x2),
+            .padding(horizontal = Sp.x10, vertical = Sp.x4),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) {
@@ -867,7 +987,9 @@ fun LpMenuItem(
         Column(Modifier.weight(1f)) {
             Text(
                 label, color = when { danger -> c.bad; selected -> c.acc; else -> c.fg },
-                fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontSize = 14.sp,
+                fontWeight = if (selected || danger) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             if (sub != null) Dim3(sub, Modifier.padding(top = 1.dp))
         }

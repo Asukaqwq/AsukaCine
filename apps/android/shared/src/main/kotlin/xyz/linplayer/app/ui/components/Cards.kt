@@ -73,6 +73,7 @@ fun NetImage(
     m: Modifier = Modifier,
     corner: androidx.compose.ui.unit.Dp = R.md,
     scale: ContentScale = ContentScale.Crop,
+    alignment: Alignment = Alignment.Center,
 ) {
     if (url.isNullOrEmpty()) {
         Box(m.clip(RoundedCornerShape(corner)).background(Lp.colors.s3))
@@ -118,6 +119,7 @@ fun NetImage(
         }
         androidx.compose.foundation.Image(
             painter = painter, contentDescription = desc, contentScale = scale,
+            alignment = alignment,
             modifier = Modifier.fillMaxSize().graphicsLayer {
                 this.alpha = if (fromMemCache) 1f else animAlpha.value
             },

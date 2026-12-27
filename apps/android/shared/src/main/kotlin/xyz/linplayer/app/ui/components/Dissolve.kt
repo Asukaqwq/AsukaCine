@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -304,6 +305,7 @@ fun IconAction(
  * ★ 尺寸 44dp【用户定 2026-09-07:「顶部的三个按钮都太小了」】。
  *   36dp 已经低于安卓的 48dp 命中区建议,而它还浮在一张大图上 —— 视觉上更小。
  */
+// Lucian UX/UI Prompt #001 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#001
 @Composable
 fun GlassIcon(
     icon: ImageVector,
@@ -311,16 +313,27 @@ fun GlassIcon(
     m: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    // 统一轻盈悬浮圆钮材质：深色模式半透黑玻璃 + 白图标，浅色模式清透白玻璃 + 深墨图标
+    // 统一轻盈悬浮液态玻璃圆钮：深色模式烟黑高光玻璃，浅色模式清透白玻璃 + 顶部柔光弧
     val c = Lp.colors
     val shape = RoundedCornerShape(R.pill)
-    val bg = if (c.isDark) Color.Black.copy(alpha = .28f) else Color.White.copy(alpha = .78f)
-    val borderColor = if (c.isDark) Color.White.copy(alpha = .22f) else Color.Black.copy(alpha = .10f)
+    val bg = if (c.isDark) Color.Black.copy(alpha = .32f) else Color.White.copy(alpha = .82f)
+    val borderColor = if (c.isDark) Color.White.copy(alpha = .24f) else Color.Black.copy(alpha = .11f)
+    val sheen = Brush.verticalGradient(
+        0f to Color.White.copy(alpha = if (c.isDark) .18f else .52f),
+        0.55f to Color.Transparent,
+    )
     val iconTint = if (c.isDark) Color.White else c.fg
     Box(
         m.size(38.dp)
+            .shadow(
+                elevation = if (c.isDark) 8.dp else 6.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = if (c.isDark) 0.35f else 0.14f),
+                spotColor = Color.Black.copy(alpha = if (c.isDark) 0.42f else 0.16f),
+            )
             .clip(shape)
             .background(bg)
+            .background(sheen)
             .border(Dim.hairline, borderColor, shape)
             .pressable(onClick),
         contentAlignment = Alignment.Center,

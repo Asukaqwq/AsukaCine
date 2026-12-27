@@ -88,6 +88,7 @@ component SidebarNavItem inherits Rectangle {
     in property <bool> compact: false;
     in property <bool> immersive: false;
     callback clicked();
+    callback hovered(bool, string, length);
 
     property <length> pill-h: root.compact ? 32px : 36px;
     property <length> ind-h: root.active ? (root.compact ? 16px : 18px) : 0px;
@@ -181,6 +182,9 @@ component SidebarNavItem inherits Rectangle {
 
     ta := TouchArea {
         mouse-cursor: pointer;
+        changed has-hover => {
+            root.hovered(self.has-hover, root.label, root.absolute-position.y + root.height / 2);
+        }
         clicked => { root.clicked(); }
     }
 }
@@ -202,17 +206,17 @@ export component MainWindow inherits Window {
     in-out property <bool> nav-anim-flip: false;
     in-out property <int> nav-anim-dir: 0; // 1 = 推入打开, -1 = 返回弹出, 0 = 同级切页
     private property <float> nav-raw: root.nav-anim-flip ? 1.0 : 0.0;
-    animate nav-raw { duration: 240ms; easing: linear; }
+    animate nav-raw { duration: 260ms; easing: linear; }
     private property <float> nav-p: root.nav-anim-flip ? root.nav-raw : (1.0 - root.nav-raw);
     private property <float> nav-inv: 1.0 - root.nav-p;
     private property <float> nav-ease: 1.0 - root.nav-inv * root.nav-inv * root.nav-inv * root.nav-inv;
     private property <bool> nav-animating: !root.playing-active && root.nav-p < 0.999;
     private property <length> page-shift-x: !root.nav-animating ? 0px
-        : (root.nav-anim-dir == 1 ? (1.0 - root.nav-ease) * 34px
-        : (root.nav-anim-dir == -1 ? -(1.0 - root.nav-ease) * 28px : 0px));
+        : (root.nav-anim-dir == 1 ? (1.0 - root.nav-ease) * 32px
+        : (root.nav-anim-dir == -1 ? -(1.0 - root.nav-ease) * 26px : 0px));
     private property <length> page-shift-y: (!root.nav-animating || root.nav-anim-dir != 0) ? 0px
-        : (1.0 - root.nav-ease) * 14px;
-    private property <float> page-fade: root.nav-animating ? (0.14 + 0.86 * root.nav-ease) : 1.0;
+        : (1.0 - root.nav-ease) * 12px;
+    private property <float> page-fade: root.nav-animating ? (0.18 + 0.82 * root.nav-ease) : 1.0;
     in-out property <bool> dark-theme: true;
     in-out property <string> theme-preset: "hills-dark";
     in-out property <bool> is-maximized: false;
@@ -228,6 +232,9 @@ export component MainWindow inherits Window {
     in-out property <bool> update-available-badge: false;
     private property <bool> server-menu-open: false;
     private property <int> server-menu-hover-idx: -1;
+    private property <bool> rail-tip-open: false;
+    private property <string> rail-tip-label: "";
+    private property <length> rail-tip-y: 80px;
     in-out property <bool> sidebar-collapsed: false;
     // Lucian UX/UI Prompt #417 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#417
     // 设置页自动切为极窄图标轨（参考图清爽三栏：56px 图标轨 | 232px 设置导航 | 宽敞内容区）
@@ -628,6 +635,7 @@ export component MainWindow inherits Window {
     in-out property <string> pref-downloads-dir: "";
     in-out property <string> pref-system-cache-size: "0 KB";
     in-out property <string> pref-shortcut-status: "";
+    in-out property <string> pref-actor-avatar-source: "";
 
     in-out property <string> pref-update-channel: "stable";
     in-out property <bool> pref-update-auto: true;
@@ -946,6 +954,7 @@ export component MainWindow inherits Window {
     callback clear-system-cache();
     callback open-data-dir();
     callback fix-desktop-shortcut();
+    callback save-actor-avatar-source(string);
     callback save-update-settings(string, bool, string);
     callback check-update();
     callback download-install-update();
@@ -1043,6 +1052,19 @@ export component MainWindow inherits Window {
             clip: !root.playing-active;
             background: root.immersive-top ? transparent : Theme.canvas-bg;
             border-width: 0px;
+
+            // 次级页面顶部极柔同色系影院氛围漫射（与首页封面主色呼应，切页不突兀割裂）
+            if !root.playing-active && !root.immersive-top && root.has-server && root.home-hero.has-backdrop: Rectangle {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 220px;
+                background: @linear-gradient(
+                    180deg,
+                    (Theme.dark ? root.home-hero-tone.with-alpha(0.30) : root.home-hero-tone-light.with-alpha(0.46)) 0%,
+                    transparent 100%
+                );
+            }
 
             // 页面切换过渡舞台（打开右滑推入 / 返回左滑退回 / 同级轻浮淡入，静止态 opacity=1.0 零 FBO 开销）
             Rectangle {
@@ -1710,6 +1732,7 @@ export component MainWindow inherits Window {
                 downloads-dir: root.pref-downloads-dir;
                 system-cache-size: root.pref-system-cache-size;
                 shortcut-status: root.pref-shortcut-status;
+                actor-avatar-source <=> root.pref-actor-avatar-source;
                 update-channel: root.pref-update-channel;
                 update-auto: root.pref-update-auto;
                 update-proxy <=> root.pref-update-proxy;
@@ -1782,6 +1805,7 @@ export component MainWindow inherits Window {
                 clear-system-cache => { root.clear-system-cache(); }
                 open-data-dir => { root.open-data-dir(); }
                 fix-desktop-shortcut => { root.fix-desktop-shortcut(); }
+                save-actor-avatar-source(v) => { root.save-actor-avatar-source(v); }
                 save-update-settings(c, a, p) => { root.save-update-settings(c, a, p); }
                 check-update => { root.check-update(); }
                 download-install-update => { root.download-install-update(); }
@@ -1895,9 +1919,9 @@ export component MainWindow inherits Window {
                     padding-right: 8px;
                     spacing: 3px;
 
-                    if root.is-file-browse: SidebarNavItem { label: "网盘文件"; icon: @image-url("icons/folder.svg"); active: root.current-route == "browse"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("browse"); } }
-                    if !root.is-file-browse: SidebarNavItem { label: "首页"; icon: @image-url("icons/home.svg"); active: root.current-route == "home"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("home"); } }
-                    if !root.is-file-browse: SidebarNavItem { label: "媒体库"; icon: @image-url("icons/library.svg"); active: root.current-route == "library" && root.library-active-view == ""; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("library"); } }
+                    if root.is-file-browse: SidebarNavItem { label: "网盘文件"; icon: @image-url("icons/folder.svg"); active: root.current-route == "browse"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("browse"); } }
+                    if !root.is-file-browse: SidebarNavItem { label: "首页"; icon: @image-url("icons/home.svg"); active: root.current-route == "home"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("home"); } }
+                    if !root.is-file-browse: SidebarNavItem { label: "媒体库"; icon: @image-url("icons/library.svg"); active: root.current-route == "library" && root.library-active-view == ""; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("library"); } }
                     if !root.is-file-browse && !root.eff-collapsed && root.library-visible-views.length > 0: VerticalLayout {
                         spacing: 2px;
                         for lv[idx] in root.library-visible-views: VerticalLayout {
@@ -1908,17 +1932,17 @@ export component MainWindow inherits Window {
                                 active: root.current-route == "library" && root.library-active-view == lv.id;
                                 collapsed: false;
                                 immersive: root.ambient-chrome-active;
-                                clicked => { root.server-menu-open = false; root.open-library-from-home(lv.id); }
+                                clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.open-library-from-home(lv.id); }
                             }
                         }
                     }
                     if !root.is-file-browse: Rectangle { height: 6px; background: transparent; }
-                    if !root.is-file-browse: SidebarNavItem { label: "探索"; icon: @image-url("icons/fire.svg"); active: root.current-route == "discover"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("discover"); } }
-                    if !root.is-file-browse: SidebarNavItem { label: "收藏"; icon: @image-url("icons/heart.svg"); active: root.current-route == "favorites"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("favorites"); } }
-                    if !root.is-file-browse: SidebarNavItem { label: "日历"; icon: @image-url("icons/list.svg"); active: root.current-route == "calendar"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("calendar"); } }
-                    SidebarNavItem { label: "聚合"; icon: @image-url("icons/layers.svg"); active: root.current-route == "aggregate"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("aggregate"); } }
-                    SidebarNavItem { label: "下载"; icon: @image-url("icons/download.svg"); active: root.current-route == "downloads"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("downloads"); } }
-                    if root.is-uhd-server: SidebarNavItem { label: "UHD"; icon: @image-url("icons/sparkles.svg"); active: root.current-route == "uhd"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("uhd"); } }
+                    if !root.is-file-browse: SidebarNavItem { label: "探索"; icon: @image-url("icons/fire.svg"); active: root.current-route == "discover"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("discover"); } }
+                    if !root.is-file-browse: SidebarNavItem { label: "收藏"; icon: @image-url("icons/heart.svg"); active: root.current-route == "favorites"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("favorites"); } }
+                    if !root.is-file-browse: SidebarNavItem { label: "日历"; icon: @image-url("icons/list.svg"); active: root.current-route == "calendar"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("calendar"); } }
+                    SidebarNavItem { label: "聚合"; icon: @image-url("icons/layers.svg"); active: root.current-route == "aggregate"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("aggregate"); } }
+                    SidebarNavItem { label: "下载"; icon: @image-url("icons/download.svg"); active: root.current-route == "downloads"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("downloads"); } }
+                    if root.is-uhd-server: SidebarNavItem { label: "UHD"; icon: @image-url("icons/sparkles.svg"); active: root.current-route == "uhd"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("uhd"); } }
                 }
             }
 
@@ -1946,22 +1970,57 @@ export component MainWindow inherits Window {
                     collapsed: root.eff-collapsed;
                     immersive: root.ambient-chrome-active;
                     badge-dot: root.update-available-badge;
-                    clicked => { root.server-menu-open = false; root.navigate("settings"); }
+                    hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } }
+                    clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("settings"); }
                 }
 
                 SidebarNavItem {
-                    label: "收起导航";
+                    label: root.eff-collapsed ? "展开导航" : "收起导航";
                     icon: root.eff-collapsed ? @image-url("icons/chevron-right.svg") : @image-url("icons/chevron-left.svg");
                     active: false;
                     collapsed: root.eff-collapsed;
                     immersive: root.ambient-chrome-active;
+                    hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } }
                     clicked => {
+                        root.rail-tip-open = false;
                         if root.current-route != "settings" {
                             root.sidebar-collapsed = !root.sidebar-collapsed;
                             root.set-sidebar-collapsed(root.sidebar-collapsed);
                         }
                     }
                 }
+            }
+        }
+
+        // Lucian UX/UI Prompt #437 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#437
+        // 收起态图标轨滑移提示气泡（沿侧栏平滑弹簧滑移，420ms cubic-bezier(0.3,1.35,0.5,1)）
+        if root.eff-collapsed && !root.playing-active: Rectangle {
+            x: root.rail-tip-open ? root.sidebar-w + 10px : root.sidebar-w + 3px;
+            y: clamp(root.rail-tip-y - 16px, Theme.topbar-h + 4px, max(Theme.topbar-h + 4px, root.height - 40px));
+            width: rail-tip-txt.preferred-width + 22px;
+            height: 32px;
+            border-radius: 9px;
+            background: Theme.dark ? #23242D : #16151B;
+            border-width: 1px;
+            border-color: Theme.dark ? #FFFFFF22 : #FFFFFF18;
+            drop-shadow-blur: 18px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: #00000048;
+            opacity: root.rail-tip-open && root.rail-tip-label != "" ? 1.0 : 0.0;
+            visible: self.opacity > 0.01;
+            animate y { duration: 420ms; easing: cubic-bezier(0.3, 1.35, 0.5, 1); }
+            animate x { duration: 360ms; easing: cubic-bezier(0.3, 1.6, 0.5, 1); }
+            animate opacity { duration: 150ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+            rail-tip-txt := Text {
+                text: root.rail-tip-label;
+                color: #F5F5F7;
+                font-size: 12.5px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                width: 100%;
+                height: 100%;
             }
         }
 

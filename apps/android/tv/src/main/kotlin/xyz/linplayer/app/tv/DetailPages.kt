@@ -710,7 +710,8 @@ private fun SeriesBody(id: String, d: JsonObject, overlay: Overlay, scope: Corou
 
 internal fun peopleOf(d: JsonObject?): List<Person> = d?.get("people").arr().mapNotNull {
     val p = it.obj() ?: return@mapNotNull null
-    Person(p.str("id") ?: return@mapNotNull null, p.str("name") ?: "", p.str("photo_url")?.takeIf { s -> s.isNotBlank() })
+    val img = p.str("image_url")?.takeIf { s -> s.isNotBlank() } ?: p.str("photo_url")?.takeIf { s -> s.isNotBlank() }
+    Person(p.str("id") ?: return@mapNotNull null, p.str("name") ?: "", img)
 }
 
 /**

@@ -2077,6 +2077,10 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
+        main_ui.on_save_actor_avatar_source(move |v| settings::save_actor_avatar_source(&c, v.into()));
+    }
+    {
+        let c = ctx.clone();
         main_ui.on_save_update_settings(move |ch, auto, px| {
             settings::save_update_settings(&c, ch.into(), auto, px.into());
         });

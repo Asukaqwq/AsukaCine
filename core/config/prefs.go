@@ -280,6 +280,12 @@ type Prefs struct {
 	//   而这类公共代理今天能用明天就 404,写死几个等于把用户锁死在坏掉的那几个上。
 	UpdateProxy string `json:"update_proxy"`
 
+	// ActorAvatarSource 自定义演员头像兜底源（空 = 关闭）。
+	// 支持 NAS 轻量静态 HTTP 基址（如 http://192.168.1.10:8099，自动兼容可选 index.json 与 <演员名>.jpg）、
+	// 直接指向 index.json、含 {name} 占位符的 URL 模板，或本机/SMB 挂载目录（自动扫描 .actors/）。
+	// 仅在 Emby/极影视缺少 PrimaryImageTag 或主图返回 404/空图时回退使用。
+	ActorAvatarSource string `json:"actor_avatar_source"`
+
 	// IconSourcesExtra 用户自己加的图标源,和编译期注入的那几条**并存**
 	// 【用户定 2026-09-12:「然后允许用户自己添加网络源」】。
 	//

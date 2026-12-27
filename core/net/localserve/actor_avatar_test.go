@@ -1,0 +1,159 @@
+package localserve
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// tinyPNG 合法的 1×1 PNG 字节，用于校验 isLikelyImage 与缓存路径。
+var tinyPNG = []byte{
+	0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+	0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+	0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+	0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+	0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+	0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+	0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+	0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+	0x42, 0x60, 0x82,
+}
+
+// tinyJPEG 合法的最小 JPEG 头部字节，用于区分主图与兜底图来源。
+var tinyJPEG = append([]byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01, 0x01}, make([]byte, 24)...)
+
+func getProxied(t *testing.T, srv *Server, rawSrc string) (*http.Response, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, srv.BaseURL()+"/img?src="+url.QueryEscape(rawSrc)+"&h=180", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-LP-Token", srv.Token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	return resp, b
+}
+
+func TestActorAvatar_PrimaryFirstAndFallbackOn404OrMissingTag(t *testing.T) {
+	embyHits := 0
+	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		embyHits++
+		switch r.URL.Path {
+		case "/Items/tmdb-ok/Images/Primary":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(tinyJPEG)
+		case "/Items/zspace-404/Images/Primary":
+			http.NotFound(w, r)
+		case "/Items/zspace-json/Images/Primary":
+			// 模拟极影视偶尔 200 但返回非图片 JSON
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"code":404,"msg":"no image"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer embySrv.Close()
+
+	nasHits := 0
+	nasSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nasHits++
+		switch r.URL.Path {
+		case "/index.json":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"楪カレン": "SSIS-001/.actors/楪カレン.jpg",
+			})
+		case "/SSIS-001/.actors/楪カレン.jpg", "/橘メアリー.jpg":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(tinyPNG)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer nasSrv.Close()
+
+	srv, err := Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	srv.MinFetchInterval = 0
+	srv.Allow(embySrv.URL, http.Header{"X-Emby-Token": {"tok"}})
+	srv.SetActorAvatarSource(nasSrv.URL)
+
+	// 1) Emby 主图存在 → 优先返回 Emby 主图，不打 NAS
+	src1 := BuildActorAvatarURL("楪カレン", embySrv.URL+"/Items/tmdb-ok/Images/Primary?quality=90&tag=t1")
+	resp, b := getProxied(t, srv, src1)
+	if resp.StatusCode != 200 || len(b) < 4 || b[0] != 0xFF || b[1] != 0xD8 {
+		t.Fatalf("expected Emby primary JPEG, got status=%d len=%d", resp.StatusCode, len(b))
+	}
+	if nasHits != 0 {
+		t.Fatalf("expected 0 NAS hits when Emby primary succeeded, got %d", nasHits)
+	}
+
+	// 2) Emby 主图返回 404 → 自动按 index.json 兜底返回 NAS 头像
+	src2 := BuildActorAvatarURL("楪カレン", embySrv.URL+"/Items/zspace-404/Images/Primary?quality=90&tag=bad")
+	resp, b = getProxied(t, srv, src2)
+	if resp.StatusCode != 200 || len(b) < 4 || b[0] != 0x89 || b[1] != 0x50 {
+		t.Fatalf("expected NAS PNG fallback on 404, got status=%d len=%d", resp.StatusCode, len(b))
+	}
+
+	// 3) Emby 返回 200 + 非图片 JSON → 识别非图片并自动兜底 NAS 直拼文件名（橘メアリー.jpg）
+	src3 := BuildActorAvatarURL("橘メアリー", embySrv.URL+"/Items/zspace-json/Images/Primary?quality=90&tag=bad2")
+	resp, b = getProxied(t, srv, src3)
+	if resp.StatusCode != 200 || len(b) < 4 || b[0] != 0x89 || b[1] != 0x50 {
+		t.Fatalf("expected NAS PNG fallback on non-image 200, got status=%d len=%d", resp.StatusCode, len(b))
+	}
+
+	// 4) 无 PrimaryImageTag（primary 为空）→ 直接命中缓存/NAS，不再打 Emby
+	beforeEmby := embyHits
+	src4 := BuildActorAvatarURL("楪カレン", "")
+	resp, b = getProxied(t, srv, src4)
+	if resp.StatusCode != 200 || resp.Header.Get("X-LP-Cache") != "hit" {
+		t.Fatalf("expected cached fallback hit, got status=%d cache=%q", resp.StatusCode, resp.Header.Get("X-LP-Cache"))
+	}
+	if embyHits != beforeEmby {
+		t.Fatalf("expected 0 extra Emby hits when primary is empty, got +%d", embyHits-beforeEmby)
+	}
+}
+
+func TestActorAvatar_LocalDotActorsDirectory(t *testing.T) {
+	tmp := t.TempDir()
+	actorsDir := filepath.Join(tmp, "SNOS-334", ".actors")
+	if err := os.MkdirAll(actorsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(actorsDir, "瀬戸環奈.jpg"), tinyPNG, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 同目录 poster.jpg 不应被误当演员头像
+	if err := os.WriteFile(filepath.Join(tmp, "SNOS-334", "poster.jpg"), tinyJPEG, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	srv.SetActorAvatarSource(tmp)
+
+	resp, b := getProxied(t, srv, BuildActorAvatarURL("瀬戸環奈", ""))
+	if resp.StatusCode != 200 || len(b) != len(tinyPNG) {
+		t.Fatalf("expected local .actors PNG, got status=%d len=%d", resp.StatusCode, len(b))
+	}
+
+	respPoster, _ := getProxied(t, srv, BuildActorAvatarURL("poster", ""))
+	if respPoster.StatusCode != 404 {
+		t.Fatalf("expected poster.jpg outside .actors to be ignored (404), got %d", respPoster.StatusCode)
+	}
+}

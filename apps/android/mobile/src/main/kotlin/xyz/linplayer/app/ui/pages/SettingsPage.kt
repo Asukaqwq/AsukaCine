@@ -1569,12 +1569,18 @@ private fun StoragePanel() {
     val scope = rememberCoroutineScope()
     var paths by remember { mutableStateOf<String?>(null) }
     var size by remember { mutableStateOf<String?>(null) }
+    var actorAvatarSrc by remember { mutableStateOf("") }
+    var editActorAvatar by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         // 同一面板里的多个请求**必须并发**:串行 await 会把后端本身的卡放大 N 倍
         launch { paths = runCatching { app.call("system.dataPaths") }.getOrNull().obj().str("root") }
         launch {
             size = runCatching { app.call("system.cacheSize") }.getOrNull().obj()
                 .long("bytes")?.let { "%.1f MB".format(it / 1024.0 / 1024.0) }
+        }
+        launch {
+            actorAvatarSrc = runCatching { app.call("prefs.getPrefs") }.getOrNull().obj()
+                .str("actor_avatar_source").orEmpty()
         }
     }
     /* 导出日志。**必须让用户自己挑位置** —— 上一版写进应用私有目录然后弹一句
@@ -1619,6 +1625,44 @@ private fun StoragePanel() {
                     .onFailure { app.report(it) }
             }
         })
+        Hairline()
+        LpCell(
+            "演员头像兜底源",
+            value = if (actorAvatarSrc.isBlank()) "未配置" else "已启用",
+            sub = actorAvatarSrc.ifBlank { "极影视/Emby 缺头像或 404 时按演员名回退到 NAS 静态服务" },
+            onClick = { editActorAvatar = true },
+        )
+    }
+
+    if (editActorAvatar) {
+        var draft by remember(actorAvatarSrc) { mutableStateOf(actorAvatarSrc) }
+        LpDialog({ editActorAvatar = false }, "演员头像兜底源") {
+            LpField(draft, { draft = it }, "如 http://192.168.1.10:8099（支持 index.json）")
+            Spacer(Modifier.height(Sp.x8))
+            Dim3("优先使用 Emby / 极影视原主图；无图或 404 时按演员名自动回退并本地缓存，留空则关闭。")
+            Spacer(Modifier.height(Sp.x16))
+            Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                LpButton("清空", {
+                    draft = ""
+                }, Modifier.weight(1f), BtnKind.Secondary)
+                LpButton("保存", {
+                    val trimmed = draft.trim()
+                    scope.launch {
+                        runCatching { app.call("prefs.setPrefs", args("actor_avatar_source" to trimmed)) }
+                            .onSuccess {
+                                actorAvatarSrc = trimmed
+                                editActorAvatar = false
+                                xyz.linplayer.app.data.MetaCache.clearAll()
+                                app.toast(
+                                    if (trimmed.isEmpty()) "已关闭演员头像兜底源" else "演员头像兜底源已保存",
+                                    ToastKind.Ok,
+                                )
+                            }
+                            .onFailure { app.report(it) }
+                    }
+                }, Modifier.weight(1f))
+            }
+        }
     }
 }
 

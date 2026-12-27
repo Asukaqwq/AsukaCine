@@ -154,53 +154,83 @@ export component BrowsePage inherits Rectangle {
                 }
             }
 
-            // ── 面包屑路径条 ───────────────────────────────────────────
+            // Lucian UX/UI Prompt #415 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#415
+            // ── 面包屑路径胶囊轨（移植 #415 Breadcrumb：磨砂托盘 + 柔光路径药丸 + 箭头分隔） ──
             HorizontalLayout {
-                spacing: 6px;
+                spacing: 10px;
                 alignment: start;
 
                 if root.crumbs.length > 1 || root.active-search-query != "": GlassButton {
-                    label: "← 返回上级";
-                    btn-height: 30px;
+                    label: "返回上级";
+                    icon: @image-url("../icons/back.svg");
+                    has-icon: true;
+                    pill: true;
+                    btn-height: 36px;
                     clicked => { root.go-up(); }
                 }
 
-                for c[idx] in root.crumbs: HorizontalLayout {
-                    spacing: 6px;
-                    alignment: start;
+                Rectangle {
+                    height: 40px;
+                    width: bc-row.preferred-width;
+                    border-radius: 13px;
+                    background: Theme.surface-card;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    drop-shadow-blur: 14px;
+                    drop-shadow-offset-y: 4px;
+                    drop-shadow-color: Theme.shadow-card;
 
-                    if idx > 0: Text {
-                        text: "/";
-                        color: Theme.text-muted;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                    }
+                    bc-row := HorizontalLayout {
+                        padding-left: 7px;
+                        padding-right: 9px;
+                        spacing: 2px;
+                        alignment: start;
 
-                    Rectangle {
-                        width: crumb-txt.preferred-width + 18px;
-                        height: 30px;
-                        border-radius: 8px;
-                        background: idx == root.crumbs.length - 1 && root.active-search-query == ""
-                            ? (Theme.dark ? #FFFFFF16 : #00000010)
-                            : (crumb-ta.has-hover ? (Theme.dark ? #FFFFFF10 : #0000000A) : transparent);
-                        animate background { duration: 120ms; }
+                        for c[idx] in root.crumbs: HorizontalLayout {
+                            spacing: 2px;
+                            alignment: start;
 
-                        crumb-txt := Text {
-                            text: c.label;
-                            color: idx == root.crumbs.length - 1 && root.active-search-query == ""
-                                ? Theme.text
-                                : Theme.text-secondary;
-                            font-size: 12.5px;
-                            font-weight: idx == root.crumbs.length - 1 ? 600 : 500;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                            width: 100%;
-                            height: 100%;
-                        }
+                            if idx > 0: VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: @image-url("../icons/chevron-right.svg");
+                                    width: 11px;
+                                    height: 11px;
+                                    colorize: Theme.text-muted;
+                                }
+                            }
 
-                        crumb-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.jump-crumb(idx); }
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: crumb-txt.preferred-width + 18px;
+                                    height: 28px;
+                                    border-radius: 9px;
+                                    background: idx == root.crumbs.length - 1 && root.active-search-query == ""
+                                        ? Theme.accent-soft
+                                        : (crumb-ta.has-hover ? Theme.surface-pill-h : transparent);
+                                    animate background { duration: 180ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+                                    crumb-txt := Text {
+                                        text: c.label;
+                                        color: idx == root.crumbs.length - 1 && root.active-search-query == ""
+                                            ? Theme.accent
+                                            : (crumb-ta.has-hover ? Theme.text : Theme.text-secondary);
+                                        font-size: 12.5px;
+                                        font-weight: idx == root.crumbs.length - 1 ? 700 : 500;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        width: 100%;
+                                        height: 100%;
+                                        animate color { duration: 160ms; }
+                                    }
+
+                                    crumb-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.jump-crumb(idx); }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -292,8 +322,17 @@ export component BrowsePage inherits Rectangle {
                         height: 54px;
                         background: row-ta.pressed
                             ? (Theme.dark ? #FFFFFF16 : #00000012)
-                            : (row-ta.has-hover ? (Theme.dark ? #FFFFFF0C : #00000008) : transparent);
-                        animate background { duration: 100ms; }
+                            : (row-ta.has-hover ? (Theme.dark ? #FFFFFF0E : #00000008) : transparent);
+                        animate background { duration: 140ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+                        if row-ta.has-hover: Rectangle {
+                            x: 4px;
+                            y: 13px;
+                            width: 3px;
+                            height: 28px;
+                            border-radius: 1.5px;
+                            background: Theme.accent;
+                        }
 
                         if idx > 0: Rectangle {
                             x: 56px;
@@ -304,10 +343,11 @@ export component BrowsePage inherits Rectangle {
                         }
 
                         HorizontalLayout {
-                            padding-left: 16px;
+                            padding-left: row-ta.has-hover ? 20px : 16px;
                             padding-right: 18px;
                             spacing: 12px;
                             alignment: space-between;
+                            animate padding-left { duration: 220ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
 
                             HorizontalLayout {
                                 horizontal-stretch: 1;

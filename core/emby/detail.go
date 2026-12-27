@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"linplayer/core/net/localserve"
 )
 
 // Person 演职人员。
@@ -252,10 +254,16 @@ func (c *Client) Detail(ctx context.Context, s *Session, itemID string, withChil
 			if r := jstr(p, "Role"); r != "" {
 				role = &r
 			}
-			_, hasImg := p["PrimaryImageTag"].(string)
+			primaryTag := jstr(p, "PrimaryImageTag")
+			hasImg := primaryTag != ""
+			pid := jstr(p, "Id")
+			imgURL := actorFallbackImageURL(s.Server, pid, name, primaryTag)
+			if imgURL != "" {
+				hasImg = true
+			}
 			people = append(people, Person{
-				ID: jstr(p, "Id"), Name: name, Role: role,
-				Type: jstr(p, "Type"), HasPrimary: hasImg,
+				ID: pid, Name: name, Role: role,
+				Type: jstr(p, "Type"), HasPrimary: hasImg, ImageURL: imgURL,
 			})
 		}
 	}
@@ -457,6 +465,26 @@ var (
 	seasonToSeriesMu sync.Mutex
 	seasonToSeries   = map[string]string{}
 )
+
+// actorFallbackImageURL 当用户配置了自定义演员头像兜底源时，构造交由 localserve 代理的
+// 双级回退虚拟地址（Emby PrimaryImageTag 主图优先 → 缺失/404/空图时按演员名回落自定义源）。
+func actorFallbackImageURL(server, personID, name, primaryTag string) string {
+	if strings.TrimSpace(localserve.ActorAvatarSource()) == "" {
+		return ""
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	var primary string
+	if strings.TrimSpace(personID) != "" && strings.TrimSpace(primaryTag) != "" {
+		primary = fmt.Sprintf("%s/Items/%s/Images/Primary?quality=90&tag=%s",
+			strings.TrimRight(server, "/"),
+			url.PathEscape(personID),
+			url.QueryEscape(primaryTag))
+	}
+	return localserve.BuildActorAvatarURL(name, primary)
+}
 
 // Seasons 某剧的季列表。
 //

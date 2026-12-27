@@ -167,8 +167,8 @@ fn format_bitrate(bps: i64) -> String {
     }
 }
 
-fn format_episode_cta(index_label: &str, progress: f32, played: bool) -> String {
-    if progress > 0.01 && !played {
+fn format_episode_cta(index_label: &str, progress: f32, _played: bool) -> String {
+    if progress > 0.01 && progress < 0.995 {
         if !index_label.is_empty() {
             format!("继续播放 · {index_label}")
         } else {
@@ -181,8 +181,8 @@ fn format_episode_cta(index_label: &str, progress: f32, played: bool) -> String 
     }
 }
 
-fn format_episode_sub(resume_secs: f64, played: bool) -> String {
-    if !played && resume_secs > 10.0 {
+fn format_episode_sub(resume_secs: f64, _played: bool) -> String {
+    if resume_secs > 10.0 {
         format!("上次播放到: {}", super::fmt_clock(resume_secs))
     } else {
         String::new()
@@ -193,11 +193,12 @@ fn format_episode_sub(resume_secs: f64, played: bool) -> String {
 fn pick_and_mark_episode(
     eps: &mut [EpisodeDto],
     prefer_id: Option<&str>,
-) -> Option<(String, String, String)> {
+) -> Option<(String, String, String, f32)> {
     let idx = prefer_id
         .filter(|id| !id.is_empty())
         .and_then(|id| eps.iter().position(|e| e.id == id))
         .or_else(|| eps.iter().position(|e| e.progress > 0.01 && !e.played))
+        .or_else(|| eps.iter().position(|e| e.progress > 0.01 && e.progress < 0.995))
         .or_else(|| eps.iter().position(|e| !e.played))
         .or_else(|| if eps.is_empty() { None } else { Some(0) })?;
     for (i, ep) in eps.iter_mut().enumerate() {
@@ -206,7 +207,7 @@ fn pick_and_mark_episode(
     let target = &eps[idx];
     let cta = format_episode_cta(&target.index_label, target.progress, target.played);
     let sub = format_episode_sub(target.resume_secs, target.played);
-    Some((target.id.clone(), cta, sub))
+    Some((target.id.clone(), cta, sub, target.progress))
 }
 
 /// 读取当前详情页真正将要起播的目标条目 ID（剧页为当前选中分集 ID，电影页为影片 ID）。
@@ -476,7 +477,7 @@ fn fetch_detail_cached(ctx: &AppCtx, sess: &crate::core::Session, item_id: &str)
                             0.0
                         };
                         let raw_type = str_field(&fresh, "type_");
-                        let (cta, sub) = if !is_played && resume > 10.0 {
+                        let (cta, sub) = if resume > 10.0 && runtime > resume {
                             (
                                 "继续播放".to_string(),
                                 format!("上次播放到: {}", super::fmt_clock(resume)),
@@ -934,21 +935,22 @@ fn open_internal(
         };
         let (people_dtos, people_urls) = parse_people(d.get("people"), &sess.server);
 
-        let (play_cta, play_sub) = if let Some((_, ref cta, ref sub)) = movie_part_target {
-            (cta.clone(), sub.clone())
+        let (play_cta, play_sub, progress) = if let Some((_, ref cta, ref sub, part_prog)) = movie_part_target {
+            (cta.clone(), sub.clone(), part_prog)
         } else if !uhd_next_label.is_empty() {
-            (uhd_next_label.clone(), String::new())
+            (uhd_next_label.clone(), String::new(), progress)
         } else if resume > 10.0 {
             (
                 "继续播放".to_string(),
                 format!("上次播放到: {}", super::fmt_clock(resume)),
+                progress,
             )
         } else {
-            ("立即播放".to_string(), String::new())
+            ("立即播放".to_string(), String::new(), progress)
         };
         let initial_target_id = movie_part_target
             .as_ref()
-            .map(|(id, _, _)| id.clone())
+            .map(|(id, _, _, _)| id.clone())
             .unwrap_or_else(|| {
                 if !uhd_resume_id.is_empty() {
                     uhd_resume_id.clone()
@@ -1463,10 +1465,11 @@ fn open_internal(
                                 ui.set_detail_episodes(build_prefilled_episodes(prefilled));
                                 ui.set_detail_episodes_total(total as i32);
                                 ui.set_detail_ep_page(safe_page);
-                                if let Some((tid, cta, sub)) = bg_target {
+                                if let Some((tid, cta, sub, prog)) = bg_target {
                                     ui.set_detail_play_target_id(tid.into());
                                     ui.set_detail_play_cta(cta.into());
                                     ui.set_detail_play_sub(sub.into());
+                                    ui.set_detail_progress(prog);
                                 }
                             }
                         }
@@ -1487,7 +1490,7 @@ fn open_internal(
                 .position(|e| e.current)
                 .map(|i| (i / EP_PAGE_SIZE) as i32)
                 .unwrap_or(0);
-            let selected_ep_id = play_target.as_ref().map(|(id, _, _)| id.clone());
+            let selected_ep_id = play_target.as_ref().map(|(id, _, _, _)| id.clone());
             let selected_ep_played = ep_dtos.iter().find(|e| e.current).map(|e| e.played);
             store_detail_episodes(&ctx, ep_dtos, ep_urls);
             let (safe_page, total_eps, slice_gen, prefilled_eps, missing_ep_urls) =
@@ -1501,10 +1504,11 @@ fn open_internal(
                         ui.set_detail_episodes(build_prefilled_episodes(prefilled_eps));
                         ui.set_detail_episodes_total(total_eps as i32);
                         ui.set_detail_ep_page(safe_page);
-                        if let Some((tid, cta, sub)) = play_target {
+                        if let Some((tid, cta, sub, prog)) = play_target {
                             ui.set_detail_play_target_id(tid.into());
                             ui.set_detail_play_cta(cta.into());
                             ui.set_detail_play_sub(sub.into());
+                            ui.set_detail_progress(prog);
                         }
                         if let Some(ep_played) = selected_ep_played {
                             ui.set_detail_is_played(ep_played);
@@ -1629,12 +1633,14 @@ pub fn select_episode(ctx: &AppCtx, ep_id: String) {
         fnm.clear();
     }
     let mut selected_sub = String::new();
+    let mut selected_progress: f32 = 0.0;
     if let Ok(mut all) = ctx.detail_all_episodes.write() {
         for (dto, _) in all.iter_mut() {
             let is_cur = dto.id == ep_id;
             dto.current = is_cur;
             if is_cur {
                 selected_sub = format_episode_sub(dto.resume_secs, dto.played);
+                selected_progress = dto.progress;
             }
         }
     }
@@ -1664,6 +1670,7 @@ pub fn select_episode(ctx: &AppCtx, ep_id: String) {
             }
         }
         ui.set_detail_play_target_id(ep_ui.into());
+        ui.set_detail_progress(selected_progress);
         if !next_cta.is_empty() {
             ui.set_detail_play_cta(next_cta.into());
             ui.set_detail_play_sub(selected_sub.into());
@@ -1727,7 +1734,7 @@ pub fn load_season_episodes(ctx: &AppCtx, season_id: String) {
             .position(|e| e.current)
             .map(|i| (i / EP_PAGE_SIZE) as i32)
             .unwrap_or(0);
-        let selected_ep_id = play_target.as_ref().map(|(id, _, _)| id.clone());
+        let selected_ep_id = play_target.as_ref().map(|(id, _, _, _)| id.clone());
         let selected_ep_played = ep_dtos.iter().find(|e| e.current).map(|e| e.played);
         store_detail_episodes(&ctx, ep_dtos, ep_urls);
         let (safe_page, total_eps, slice_gen, prefilled_eps, missing_ep_urls) =
@@ -1746,10 +1753,11 @@ pub fn load_season_episodes(ctx: &AppCtx, season_id: String) {
                     ui.set_detail_episodes(build_prefilled_episodes(prefilled_eps));
                     ui.set_detail_episodes_total(total_eps as i32);
                     ui.set_detail_ep_page(safe_page);
-                    if let Some((tid, cta, sub)) = play_target {
+                    if let Some((tid, cta, sub, prog)) = play_target {
                         ui.set_detail_play_target_id(tid.into());
                         ui.set_detail_play_cta(cta.into());
                         ui.set_detail_play_sub(sub.into());
+                        ui.set_detail_progress(prog);
                     }
                     if let Some(ep_played) = selected_ep_played {
                         ui.set_detail_is_played(ep_played);
@@ -2073,6 +2081,7 @@ pub fn toggle_played(ctx: &AppCtx) {
                             dto.played = next;
                             if next {
                                 dto.progress = 0.0;
+                                dto.resume_secs = 0.0;
                             }
                         }
                     }
@@ -2083,6 +2092,10 @@ pub fn toggle_played(ctx: &AppCtx) {
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.set_detail_is_played(next);
+                    if next {
+                        ui.set_detail_progress(0.0);
+                        ui.set_detail_play_sub("".into());
+                    }
                     if is_episodic {
                         let model = ui.get_detail_episodes();
                         if let Some(vm) = model.as_any().downcast_ref::<VecModel<EpisodeItemData>>() {
@@ -2100,6 +2113,7 @@ pub fn toggle_played(ctx: &AppCtx) {
                                         );
                                         if row.current {
                                             ui.set_detail_play_cta(cta.into());
+                                            ui.set_detail_progress(row.progress);
                                         }
                                         vm.set_row_data(i, row);
                                     }
@@ -3100,6 +3114,7 @@ pub enum PlaybackUiPatch {
         target_id: String,
         cta: String,
         sub: String,
+        progress: f32,
     },
     Movie {
         item_id: String,
@@ -3161,7 +3176,7 @@ pub fn prepare_playback_sync(
 
     // 1) 原地更新当前详情页内存里的整季分集列表（含切集/连播经过的多集）并计算最新焦点集
     let mut matched_episode_list = false;
-    let mut next_focus: Option<(String, String, String, i32)> = None;
+    let mut next_focus: Option<(String, String, String, f32, i32)> = None;
     let last_upd = sync.updates.last().cloned();
     {
         if let Ok(mut all) = ctx.detail_all_episodes.write() {
@@ -3209,7 +3224,7 @@ pub fn prepare_playback_sync(
                             format_episode_cta(&target.index_label, target.progress, target.played);
                         let play_sub = format_episode_sub(target.resume_secs, target.played);
                         let page = (fidx / EP_PAGE_SIZE) as i32;
-                        next_focus = Some((target.id.clone(), cta, play_sub, page));
+                        next_focus = Some((target.id.clone(), cta, play_sub, target.progress, page));
                     }
                 }
             }
@@ -3217,7 +3232,7 @@ pub fn prepare_playback_sync(
     }
 
     if matched_episode_list {
-        if let Some((tid, cta, sub, target_page)) = next_focus {
+        if let Some((tid, cta, sub, progress, target_page)) = next_focus {
             bind_tracks_to_item(ctx, &tid);
             let (safe_page, total, slice_gen, prefilled, missing) =
                 slice_episode_page(ctx, target_page);
@@ -3232,6 +3247,7 @@ pub fn prepare_playback_sync(
                     target_id: tid,
                     cta,
                     sub,
+                    progress,
                 }),
                 Some(focus_out),
             );
@@ -3283,6 +3299,7 @@ pub fn apply_playback_ui_patch(ui: &crate::MainWindow, ctx: &AppCtx, patch: Play
             target_id,
             cta,
             sub,
+            progress,
         } => {
             let cur_played = prefilled
                 .iter()
@@ -3294,6 +3311,7 @@ pub fn apply_playback_ui_patch(ui: &crate::MainWindow, ctx: &AppCtx, patch: Play
             ui.set_detail_play_target_id(target_id.into());
             ui.set_detail_play_cta(cta.into());
             ui.set_detail_play_sub(sub.into());
+            ui.set_detail_progress(progress);
             if let Some(p) = cur_played {
                 ui.set_detail_is_played(p);
             }
@@ -3379,7 +3397,7 @@ pub fn reconcile_current_after_playback(ctx: &AppCtx, focus_ep_hint: Option<Stri
                     .position(|e| e.current)
                     .map(|i| (i / EP_PAGE_SIZE) as i32)
                     .unwrap_or(0);
-                if let Some((ref tid, _, _)) = play_target {
+                if let Some((ref tid, _, _, _)) = play_target {
                     bind_tracks_to_item(&ctx_bg, tid);
                 }
                 store_detail_episodes(&ctx_bg, ep_dtos, ep_urls);
@@ -3399,10 +3417,11 @@ pub fn reconcile_current_after_playback(ctx: &AppCtx, focus_ep_hint: Option<Stri
                             ui.set_detail_episodes(build_prefilled_episodes(prefilled));
                             ui.set_detail_episodes_total(total as i32);
                             ui.set_detail_ep_page(safe_page);
-                            if let Some((tid, cta, sub)) = play_target {
+                            if let Some((tid, cta, sub, prog)) = play_target {
                                 ui.set_detail_play_target_id(tid.into());
                                 ui.set_detail_play_cta(cta.into());
                                 ui.set_detail_play_sub(sub.into());
+                                ui.set_detail_progress(prog);
                             }
                         }
                     }
@@ -3428,12 +3447,12 @@ pub fn reconcile_current_after_playback(ctx: &AppCtx, focus_ep_hint: Option<Stri
                     .get("resume_secs")
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0);
-                let progress = if runtime > 0.0 && resume > 0.0 && !is_played {
+                let progress = if runtime > 0.0 && resume > 0.0 && resume < runtime {
                     (resume / runtime).clamp(0.0, 1.0) as f32
                 } else {
                     0.0
                 };
-                let (cta, sub) = if !is_played && resume > 10.0 {
+                let (cta, sub) = if resume > 10.0 && runtime > resume {
                     (
                         "继续播放".to_string(),
                         format!("上次播放到: {}", super::fmt_clock(resume)),

@@ -3,6 +3,8 @@ package xyz.linplayer.app
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -226,20 +228,54 @@ private fun MainShell() {
             )
         }
         Box(Modifier.weight(1f).fillMaxSize()) {
+            val motion = xyz.linplayer.app.ui.theme.LocalMotionScale.current
+            fun String?.isTopTab(): Boolean {
+                val r = this ?: return false
+                return r.endsWith(".Home") || r.endsWith(".MediaHub") || r.endsWith(".Favorites") || r.endsWith(".Settings")
+            }
             Box(Modifier.fillMaxSize()) {
                 NavHost(
                 navController = nav,
                 startDestination = Route.Home,
-                // 页面转场:新页从右滑入 + 淡入。**Tab 之间只淡入不位移**(平级没有方向)
+                // 页面转场：同级 Tab 切换只做顺滑柔和交叉淡入；层级推进采用 Lucian --ux-ease 轻位移动深缩放
                 enterTransition = {
-                    slideInHorizontally(tweenI(T.T7, LpEasing.emphasized)) { it / 8 } +
-                        fadeIn(tween(T.T7))
+                    val dur = (320 * motion).toInt().coerceAtLeast(0)
+                    val tabSwitch = initialState.destination.route.isTopTab() && targetState.destination.route.isTopTab()
+                    if (tabSwitch || motion <= 0f) {
+                        fadeIn(tween((200 * motion).toInt().coerceAtLeast(0), LpEasing.uxEase))
+                    } else {
+                        slideInHorizontally(tweenI(dur, LpEasing.uxEase)) { it / 10 } +
+                            scaleIn(tween(dur, LpEasing.uxEase), initialScale = 0.975f) +
+                            fadeIn(tween((240 * motion).toInt().coerceAtLeast(0), LpEasing.uxEase))
+                    }
                 },
-                exitTransition = { fadeOut(tween(T.T4)) },
-                popEnterTransition = { fadeIn(tween(T.T4)) },
+                exitTransition = {
+                    val tabSwitch = initialState.destination.route.isTopTab() && targetState.destination.route.isTopTab()
+                    if (tabSwitch || motion <= 0f) {
+                        fadeOut(tween((160 * motion).toInt().coerceAtLeast(0), LpEasing.uxEase))
+                    } else {
+                        scaleOut(tween((260 * motion).toInt().coerceAtLeast(0), LpEasing.uxEase), targetScale = 0.985f) +
+                            fadeOut(tween((200 * motion).toInt().coerceAtLeast(0), LpEasing.uxEase))
+                    }
+                },
+                popEnterTransition = {
+                    val dur = (260 * motion).toInt().coerceAtLeast(0)
+                    if (motion <= 0f) {
+                        fadeIn(tween(0))
+                    } else {
+                        scaleIn(tween(dur, LpEasing.uxEase), initialScale = 0.985f) +
+                            fadeIn(tween((220 * motion).toInt().coerceAtLeast(0), LpEasing.uxEase))
+                    }
+                },
                 popExitTransition = {
-                    slideOutHorizontally(tweenI(T.T7, LpEasing.emphasized)) { it / 6 } +
-                        fadeOut(tween(T.T5))
+                    val dur = (280 * motion).toInt().coerceAtLeast(0)
+                    if (motion <= 0f) {
+                        fadeOut(tween(0))
+                    } else {
+                        slideOutHorizontally(tweenI(dur, LpEasing.uxEase)) { it / 8 } +
+                            scaleOut(tween(dur, LpEasing.uxEase), targetScale = 0.98f) +
+                            fadeOut(tween((210 * motion).toInt().coerceAtLeast(0), LpEasing.uxEase))
+                    }
                 },
             ) {
                 // 当前是插件数据源或文件浏览源（如夸克网盘）:首页自动切到对应视图

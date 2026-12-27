@@ -62,7 +62,7 @@ pub fn tab_matches(tab_id: i32, query: &str) -> bool {
         4 => "网络 加速 代理 http socks5 多线程 预取 缓存 线程 预加载 预热 片头 cf cloudflare 优选 ip 测速 proxy prefetch preload",
         5 => "同步 账号 跨服 续播 回传 trakt bangumi 番组 观看 记录 历史 恢复 屏蔽 解除 sync history blocked",
         6 => "快捷键 键位 改键 鼠标 手势 冲突 shortcut hotkey mouse",
-        7 => "存储 数据 目录 缓存 清理 快捷方式 备份 导出 导入 口令 搬迁 更新 检查 镜像 诊断 版本 关于 storage cache backup update diagnostics about",
+        7 => "存储 数据 目录 缓存 清理 快捷方式 备份 导出 导入 口令 搬迁 更新 检查 镜像 诊断 版本 关于 演员 头像 兜底 storage cache backup update diagnostics about actor avatar nfo",
         _ => "",
     };
     q.split_whitespace().all(|tok| hay.contains(tok))
@@ -208,6 +208,7 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
         let version_rx = str_field(&prefs, "version_regex");
         let audio_rx = str_field(&prefs, "audio_regex");
         let sub_rx = str_field(&prefs, "sub_regex");
+        let actor_avatar_source = str_field(&prefs, "actor_avatar_source");
 
         // 播放器偏好 + 快捷键表
         let pb = ctx
@@ -415,6 +416,7 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
                 ui.set_settings_core_status(status.into());
                 ui.set_pref_detail_blur(detail_blur);
                 ui.set_pref_calendar_notify(calendar_notify);
+                ui.set_pref_actor_avatar_source(actor_avatar_source.into());
 
                 ui.set_pref_hwdec_mode(hwdec.into());
                 ui.set_pref_video_renderer(video_renderer.into());
@@ -2363,6 +2365,37 @@ pub fn fix_desktop_shortcut(ctx: &AppCtx) {
             refresh_blocked_and_storage(&ctx);
         }
         Err(e) => ctx.toast(e.advice(), true),
+    });
+}
+
+pub fn save_actor_avatar_source(ctx: &AppCtx, raw: String) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+        match ctx
+            .core
+            .prefs_set_prefs(json!({ "actor_avatar_source": trimmed }))
+        {
+            Ok(_) => {
+                // 清理已缓存的详情 JSON 与图片负缓存，重进详情页即可立刻命中新兜底源
+                crate::core::images::clear_memory_cache();
+                crate::core::metacache::clear_all();
+                ctx.clear_caches();
+                let ui_weak = ctx.ui.clone();
+                let saved = trimmed.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_pref_actor_avatar_source(saved.into());
+                    }
+                });
+                if trimmed.is_empty() {
+                    ctx.toast("已关闭自定义演员头像兜底源", false);
+                } else {
+                    ctx.toast("演员头像兜底源已保存，重进影片详情即可生效", false);
+                }
+            }
+            Err(e) => ctx.toast(e.advice(), true),
+        }
     });
 }
 

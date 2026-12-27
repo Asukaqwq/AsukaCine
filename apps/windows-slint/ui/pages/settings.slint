@@ -842,6 +842,7 @@ export component SettingsPage inherits Rectangle {
     in property <string> downloads-dir: "";
     in property <string> system-cache-size: "0 KB";
     in property <string> shortcut-status: "";
+    in-out property <string> actor-avatar-source: "";
     in property <string> update-channel: "stable";
     in property <bool> update-auto: false;
     in-out property <string> update-proxy: "";
@@ -926,6 +927,7 @@ export component SettingsPage inherits Rectangle {
     callback clear-system-cache();
     callback open-data-dir();
     callback fix-desktop-shortcut();
+    callback save-actor-avatar-source(string);
     callback save-update-settings(string, bool, string);
     callback check-update();
     callback download-install-update();
@@ -3789,6 +3791,37 @@ export component SettingsPage inherits Rectangle {
                                 value-text: root.shortcut-status != "" ? root.shortcut-status : "移动绿色包后可一键修复";
                                 divider: false;
                                 SettingActionBtn { label: "创建 / 修复"; btn-height: 34px; clicked => { root.fix-desktop-shortcut(); } }
+                            }
+                        }
+
+                        // 自定义演员头像兜底源（兼容极影视 Emby 端口本地 NFO / .actors 缺头像场景）
+                        SettingsPanel {
+                            title: "演员头像兜底源";
+                            description: "优先使用 Emby / 极影视原主图；缺图或 404 时按演员名回退到 NAS 静态 HTTP（支持可选 index.json）或本机 .actors 目录";
+                            badge: root.actor-avatar-source != "" ? "已启用" : "未配置";
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                CinemaInput {
+                                    text <=> root.actor-avatar-source;
+                                    placeholder: "如 http://192.168.1.10:8099 或 Z:\\Link\\JAV（留空关闭）";
+                                    horizontal-stretch: 1;
+                                    input-height: 36px;
+                                }
+                                SettingActionBtn {
+                                    label: "保存";
+                                    primary: true;
+                                    btn-height: 36px;
+                                    clicked => { root.save-actor-avatar-source(root.actor-avatar-source); }
+                                }
+                                if root.actor-avatar-source != "": SettingActionBtn {
+                                    label: "清空";
+                                    btn-height: 36px;
+                                    clicked => {
+                                        root.actor-avatar-source = "";
+                                        root.save-actor-avatar-source("");
+                                    }
+                                }
                             }
                         }
 

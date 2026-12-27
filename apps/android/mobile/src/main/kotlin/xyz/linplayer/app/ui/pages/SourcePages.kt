@@ -2,6 +2,8 @@ package xyz.linplayer.app.ui.pages
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,7 +41,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -81,13 +86,17 @@ import xyz.linplayer.app.ui.components.LpIconButton
 import xyz.linplayer.app.ui.components.LpMenu
 import xyz.linplayer.app.ui.components.LpMenuItem
 import xyz.linplayer.app.ui.components.LpScaffold
+import xyz.linplayer.app.ui.components.LucianBreadcrumbBar
+import xyz.linplayer.app.ui.components.LucianFilterChip
 import xyz.linplayer.app.ui.components.OptRow
 import xyz.linplayer.app.ui.components.Skeleton
 import xyz.linplayer.app.ui.components.ToneChip
 import xyz.linplayer.app.ui.components.pressable
 import xyz.linplayer.app.ui.components.rememberScrolled
 import xyz.linplayer.app.ui.theme.Dim
+import xyz.linplayer.app.ui.theme.LocalMotionScale
 import xyz.linplayer.app.ui.theme.Lp
+import xyz.linplayer.app.ui.theme.LpEasing
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.LpR as R
 import xyz.linplayer.app.ui.theme.Sp
@@ -371,7 +380,8 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
                     }
                 }
 
-                // 夸克专属默认流模式切换 + 面包屑
+                // 夸克专属默认流模式切换（Lucian #019 对勾弹性滑入筛选胶囊）
+                // Lucian UX/UI Prompt #019 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#019
                 if (isQuark) {
                     Row(
                         Modifier.fillMaxWidth()
@@ -380,68 +390,53 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
                         horizontalArrangement = Arrangement.spacedBy(Sp.x8),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ToneChip("原画多线程", on = qualityPref == "original") {
+                        LucianFilterChip("原画多线程", selected = qualityPref == "original", onClick = {
                             qualityPref = "original"
                             SourceProgressStore.setQualityPref(ctx, "original")
                             app.toast("默认优先原画多线程预取", ToastKind.Info)
-                        }
-                        ToneChip("云端转码优先", on = qualityPref == "transcode") {
+                        })
+                        LucianFilterChip("云端转码优先", selected = qualityPref == "transcode", onClick = {
                             qualityPref = "transcode"
                             SourceProgressStore.setQualityPref(ctx, "transcode")
                             app.toast("默认优先云端转码流（起播快）", ToastKind.Info)
-                        }
+                        })
                     }
                 }
 
-                // 面包屑路径条
+                // 面包屑路径条（Lucian #415 磨砂路径托盘 + 柔光当前页胶囊）
+                // Lucian UX/UI Prompt #415 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#415
                 Row(
                     Modifier.fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = Sp.x16, vertical = Sp.x6),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Sp.x6),
+                    horizontalArrangement = Arrangement.spacedBy(Sp.x8),
                 ) {
                     if (canGoUp) {
                         Box(
                             Modifier.clip(RoundedCornerShape(R.pill))
-                                .background(c.fg.copy(alpha = 0.08f))
+                                .background(c.s2)
+                                .border(Dim.hairline, c.line, RoundedCornerShape(R.pill))
                                 .pressable(goUp)
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
                         ) {
                             Text("← 上级", color = c.fg, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         }
                     }
-                    stack.forEachIndexed { idx, (_, label) ->
-                        if (idx > 0) Text("/", color = c.fg3, fontSize = 12.sp)
-                        val isLast = idx == stack.lastIndex && activeSearch.isBlank()
-                        Box(
-                            Modifier.clip(RoundedCornerShape(8.dp))
-                                .background(if (isLast) c.fg.copy(alpha = 0.10f) else Color.Transparent)
-                                .pressable({
-                                    activeSearch = ""
-                                    searchInput = ""
-                                    stack = stack.take(idx + 1)
-                                })
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        ) {
-                            Text(
-                                label,
-                                color = if (isLast) c.fg else c.fg2,
-                                fontSize = 12.5.sp,
-                                fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                            )
-                        }
+                    val crumbLabels = remember(stack, activeSearch) {
+                        val base = stack.map { it.second }
+                        if (activeSearch.isNotBlank()) base + "搜索「$activeSearch」" else base
                     }
-                    if (activeSearch.isNotBlank()) {
-                        Text("/", color = c.fg3, fontSize = 12.sp)
-                        Text(
-                            "搜索「$activeSearch」",
-                            color = c.acc,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
+                    LucianBreadcrumbBar(
+                        crumbs = crumbLabels,
+                        onJump = { idx ->
+                            if (idx < stack.size) {
+                                activeSearch = ""
+                                searchInput = ""
+                                stack = stack.take(idx + 1)
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
                 Hairline()
             }
@@ -609,16 +604,34 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Box(Modifier.weight(1f, fill = false).onSizeChanged { chipH = it.height }) {
+                    // Lucian UX/UI Prompt #001, #413 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#413
+                    val motion = LocalMotionScale.current
                     val chipShape = RoundedCornerShape(R.pill)
-                    val chipBg = if (c.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f)
-                    val chipBorder = if (c.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.09f)
+                    val chipBg = if (c.isDark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.86f)
+                    val chipBorder = if (c.isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.10f)
+                    val chipSheen = Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = if (c.isDark) 0.12f else 0.45f),
+                        0.55f to Color.Transparent,
+                    )
+                    val chevRot by animateFloatAsState(
+                        targetValue = if (pickServer) 180f else 0f,
+                        animationSpec = tween((360 * motion).toInt().coerceAtLeast(0), easing = LpEasing.uxSpring),
+                        label = "browseChevRot",
+                    )
                     val aIcon = activeAccount?.id?.let { rememberServerIcon(it) }
                     Row(
                         Modifier.height(38.dp)
+                            .shadow(
+                                elevation = if (c.isDark) 6.dp else 4.dp,
+                                shape = chipShape,
+                                ambientColor = Color.Black.copy(alpha = 0.18f),
+                                spotColor = Color.Black.copy(alpha = 0.22f),
+                            )
                             .clip(chipShape)
                             .background(chipBg)
+                            .background(chipSheen)
                             .border(Dim.hairline, chipBorder, chipShape)
-                            .pressable({ pickServer = true })
+                            .pressable({ pickServer = !pickServer })
                             .padding(start = 8.dp, end = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -637,7 +650,11 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Icon(LpIcons.chevD, null, Modifier.padding(start = Sp.x4).size(14.dp), tint = c.fg2)
+                        Icon(
+                            LpIcons.chevD, null,
+                            Modifier.padding(start = Sp.x4).size(14.dp).graphicsLayer { rotationZ = chevRot },
+                            tint = c.fg2,
+                        )
                     }
 
                     LpMenu(pickServer, { pickServer = false }, Alignment.TopStart, IntOffset(0, chipH + 8)) {

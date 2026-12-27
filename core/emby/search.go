@@ -162,14 +162,22 @@ func (c *Client) Person(ctx context.Context, s *Session, personID string) (*Pers
 			birthPlace = &v
 		}
 	}
+	primaryTag := jstr(jmap(j, "ImageTags"), "Primary")
+	hasImg := primaryTag != ""
+	name := jstr(j, "Name")
+	imgURL := actorFallbackImageURL(s.Server, id, name, primaryTag)
+	if imgURL != "" {
+		hasImg = true
+	}
 	return &PersonDetail{
 		ID:         id,
-		Name:       jstr(j, "Name"),
+		Name:       name,
 		Overview:   jstr(j, "Overview"),
-		HasPrimary: jmap(j, "ImageTags")["Primary"] != nil,
+		HasPrimary: hasImg,
 		Birthday:   jstrPtr(j, "PremiereDate"),
 		DeathDay:   jstrPtr(j, "EndDate"),
 		BirthPlace: birthPlace,
+		ImageURL:   imgURL,
 	}, nil
 }
 

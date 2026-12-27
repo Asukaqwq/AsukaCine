@@ -83,6 +83,10 @@ type Server struct {
 	// inflightMu 合并同一缓存键的并发回源请求(singleflight),避免重复打上游。
 	inflightMu sync.Mutex
 	inflight   map[string]*inflightCall
+
+	// actorAvatar 演职员自定义兜底头像状态（延迟初始化）。
+	actorMu    sync.Mutex
+	actorState *actorAvatarState
 }
 
 type inflightCall struct {
@@ -419,6 +423,10 @@ func (s *Server) handleImg(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	src := q.Get("src")
+	if strings.HasPrefix(src, ActorAvatarScheme) {
+		s.handleActorAvatar(w, r, src, q)
+		return
+	}
 	headers, ok := s.lookup(src)
 	if !ok {
 		// ★ 回 404 不回 403:不告诉调用方「这个地址存在但你没权限」。
