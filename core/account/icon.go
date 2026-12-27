@@ -221,6 +221,10 @@ func OfficialIconURLs(server string) []string {
 	if b == "" {
 		return nil
 	}
+	lower := strings.ToLower(b)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return nil
+	}
 	/* ★ 顺序 = 「大而清晰」在前、「小而一定有」在后。
 	   ★ **根上那两条不能省**:反代常把 Emby 挂在子路径下、或者站点自己换过 web 目录,
 	     这时候 `/web/...` 全 404 而 `/favicon.ico` 好好的 —— 用户看到的就是

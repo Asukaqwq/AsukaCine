@@ -218,6 +218,9 @@ func baseOptions(hwdec, shaderCacheDir, confDir string) [][2]string {
 		[2]string{"hwdec", hwdec},
 		[2]string{"terminal", "no"},
 		[2]string{"keep-open", "yes"},
+		// 禁用内置 ytdl_hook：不拉起外部 youtube-dl/yt-dlp 子进程，
+		// 避免播流失败时在 Android 14+ 上 fork 子进程触发 fdsan 所有权冲突或拖慢错误回馈。
+		[2]string{"ytdl", "no"},
 		// 播放期间禁止触发系统屏保/息屏(配合宿主层 SetThreadExecutionState 双保险,解决笔记本播放中自动待机)
 		[2]string{"stop-screensaver", "yes"},
 		// N1:CVE-2026-8461。迁移必带清单的第一条,在这里就带上,别等以后补
@@ -902,6 +905,7 @@ func playFile(path string) error {
 func Close() {
 	cancelSleepTimer()
 	flushPendingVolume()
+	closeSharedProxy()
 	mpvPlaying.Store(false)
 	drainStop.Store(true)
 	wakeStatus()

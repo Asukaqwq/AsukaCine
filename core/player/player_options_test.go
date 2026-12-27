@@ -33,6 +33,17 @@ func Test基础选项_播放防息屏必须开启(t *testing.T) {
 	t.Fatalf("mpv 起手选项里没有 %v —— 播放时系统可能自动息屏/待机", want)
 }
 
+// 禁用 ytdl_hook：Android 播流失败时若触发 youtube-dl 子进程会与 fdsan 冲突并拖慢失败回馈。
+func Test基础选项_ytdl必须关闭(t *testing.T) {
+	want := [2]string{"ytdl", "no"}
+	for _, kv := range baseOptions("auto", "", "") {
+		if kv == want {
+			return
+		}
+	}
+	t.Fatalf("mpv 起手选项里没有 %v —— 失败时会触发 ytdl_hook 子进程", want)
+}
+
 // 着色器缓存:给了目录就必须两项都设上。
 //
 // libmpv 没有配置目录,少给 `gpu-shader-cache-dir` 它就不落盘,

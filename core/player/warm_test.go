@@ -98,3 +98,41 @@ func TestStartPrefetch转码流仍然直连(t *testing.T) {
 		t.Fatalf("转码流该直连,实得 %s", got)
 	}
 }
+
+func TestIsM3U8URL与平滑切代理回收(t *testing.T) {
+	if !isM3U8URL("https://video-play-h-sz.drive.quark.cn/qv/abc/media.m3u8?auth_key=1") {
+		t.Fatal("带 query 的 https .m3u8 应当识别为 M3U8")
+	}
+	if isM3U8URL("https://example.com/v.mp4") || isM3U8URL("/local/a.m3u8") {
+		t.Fatal("非 HTTP 或非 .m3u8 不应识别为 HTTP M3U8")
+	}
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-ENDLIST\n"))
+	}))
+	defer up.Close()
+	defer closeSharedProxy()
+
+	h1 := startHLSProxy(up.URL+"/1.m3u8", "UA", nil)
+	h2 := startHLSProxy(up.URL+"/2.m3u8", "UA", nil)
+	if h1 == nil || h2 == nil {
+		t.Fatal("HLS 代理启动失败")
+	}
+	swapProxies(nil, h1)
+	swapProxies(nil, h2)
+	// h1 处于平滑退场窗口内，立即可服务；closeSharedProxy 必须立刻停掉活跃与退场中的全部句柄
+	resp, err := http.Get(h1.URL)
+	if err != nil {
+		t.Fatalf("旧代理在平滑退场窗口内应仍可读: %v", err)
+	}
+	resp.Body.Close()
+
+	closeSharedProxy()
+	if _, err := http.Get(h1.URL); err == nil {
+		t.Fatal("closeSharedProxy 后旧代理应已立即关闭")
+	}
+	if _, err := http.Get(h2.URL); err == nil {
+		t.Fatal("closeSharedProxy 后活跃代理应已立即关闭")
+	}
+}

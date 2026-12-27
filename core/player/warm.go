@@ -11,19 +11,30 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 
 	"linplayer/core/bus"
 	"linplayer/core/config"
 	"linplayer/core/emby"
+	"linplayer/core/net/hlsproxy"
 	"linplayer/core/net/prefetch"
 	"linplayer/core/net/preload"
 )
 
+type proxyCloser interface{ Close() }
+
+type retiringProxy struct {
+	h     proxyCloser
+	timer *time.Timer
+}
+
 var (
-	warmMu      sync.Mutex
-	preloader   = preload.New()
-	proxyMu     sync.Mutex
-	sharedProxy *prefetch.Handle
+	warmMu         sync.Mutex
+	preloader      = preload.New()
+	proxyMu        sync.Mutex
+	sharedProxy    *prefetch.Handle
+	sharedHLSProxy *hlsproxy.Handle
+	retiringList   []*retiringProxy
 )
 
 // proxyFor 取一个代理到 upstreamURL 的句柄。
@@ -39,6 +50,10 @@ var (
 func proxyFor(ctx context.Context, upstreamURL string, p config.Prefs, readAhead bool) *prefetch.Handle {
 	proxyMu.Lock()
 	defer proxyMu.Unlock()
+	if sharedHLSProxy != nil {
+		sharedHLSProxy.Close()
+		sharedHLSProxy = nil
+	}
 	if sharedProxy != nil {
 		if sharedProxy.Upstream() == upstreamURL {
 			return sharedProxy // ★ 命中预热:连同它已经装好的缓存一起拿回来
@@ -61,15 +76,11 @@ func proxyFor(ctx context.Context, upstreamURL string, p config.Prefs, readAhead
 	return h
 }
 
-// proxyForSource 为网盘等带自定义请求头的直连源起本地多线程预取代理（共用 sharedProxy 槽位）。
-func proxyForSource(ctx context.Context, upstreamURL string, p config.Prefs,
+// startSourcePrefetch 为网盘等带自定义请求头的直连源起本地多线程预取代理。
+// 不在起新代理时立刻拆旧代理，由调用方在 loadWith 交接成功后再通过 swapProxies 平滑回收旧句柄，
+// 避免正在解码旧流的 mpv 收到 RST/截断包（Invalid NAL unit size）。
+func startSourcePrefetch(ctx context.Context, upstreamURL string, p config.Prefs,
 	ua string, headers map[string]string, onInvalid prefetch.ResignWithHeadersFn) *prefetch.Handle {
-	proxyMu.Lock()
-	defer proxyMu.Unlock()
-	if sharedProxy != nil {
-		sharedProxy.Close()
-		sharedProxy = nil
-	}
 	threads := p.PrefetchThreads
 	if threads < 3 {
 		threads = 3
@@ -82,8 +93,48 @@ func proxyForSource(ctx context.Context, upstreamURL string, p config.Prefs,
 		bus.Logf("warn", "网盘多线程代理起不来,回退直连: %v", err)
 		return nil
 	}
-	sharedProxy = h
 	return h
+}
+
+// startHLSProxy 为 HLS(.m3u8) 启动本地 HTTP 转发代理（复用 Go 系统 CA、tlspolicy 与自定义请求头）。
+func startHLSProxy(upstreamURL, ua string, headers map[string]string) *hlsproxy.Handle {
+	h, err := hlsproxy.Start(upstreamURL, ua, headers)
+	if err != nil {
+		bus.Logf("warn", "本地 HLS 代理起不来,回退直连: %v", err)
+		return nil
+	}
+	return h
+}
+
+// swapProxies 在 loadWith 成功切换到新流后安装新代理句柄，并给旧代理短暂缓冲窗口平滑关闭，
+// 防止异步 loadfile 卸载旧流前的毫秒窗口内旧连接被提前掐断。
+func swapProxies(nextPrefetch *prefetch.Handle, nextHLS *hlsproxy.Handle) {
+	proxyMu.Lock()
+	var olds []proxyCloser
+	if sharedProxy != nil && sharedProxy != nextPrefetch {
+		olds = append(olds, sharedProxy)
+	}
+	if sharedHLSProxy != nil && sharedHLSProxy != nextHLS {
+		olds = append(olds, sharedHLSProxy)
+	}
+	sharedProxy = nextPrefetch
+	sharedHLSProxy = nextHLS
+	for _, old := range olds {
+		rp := &retiringProxy{h: old}
+		rp.timer = time.AfterFunc(400*time.Millisecond, func() {
+			proxyMu.Lock()
+			for i, item := range retiringList {
+				if item == rp {
+					retiringList = append(retiringList[:i], retiringList[i+1:]...)
+					break
+				}
+			}
+			proxyMu.Unlock()
+			old.Close()
+		})
+		retiringList = append(retiringList, rp)
+	}
+	proxyMu.Unlock()
 }
 
 // currentProxy 当前那个共享代理句柄(可能为 nil)。缩略图和进度条都要问它。
@@ -150,10 +201,25 @@ func cachedKind() string {
 
 func closeSharedProxy() {
 	proxyMu.Lock()
-	defer proxyMu.Unlock()
+	var toClose []proxyCloser
 	if sharedProxy != nil {
-		sharedProxy.Close()
+		toClose = append(toClose, sharedProxy)
 		sharedProxy = nil
+	}
+	if sharedHLSProxy != nil {
+		toClose = append(toClose, sharedHLSProxy)
+		sharedHLSProxy = nil
+	}
+	for _, rp := range retiringList {
+		if rp.timer != nil {
+			rp.timer.Stop()
+		}
+		toClose = append(toClose, rp.h)
+	}
+	retiringList = nil
+	proxyMu.Unlock()
+	for _, c := range toClose {
+		c.Close()
 	}
 }
 

@@ -52,6 +52,7 @@ component LibraryPosterShelf inherits VerticalLayout {
 }
 
 export component HomePage inherits Rectangle {
+    in property <length> sidebar-inset: 0px;
     in property <bool> has-server: false;
     in property <string> server-name: "";
     in property <bool> loading: false;
@@ -235,7 +236,7 @@ export component HomePage inherits Rectangle {
                 Rectangle {
                     x: 0;
                     y: 0;
-                    width: parent.width * 0.62;
+                    width: min(parent.width, root.sidebar-inset + max(0px, parent.width - root.sidebar-inset) * 0.62);
                     height: parent.height;
                     background: Theme.dark
                         ? @linear-gradient(90deg, root.stage-solid 0%, root.stage-solid.with-alpha(0.86) 36%, root.stage-solid.with-alpha(0.34) 70%, root.stage-solid.with-alpha(0.0) 100%)
@@ -261,9 +262,9 @@ export component HomePage inherits Rectangle {
 
                 // 左下 Infuse 极简信息块（48px 严格对齐下方书架，层次宽松不拥挤）
                 VerticalLayout {
-                    x: 48px;
+                    x: root.sidebar-inset + 48px;
                     y: parent.height - self.preferred-height - 44px + (root.hero-animating ? (1.0 - root.hero-text-ease) * 14px : 0px);
-                    width: min(500px, max(280px, parent.width - 260px));
+                    width: min(500px, max(280px, parent.width - root.sidebar-inset - 260px));
                     height: self.preferred-height;
                     spacing: 11px;
                     opacity: root.hero-animating ? root.hero-text-ease : 1.0;
@@ -457,7 +458,7 @@ export component HomePage inherits Rectangle {
             // ── 下方 Infuse 画廊内容书架流（48px 严丝合缝左对齐 Hero，呼吸感充足） ──
             VerticalLayout {
                 padding-top: 10px;
-                padding-left: 48px;
+                padding-left: root.sidebar-inset + 48px;
                 padding-right: 48px;
                 padding-bottom: 60px;
                 spacing: 34px;

@@ -20,6 +20,7 @@ import (
 	"linplayer/core/emby"
 	"linplayer/core/history"
 	"linplayer/core/interp"
+	"linplayer/core/net/hlsproxy"
 )
 
 var (
@@ -259,8 +260,24 @@ func play(ctx context.Context, s *emby.Session, itemID string, resumeSecs float6
 	     不清的话,上一次放网盘源留下的 Authorization / Cookie 会**发给 Emby 服务器**,
 	     而且画面照放,只有服务端日志里看得出来。 */
 	if useMpv {
-		if err := loadWith(playURL, resumeSecs, target.Headers, ""); err != nil {
+		mpvURL := playURL
+		mpvHeaders := target.Headers
+		var nextHLS *hlsproxy.Handle
+		if target.PlayMethod != "DirectStream" && isM3U8URL(playURL) && strings.HasPrefix(strings.ToLower(strings.TrimSpace(playURL)), "https://") {
+			if h := startHLSProxy(playURL, "", target.Headers); h != nil {
+				nextHLS = h
+				mpvURL = h.URL
+				mpvHeaders = nil
+			}
+		}
+		if err := loadWith(mpvURL, resumeSecs, mpvHeaders, ""); err != nil {
+			if nextHLS != nil {
+				nextHLS.Close()
+			}
 			return nil, err
+		}
+		if nextHLS != nil {
+			swapProxies(nil, nextHLS)
 		}
 	}
 

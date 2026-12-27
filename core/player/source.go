@@ -17,6 +17,7 @@ import (
 	"linplayer/core/config"
 	"linplayer/core/emby"
 	"linplayer/core/history"
+	"linplayer/core/net/hlsproxy"
 	"linplayer/core/net/prefetch"
 )
 
@@ -35,6 +36,18 @@ func isDirectHTTPMediaURL(raw string) bool {
 	return true
 }
 
+func isM3U8URL(raw string) bool {
+	u := strings.ToLower(strings.TrimSpace(raw))
+	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		return false
+	}
+	pathPart := u
+	if i := strings.IndexAny(pathPart, "?#"); i >= 0 {
+		pathPart = pathPart[:i]
+	}
+	return strings.HasSuffix(pathPart, ".m3u8")
+}
+
 func isHLSURL(raw string) bool {
 	u := strings.ToLower(strings.TrimSpace(raw))
 	pathPart := u
@@ -44,8 +57,11 @@ func isHLSURL(raw string) bool {
 	return strings.HasSuffix(pathPart, ".m3u8") || strings.HasSuffix(pathPart, ".mpd")
 }
 
-// PlaySourceWithProxy 起播源地址；若为 HTTP(S) 非 HLS 直链（如夸克原画直链），自动走本地多线程
-// Range 预取代理（带逐流 Cookie/Referer/UA 透传与短链失效重签），失败则无缝回退直连。
+// PlaySourceWithProxy 起播源地址：
+//   - HTTP(S) .m3u8（如夸克云端转码流）：走本地 HLS 转发代理（复用 Go 系统 CA、tlspolicy 与逐流头，
+//     彻底避免 Android libmpv 直连 HTTPS 报 TLS 证书错误）；
+//   - HTTP(S) 非 HLS 直链（如夸克原画直链）：走本地多线程 Range 预取代理（含短链失效重签）；
+//   - 代理启动失败时自动无缝回退直连，且新流交接成功后再平滑回收旧代理，避免切流瞬间断包。
 func PlaySourceWithProxy(ctx context.Context, url, title string, resumeSecs float64,
 	headers map[string]string, ua string, subs []emby.ExternalSub,
 	onInvalid prefetch.ResignWithHeadersFn) (map[string]any, error) {
@@ -65,18 +81,28 @@ func PlaySourceWithProxy(ctx context.Context, url, title string, resumeSecs floa
 	playHeaders := headers
 	playUA := ua
 	streamMode := "direct"
-	if isHLSURL(url) {
-		closeSharedProxy()
+	var (
+		nextPrefetch *prefetch.Handle
+		nextHLS      *hlsproxy.Handle
+	)
+	if isM3U8URL(url) {
+		streamMode = "hls"
+		if h := startHLSProxy(url, ua, headers); h != nil {
+			nextHLS = h
+			playTarget = h.URL
+			playHeaders = nil
+			playUA = ""
+		}
+	} else if isHLSURL(url) {
 		streamMode = "hls"
 	} else if isDirectHTTPMediaURL(url) {
-		if h := proxyForSource(ctx, url, prefs, ua, headers, onInvalid); h != nil {
+		if h := startSourcePrefetch(ctx, url, prefs, ua, headers, onInvalid); h != nil {
+			nextPrefetch = h
 			playTarget = h.URL
 			playHeaders = nil
 			playUA = ""
 			streamMode = "proxy"
 		}
-	} else {
-		closeSharedProxy()
 	}
 
 	currentMu.Lock()
@@ -91,8 +117,15 @@ func PlaySourceWithProxy(ctx context.Context, url, title string, resumeSecs floa
 	bus.Logf("info", "SOURCE PLAY %s mode=%s resume=%.1f headers=%d subs=%d", title, streamMode, resumeSecs, len(playHeaders), len(subs))
 
 	if err := loadWith(playTarget, resumeSecs, playHeaders, playUA); err != nil {
+		if nextPrefetch != nil {
+			nextPrefetch.Close()
+		}
+		if nextHLS != nil {
+			nextHLS.Close()
+		}
 		return nil, bus.NewErr(bus.EInternal, "%v", err)
 	}
+	swapProxies(nextPrefetch, nextHLS)
 
 	return map[string]any{
 		"resume_secs":   resumeSecs,
@@ -156,11 +189,28 @@ func PlaySourceRecorded(url, title string, resumeSecs float64,
 	}
 	currentMu.Unlock()
 
-	bus.Logf("info", "SOURCE PLAY %s resume=%.1f headers=%d subs=%d", title, resumeSecs, len(headers), len(subs))
+	playTarget := url
+	playHeaders := headers
+	playUA := ua
+	var nextHLS *hlsproxy.Handle
+	if isM3U8URL(url) {
+		if h := startHLSProxy(url, ua, headers); h != nil {
+			nextHLS = h
+			playTarget = h.URL
+			playHeaders = nil
+			playUA = ""
+		}
+	}
 
-	if err := loadWith(url, resumeSecs, headers, ua); err != nil {
+	bus.Logf("info", "SOURCE PLAY %s resume=%.1f headers=%d subs=%d", title, resumeSecs, len(playHeaders), len(subs))
+
+	if err := loadWith(playTarget, resumeSecs, playHeaders, playUA); err != nil {
+		if nextHLS != nil {
+			nextHLS.Close()
+		}
 		return nil, bus.NewErr(bus.EInternal, "%v", err)
 	}
+	swapProxies(nil, nextHLS)
 
 	return map[string]any{
 		"resume_secs":   resumeSecs,

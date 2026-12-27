@@ -86,19 +86,25 @@ component SidebarNavItem inherits Rectangle {
     in property <bool> collapsed: false;
     in property <bool> badge-dot: false;
     in property <bool> compact: false;
+    in property <bool> immersive: false;
     callback clicked();
 
     property <length> pill-h: root.compact ? 32px : 36px;
     property <length> ind-h: root.active ? (root.compact ? 16px : 18px) : 0px;
+    property <bool> light-immersive: root.immersive && !Theme.dark;
 
     height: root.pill-h;
     border-radius: 10px;
     background: root.active
-        ? (Theme.dark ? #FFFFFF15 : #1C1C1E0E)
-        : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-pill : transparent));
+        ? (Theme.dark ? #FFFFFF18 : (root.light-immersive ? #FFFFFF6E : #1C1C1E0E))
+        : (ta.pressed
+            ? (root.light-immersive ? #1C1C1E14 : Theme.surface-hover)
+            : (ta.has-hover
+                ? (root.light-immersive ? #FFFFFF44 : Theme.surface-pill)
+                : transparent));
     border-width: 1px;
     border-color: root.active
-        ? (Theme.dark ? #FFFFFF1A : #1C1C1E14)
+        ? (Theme.dark ? #FFFFFF1F : #1C1C1E14)
         : transparent;
     animate background { duration: 150ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     animate border-color { duration: 180ms; }
@@ -119,7 +125,11 @@ component SidebarNavItem inherits Rectangle {
         height: 16px;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2 + (ta.pressed ? 1px : 0px);
-        colorize: root.active ? Theme.accent : (ta.has-hover ? Theme.text : Theme.text-secondary);
+        colorize: root.active
+            ? Theme.accent
+            : (ta.has-hover
+                ? (root.light-immersive ? #141418 : Theme.text)
+                : (root.light-immersive ? #1C1C1ECE : Theme.text-secondary));
         animate y { duration: ta.pressed ? 70ms : 260ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
         animate colorize { duration: 150ms; }
     }
@@ -136,13 +146,21 @@ component SidebarNavItem inherits Rectangle {
                 source: root.icon;
                 width: root.compact ? 13px : 16px;
                 height: root.compact ? 13px : 16px;
-                colorize: root.active ? Theme.accent : (ta.has-hover ? Theme.text : Theme.text-secondary);
+                colorize: root.active
+                    ? Theme.accent
+                    : (ta.has-hover
+                        ? (root.light-immersive ? #141418 : Theme.text)
+                        : (root.light-immersive ? #1C1C1ECE : Theme.text-secondary));
                 animate colorize { duration: 150ms; }
             }
         }
         Text {
             text: root.label;
-            color: root.active ? Theme.text : (ta.has-hover ? Theme.text : Theme.text-secondary);
+            color: root.active
+                ? (root.light-immersive ? #141418 : Theme.text)
+                : (ta.has-hover
+                    ? (root.light-immersive ? #141418 : Theme.text)
+                    : (root.light-immersive ? #1C1C1ED4 : Theme.text-secondary));
             font-size: root.compact ? 12px : 13px;
             font-weight: root.active ? 600 : 500;
             vertical-alignment: center;
@@ -1015,11 +1033,11 @@ export component MainWindow inherits Window {
                 : Theme.sidebar-bg;
         }
 
-        // ── 主内容容器（首页/详情页全出血直顶 y=0 无圆角硬框，其余功能页留出 46px 顶栏位） ────
+        // ── 主内容容器（首页/详情页全出血贯穿 x=0 与 y=0，剧照直透侧栏与顶栏下方，彻底消除边缘割裂） ──
         Rectangle {
-            x: root.sidebar-w;
+            x: (root.playing-active || root.immersive-top) ? 0px : root.sidebar-w;
             y: (root.playing-active || root.immersive-top) ? 0px : (Theme.is-hills ? Theme.topbar-h : 0px);
-            width: max(0px, parent.width - root.sidebar-w);
+            width: max(0px, parent.width - self.x);
             height: max(0px, parent.height - self.y);
             border-top-left-radius: (Theme.is-hills && !root.playing-active && !root.immersive-top && !root.is-maximized && root.current-route != "settings") ? 10px : 0px;
             clip: !root.playing-active;
@@ -1040,6 +1058,7 @@ export component MainWindow inherits Window {
                 visible: root.current-route == "home";
                 width: 100%;
                 height: 100%;
+                sidebar-inset: root.immersive-top ? root.sidebar-w : 0px;
                 has-server: root.has-server;
                 server-name: root.server-name;
                 loading: root.home-loading;
@@ -1129,6 +1148,7 @@ export component MainWindow inherits Window {
             if root.current-route == "detail": DetailPage {
                 width: 100%;
                 height: 100%;
+                sidebar-inset: root.immersive-top ? root.sidebar-w : 0px;
                 scroll-y <=> root.detail-scroll-y;
                 item-id: root.detail-item-id;
                 item-type: root.detail-item-type;
@@ -1775,14 +1795,29 @@ export component MainWindow inherits Window {
             }
         }
 
-        // ── 左侧可折叠导航边栏（沉浸页直透整窗同色氛围渐层 + 极轻层次微暗与发丝分界，与画布融为一体） ──
+        // ── 左侧可折叠导航边栏（沉浸页悬浮于全出血剧照与动态氛围之上，深浅模式均采用同色系通透渐层雾面，与顶栏 0 色差融为一体） ──
         if !root.playing-active: Rectangle {
             x: 0;
             y: 0;
             width: root.sidebar-w;
             height: parent.height;
             background: root.ambient-chrome-active
-                ? (Theme.dark ? #00000018 : #FFFFFF26)
+                ? (Theme.dark
+                    ? @linear-gradient(
+                        180deg,
+                        root.ambient-chrome-tone.with-alpha(0.56) 0%,
+                        root.ambient-chrome-tone.with-alpha(0.48) 44%,
+                        root.ambient-chrome-mid.with-alpha(0.74) 76%,
+                        root.ambient-chrome-mid.with-alpha(0.90) 100%
+                    )
+                    : @linear-gradient(
+                        180deg,
+                        root.ambient-chrome-tone.with-alpha(0.76) 0%,
+                        root.ambient-chrome-tone.with-alpha(0.68) 42%,
+                        root.ambient-chrome-tone.with-alpha(0.78) 64%,
+                        root.ambient-chrome-mid.with-alpha(0.86) 84%,
+                        root.ambient-chrome-mid.with-alpha(0.94) 100%
+                    ))
                 : transparent;
             clip: true;
 
@@ -1792,7 +1827,7 @@ export component MainWindow inherits Window {
                 width: 1px;
                 height: parent.height;
                 background: root.immersive-top
-                    ? (Theme.dark ? #FFFFFF0C : #1C1C1E0B)
+                    ? (Theme.dark ? #FFFFFF0A : #1C1C1E0A)
                     : Theme.border-subtle;
             }
 
@@ -1860,9 +1895,9 @@ export component MainWindow inherits Window {
                     padding-right: 8px;
                     spacing: 3px;
 
-                    if root.is-file-browse: SidebarNavItem { label: "网盘文件"; icon: @image-url("icons/folder.svg"); active: root.current-route == "browse"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("browse"); } }
-                    if !root.is-file-browse: SidebarNavItem { label: "首页"; icon: @image-url("icons/home.svg"); active: root.current-route == "home"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("home"); } }
-                    if !root.is-file-browse: SidebarNavItem { label: "媒体库"; icon: @image-url("icons/library.svg"); active: root.current-route == "library" && root.library-active-view == ""; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("library"); } }
+                    if root.is-file-browse: SidebarNavItem { label: "网盘文件"; icon: @image-url("icons/folder.svg"); active: root.current-route == "browse"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("browse"); } }
+                    if !root.is-file-browse: SidebarNavItem { label: "首页"; icon: @image-url("icons/home.svg"); active: root.current-route == "home"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("home"); } }
+                    if !root.is-file-browse: SidebarNavItem { label: "媒体库"; icon: @image-url("icons/library.svg"); active: root.current-route == "library" && root.library-active-view == ""; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("library"); } }
                     if !root.is-file-browse && !root.eff-collapsed && root.library-visible-views.length > 0: VerticalLayout {
                         spacing: 2px;
                         for lv[idx] in root.library-visible-views: VerticalLayout {
@@ -1872,17 +1907,18 @@ export component MainWindow inherits Window {
                                 compact: true;
                                 active: root.current-route == "library" && root.library-active-view == lv.id;
                                 collapsed: false;
+                                immersive: root.ambient-chrome-active;
                                 clicked => { root.server-menu-open = false; root.open-library-from-home(lv.id); }
                             }
                         }
                     }
                     if !root.is-file-browse: Rectangle { height: 6px; background: transparent; }
-                    if !root.is-file-browse: SidebarNavItem { label: "探索"; icon: @image-url("icons/fire.svg"); active: root.current-route == "discover"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("discover"); } }
-                    if !root.is-file-browse: SidebarNavItem { label: "收藏"; icon: @image-url("icons/heart.svg"); active: root.current-route == "favorites"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("favorites"); } }
-                    if !root.is-file-browse: SidebarNavItem { label: "日历"; icon: @image-url("icons/list.svg"); active: root.current-route == "calendar"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("calendar"); } }
-                    SidebarNavItem { label: "聚合"; icon: @image-url("icons/layers.svg"); active: root.current-route == "aggregate"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("aggregate"); } }
-                    SidebarNavItem { label: "下载"; icon: @image-url("icons/download.svg"); active: root.current-route == "downloads"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("downloads"); } }
-                    if root.is-uhd-server: SidebarNavItem { label: "UHD"; icon: @image-url("icons/sparkles.svg"); active: root.current-route == "uhd"; collapsed: root.eff-collapsed; clicked => { root.server-menu-open = false; root.navigate("uhd"); } }
+                    if !root.is-file-browse: SidebarNavItem { label: "探索"; icon: @image-url("icons/fire.svg"); active: root.current-route == "discover"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("discover"); } }
+                    if !root.is-file-browse: SidebarNavItem { label: "收藏"; icon: @image-url("icons/heart.svg"); active: root.current-route == "favorites"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("favorites"); } }
+                    if !root.is-file-browse: SidebarNavItem { label: "日历"; icon: @image-url("icons/list.svg"); active: root.current-route == "calendar"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("calendar"); } }
+                    SidebarNavItem { label: "聚合"; icon: @image-url("icons/layers.svg"); active: root.current-route == "aggregate"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("aggregate"); } }
+                    SidebarNavItem { label: "下载"; icon: @image-url("icons/download.svg"); active: root.current-route == "downloads"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("downloads"); } }
+                    if root.is-uhd-server: SidebarNavItem { label: "UHD"; icon: @image-url("icons/sparkles.svg"); active: root.current-route == "uhd"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; clicked => { root.server-menu-open = false; root.navigate("uhd"); } }
                 }
             }
 
@@ -1892,7 +1928,9 @@ export component MainWindow inherits Window {
                 y: parent.height - 92px;
                 width: max(0px, parent.width - 16px);
                 height: 1px;
-                background: Theme.border-subtle;
+                background: root.ambient-chrome-active
+                    ? (Theme.dark ? #FFFFFF10 : #1C1C1E12)
+                    : Theme.border-subtle;
             }
 
             VerticalLayout {
@@ -1906,6 +1944,7 @@ export component MainWindow inherits Window {
                     icon: @image-url("icons/settings.svg");
                     active: root.current-route == "settings";
                     collapsed: root.eff-collapsed;
+                    immersive: root.ambient-chrome-active;
                     badge-dot: root.update-available-badge;
                     clicked => { root.server-menu-open = false; root.navigate("settings"); }
                 }
@@ -1915,6 +1954,7 @@ export component MainWindow inherits Window {
                     icon: root.eff-collapsed ? @image-url("icons/chevron-right.svg") : @image-url("icons/chevron-left.svg");
                     active: false;
                     collapsed: root.eff-collapsed;
+                    immersive: root.ambient-chrome-active;
                     clicked => {
                         if root.current-route != "settings" {
                             root.sidebar-collapsed = !root.sidebar-collapsed;

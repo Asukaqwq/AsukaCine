@@ -211,3 +211,14 @@ func TestIconGet_SVG判失败而不是静默无图(t *testing.T) {
 		t.Fatal("SVG 该判失败 —— 判成功的话界面上是一个碎图标,而且缓存被它占住了")
 	}
 }
+
+func TestOfficialIconURLs_非HTTP源不生成假路径(t *testing.T) {
+	for _, s := range []string{"", "Quark", "local", "/storage/emulated/0/Movies", `D:\Videos`} {
+		if got := OfficialIconURLs(s); len(got) != 0 {
+			t.Fatalf("非 HTTP 服务器 %q 不该生成图标候选，实得 %v", s, got)
+		}
+	}
+	if got := OfficialIconURLs("https://emby.example.com/"); len(got) == 0 {
+		t.Fatal("正常 HTTPS 服务器必须生成候选图标地址")
+	}
+}

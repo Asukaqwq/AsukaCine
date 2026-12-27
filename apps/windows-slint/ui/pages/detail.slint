@@ -963,6 +963,7 @@ component EmbyCastCard inherits Rectangle {
 
 // ── 统一详情页（剧集 / 电影 / 合集统一设计 · 全页矩形圆角 · Emby 纯参数媒体卡） ───
 export component DetailPage inherits Rectangle {
+    in property <length> sidebar-inset: 0px;
     in-out property <length> scroll-y: 0px;
     in property <string> item-id;
     in property <string> item-type: "Movie"; // Movie | Series | BoxSet
@@ -1181,7 +1182,7 @@ export component DetailPage inherits Rectangle {
                 if root.has-backdrop: Rectangle {
                     x: 0;
                     y: 0;
-                    width: parent.width * 0.66;
+                    width: min(parent.width, root.sidebar-inset + max(0px, parent.width - root.sidebar-inset) * 0.66);
                     height: parent.height;
                     background: Theme.dark
                         ? @linear-gradient(90deg, root.stage-solid 0%, root.stage-solid.with-alpha(0.86) 36%, root.stage-solid.with-alpha(0.36) 72%, root.stage-solid.with-alpha(0.0) 100%)
@@ -1205,9 +1206,9 @@ export component DetailPage inherits Rectangle {
 
                 // 左对齐 Infuse 三段呼吸信息栈（自动避让顶部 46px 悬浮顶栏，48px 左距对齐书架）
                 hero-info := VerticalLayout {
-                    x: 48px;
+                    x: root.sidebar-inset + 48px;
                     y: clamp(Theme.topbar-h + (parent.height - Theme.topbar-h - self.preferred-height) * 0.46, Theme.topbar-h + 20px, Theme.topbar-h + 64px);
-                    width: min(500px, max(320px, parent.width - 96px));
+                    width: min(500px, max(320px, parent.width - root.sidebar-inset - 96px));
                     height: self.preferred-height;
                     spacing: 0px;
                     alignment: start;
@@ -1562,7 +1563,7 @@ export component DetailPage inherits Rectangle {
             // ── B. 舞台下方紧接内容书架流（48px 严丝合缝对齐 Hero 左缘） ──
             body-col := VerticalLayout {
                 padding-top: 8px;
-                padding-left: 48px;
+                padding-left: root.sidebar-inset + 48px;
                 padding-right: 48px;
                 padding-bottom: 60px;
                 spacing: 30px;
@@ -2051,7 +2052,7 @@ export component DetailPage inherits Rectangle {
 
     // 2a) 播放器切换浮层菜单（统一左竖条 + 勾号样式）
     if root.play-menu-open && root.item-type != "BoxSet": Rectangle {
-        x: 48px;
+        x: root.sidebar-inset + 48px;
         y: clamp(root.hero-h - 48px + root.scroll-y, Theme.topbar-h + 12px, max(Theme.topbar-h + 12px, root.height - 108px));
         width: 236px;
         height: pm-col.preferred-height;
@@ -2150,7 +2151,7 @@ export component DetailPage inherits Rectangle {
 
     // 2b) 音轨 / 线路 / 版本 / 字幕 单层紧凑浮层（一步直选，不挤动 Hero）
     if root.tracks-open && root.has-selectors: DetailTrackPopover {
-        x: clamp(root.trailer-url != "" ? 406px : 274px, 48px, max(48px, root.width - self.width - 24px));
+        x: clamp(root.sidebar-inset + (root.trailer-url != "" ? 406px : 274px), root.sidebar-inset + 48px, max(root.sidebar-inset + 48px, root.width - self.width - 24px));
         y: clamp(root.hero-h - 48px + root.scroll-y, Theme.topbar-h + 12px, max(Theme.topbar-h + 12px, root.height - self.preferred-height - 20px));
         lines: root.lines;
         lines-error: root.lines-error;
