@@ -188,6 +188,13 @@ func RegisterCommands(version string) {
 		return defaultClient.RandomPicks(ctx, s, intArg(a, "limit", 8))
 	})
 	bus.Register("emby.ratings", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
+		serverHint := str(a, "server_id")
+		if serverHint == "" {
+			serverHint = str(a, "server")
+		}
+		if !config.Current().APIEnabledFor(serverHint) {
+			return map[string]any{"ratings": []ExternalRating{}}, nil
+		}
 		mt := str(a, "media_type")
 		if mt == "" {
 			mt = str(a, "type_")

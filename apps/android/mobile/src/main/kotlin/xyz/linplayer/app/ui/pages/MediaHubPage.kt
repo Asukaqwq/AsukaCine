@@ -364,10 +364,6 @@ fun MediaHubPage(nav: NavController) {
 
             item("tools-panel") {
                 Panel(Modifier.padding(horizontal = hPad)) {
-                    LpCell("排行榜", icon = LpIcons.trophy, iconBg = Color(0xFFFF9F0A)) {
-                        nav.navigate(Route.Ranking)
-                    }
-                    Hairline(indent = 60.dp)
                     LpCell("观看历史", icon = LpIcons.list, iconBg = Color(0xFF32ADE6)) {
                         nav.navigate(Route.History)
                     }

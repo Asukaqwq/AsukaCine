@@ -4,13 +4,13 @@ import {
     SeasonItemData, EpisodeItemData, PersonItemData, MediaSpecBadge, StreamChoiceData, MediaInfoKv, MediaInfoBlock,
     AggregateSearchGroup, RankingCategoryData, CalendarDayTabData, CalendarEntryData,
     CalendarTimelineGroup, AggregateOverviewCard,
-    DownloadItemData, DownloadGroupData, DownloadPickEpisodeData, ShaderLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
+    DownloadItemData, DownloadGroupData, DownloadPickEpisodeData, ShaderLevelData, PrefetchServerRow, NetworkLineRow, InterpLevelData, ShortcutRowData,
     DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow,
     PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
     PluginSettingField, PluginSurfaceNode, TrackItemData, DanmakuLineData,
     ChapterMarkData, DanmakuSearchHit, DanmakuEpisodeHit, ContextMenuAction,
     UhdLibraryItem, UhdSpeedLineItem, UhdWatchPartyMemberItem,
-    BrowseEntryData, BrowseCrumbData
+    BrowseEntryData, BrowseCrumbData, BrowseHistoryItem
 } from "tokens.slint";
 import {
     ToastBanner, GlobalContextMenu, QuickSearchOverlay,
@@ -38,13 +38,13 @@ export {
     SeasonItemData, EpisodeItemData, PersonItemData, MediaSpecBadge, StreamChoiceData, MediaInfoKv, MediaInfoBlock,
     AggregateSearchGroup, RankingCategoryData, CalendarDayTabData, CalendarEntryData,
     CalendarTimelineGroup, AggregateOverviewCard,
-    DownloadItemData, DownloadGroupData, DownloadPickEpisodeData, ShaderLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
+    DownloadItemData, DownloadGroupData, DownloadPickEpisodeData, ShaderLevelData, PrefetchServerRow, NetworkLineRow, InterpLevelData, ShortcutRowData,
     DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow,
     PluginItemData, PluginMarketItem, PluginRepoItem, PluginTakeoverSlot,
     PluginSettingField, PluginSurfaceNode, TrackItemData, DanmakuLineData,
     ChapterMarkData, DanmakuSearchHit, DanmakuEpisodeHit, ContextMenuAction,
     UhdLibraryItem, UhdSpeedLineItem, UhdWatchPartyMemberItem,
-    BrowseEntryData, BrowseCrumbData
+    BrowseEntryData, BrowseCrumbData, BrowseHistoryItem
 }
 
 component WinControlBtn inherits Rectangle {
@@ -52,8 +52,8 @@ component WinControlBtn inherits Rectangle {
     in property <bool> is-close: false;
     callback clicked();
 
-    width: 42px;
-    height: 32px;
+    width: 38px;
+    height: 30px;
     border-radius: Theme.radius-xs;
     background: ta.pressed
         ? (root.is-close ? #C42B1C : Theme.surface-hover)
@@ -77,114 +77,132 @@ component WinControlBtn inherits Rectangle {
     }
 }
 
-// Lucian UX/UI Prompt #417 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#417
-/// Infuse / Lucian 侧边导航项（微玻璃激活胶囊 + 弹性伸缩暖橙竖条 + 按压微弹回弹）
-component SidebarNavItem inherits Rectangle {
+// Lucian UX/UI Prompt #416 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#416
+/// 顶部居中悬浮胶囊单标签（搭配果冻滑块使用，支持媒体库下拉箭头旋转与悬停触发子库浮层）
+component TopNavPill inherits Rectangle {
     in property <string> label;
     in property <image> icon;
     in property <bool> active: false;
-    in property <bool> collapsed: false;
-    in property <bool> badge-dot: false;
-    in property <bool> compact: false;
+    in property <bool> has-dropdown: false;
+    in property <bool> dropdown-open: false;
     in property <bool> immersive: false;
     callback clicked();
-    callback hovered(bool, string, length);
+    callback hover-changed(bool);
 
-    property <length> pill-h: root.compact ? 32px : 36px;
-    property <length> ind-h: root.active ? (root.compact ? 16px : 18px) : 0px;
     property <bool> light-immersive: root.immersive && !Theme.dark;
 
-    height: root.pill-h;
-    border-radius: 10px;
-    background: root.active
-        ? (Theme.dark ? #FFFFFF18 : (root.light-immersive ? #FFFFFF6E : #1C1C1E0E))
-        : (ta.pressed
-            ? (root.light-immersive ? #1C1C1E14 : Theme.surface-hover)
-            : (ta.has-hover
-                ? (root.light-immersive ? #FFFFFF44 : Theme.surface-pill)
-                : transparent));
-    border-width: 1px;
-    border-color: root.active
-        ? (Theme.dark ? #FFFFFF1F : #1C1C1E14)
+    height: 30px;
+    border-radius: 15px;
+    background: !root.active && ta.has-hover
+        ? (Theme.dark ? #FFFFFF14 : (root.light-immersive ? #1C1C1E0D : #1C1C1E0A))
         : transparent;
-    animate background { duration: 150ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-    animate border-color { duration: 180ms; }
-    animate ind-h { duration: 320ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
+    animate background { duration: 140ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
 
-    if !root.collapsed && root.ind-h > 0.5px: Rectangle {
-        x: 3px;
-        y: (parent.height - root.ind-h) / 2;
-        width: 3px;
-        height: root.ind-h;
-        border-radius: 1.5px;
-        background: Theme.accent;
-    }
-
-    if root.collapsed: Image {
-        source: root.icon;
-        width: 16px;
-        height: 16px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2 + (ta.pressed ? 1px : 0px);
-        colorize: root.active
-            ? Theme.accent
-            : (ta.has-hover
-                ? (root.light-immersive ? #141418 : Theme.text)
-                : (root.light-immersive ? #1C1C1ECE : Theme.text-secondary));
-        animate y { duration: ta.pressed ? 70ms : 260ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
-        animate colorize { duration: 150ms; }
-    }
-
-    if !root.collapsed: HorizontalLayout {
-        padding-left: root.compact ? 22px : 13px;
-        padding-right: 10px;
-        spacing: 11px;
-        alignment: start;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: root.has-dropdown ? 8px : 10px;
+        spacing: 5px;
+        alignment: center;
 
         VerticalLayout {
             alignment: center;
             Image {
                 source: root.icon;
-                width: root.compact ? 13px : 16px;
-                height: root.compact ? 13px : 16px;
+                width: 13.5px;
+                height: 13.5px;
                 colorize: root.active
                     ? Theme.accent
-                    : (ta.has-hover
-                        ? (root.light-immersive ? #141418 : Theme.text)
-                        : (root.light-immersive ? #1C1C1ECE : Theme.text-secondary));
+                    : (ta.has-hover ? Theme.text : Theme.text-secondary);
                 animate colorize { duration: 150ms; }
             }
         }
         Text {
             text: root.label;
             color: root.active
-                ? (root.light-immersive ? #141418 : Theme.text)
-                : (ta.has-hover
-                    ? (root.light-immersive ? #141418 : Theme.text)
-                    : (root.light-immersive ? #1C1C1ED4 : Theme.text-secondary));
-            font-size: root.compact ? 12px : 13px;
-            font-weight: root.active ? 600 : 500;
+                ? Theme.text
+                : (ta.has-hover ? Theme.text : Theme.text-secondary);
+            font-size: 12.5px;
+            font-weight: root.active ? 700 : 500;
             vertical-alignment: center;
-            horizontal-stretch: 1;
-            overflow: elide;
             animate color { duration: 150ms; }
         }
-    }
-
-    if root.badge-dot: Rectangle {
-        x: root.collapsed ? parent.width - 14px : parent.width - 16px;
-        y: 8px;
-        width: 7px;
-        height: 7px;
-        border-radius: 3.5px;
-        background: Theme.danger;
+        if root.has-dropdown: VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("icons/chevron-down.svg");
+                width: 10px;
+                height: 10px;
+                colorize: root.dropdown-open || root.active ? Theme.accent : Theme.text-muted;
+                transform-rotation: root.dropdown-open ? 180deg : 0deg;
+                animate transform-rotation { duration: 320ms; easing: cubic-bezier(0.3, 1.5, 0.5, 1); }
+                animate colorize { duration: 150ms; }
+            }
+        }
     }
 
     ta := TouchArea {
         mouse-cursor: pointer;
-        changed has-hover => {
-            root.hovered(self.has-hover, root.label, root.absolute-position.y + root.height / 2);
+        changed has-hover => { root.hover-changed(self.has-hover); }
+        clicked => { root.clicked(); }
+    }
+}
+
+/// 顶栏统一圆形玻璃图标按钮（与 LucianRefreshButton 视觉统一，用于下载、设置等快捷入口）
+component TopbarIconBtn inherits Rectangle {
+    in property <image> icon;
+    in property <bool> active: false;
+    in property <bool> badge-dot: false;
+    callback clicked();
+
+    width: 30px;
+    height: 30px;
+    background: transparent;
+
+    Rectangle {
+        x: 0;
+        y: ta.pressed ? 1.5px : 0px;
+        width: 30px;
+        height: 30px;
+        border-radius: 15px;
+        background: root.active
+            ? Theme.accent-soft
+            : (ta.pressed
+                ? (Theme.dark ? #FFFFFF28 : #1C1C1E1C)
+                : (ta.has-hover ? (Theme.dark ? #FFFFFF1E : #1C1C1E12) : (Theme.dark ? #FFFFFF11 : #1C1C1E0B)));
+        border-width: 1px;
+        border-color: root.active
+            ? Theme.accent-border
+            : (ta.has-hover
+                ? (Theme.dark ? #FFFFFF2E : #1C1C1E22)
+                : (Theme.dark ? #FFFFFF16 : #1C1C1E12));
+        animate y { duration: ta.pressed ? 75ms : 280ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
+        animate background { duration: 150ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+        animate border-color { duration: 160ms; }
+
+        Image {
+            source: root.icon;
+            width: 13.5px;
+            height: 13.5px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            colorize: root.active
+                ? Theme.accent
+                : (ta.has-hover ? Theme.text : Theme.text-secondary);
+            animate colorize { duration: 150ms; }
         }
+
+        if root.badge-dot: Rectangle {
+            x: parent.width - 8px;
+            y: 4px;
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: Theme.danger;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 }
@@ -232,15 +250,61 @@ export component MainWindow inherits Window {
     in-out property <bool> update-available-badge: false;
     private property <bool> server-menu-open: false;
     private property <int> server-menu-hover-idx: -1;
-    private property <bool> rail-tip-open: false;
-    private property <string> rail-tip-label: "";
-    private property <length> rail-tip-y: 80px;
-    in-out property <bool> sidebar-collapsed: false;
-    // Lucian UX/UI Prompt #417 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#417
-    // 设置页自动切为极窄图标轨（参考图清爽三栏：56px 图标轨 | 232px 设置导航 | 宽敞内容区）
-    private property <bool> eff-collapsed: root.sidebar-collapsed || root.current-route == "settings";
-    private property <length> sidebar-w: root.playing-active ? 0px : (root.eff-collapsed ? 56px : 208px);
-    animate sidebar-w { duration: 360ms; easing: cubic-bezier(0.3, 1.3, 0.45, 1); }
+    // 顶部悬浮胶囊（Lucian #416 方向感知果冻滑块）+ 媒体库悬停子库快捷浮层
+    private property <int> nav-prev-idx: 0;
+    private property <int> nav-active-idx:
+        root.is-file-browse
+            ? (root.current-route == "browse" ? 0
+                : root.current-route == "aggregate" ? 1
+                : root.current-route == "servers" ? 2 : -1)
+            : (root.current-route == "home" ? 0
+                : root.current-route == "library" ? 1
+                : root.current-route == "favorites" ? 2
+                : root.current-route == "aggregate" ? 3
+                : root.current-route == "servers" ? 4
+                : (root.is-uhd-server && root.current-route == "uhd") ? 5 : -1);
+    private property <bool> nav-going-right: root.nav-active-idx >= root.nav-prev-idx;
+    private property <length> nav-slider-l:
+        root.is-file-browse
+            ? (root.nav-active-idx == 1 ? 100px : root.nav-active-idx == 2 ? 170px : 4px)
+            : (root.nav-active-idx == 1 ? 74px
+                : root.nav-active-idx == 2 ? 166px
+                : root.nav-active-idx == 3 ? 236px
+                : root.nav-active-idx == 4 ? 306px
+                : root.nav-active-idx == 5 ? 386px : 4px);
+    private property <length> nav-slider-r:
+        root.is-file-browse
+            ? (root.nav-active-idx == 1 ? 168px : root.nav-active-idx == 2 ? 248px : 98px)
+            : (root.nav-active-idx == 1 ? 164px
+                : root.nav-active-idx == 2 ? 234px
+                : root.nav-active-idx == 3 ? 304px
+                : root.nav-active-idx == 4 ? 384px
+                : root.nav-active-idx == 5 ? 454px : 72px);
+    animate nav-slider-l { duration: root.nav-going-right ? 380ms : 210ms; easing: cubic-bezier(0.3, 1.25, 0.45, 1); }
+    animate nav-slider-r { duration: root.nav-going-right ? 210ms : 380ms; easing: cubic-bezier(0.3, 1.25, 0.45, 1); }
+
+    private property <length> pill-nav-w: root.is-file-browse ? 252px : (root.is-uhd-server ? 458px : 388px);
+    private property <length> pill-left-guard: root.current-route == "detail" ? 112px : (root.width >= 1160px ? 142px : 58px);
+    private property <length> pill-right-guard:
+        (root.width < 1220px ? 30px : 84px)
+        + (root.width >= 1120px ? 139px : 52px)
+        + 302px;
+    private property <length> pill-nav-x: clamp(
+        (root.width - root.pill-nav-w) / 2,
+        root.pill-left-guard + 16px,
+        max(root.pill-left-guard + 16px, root.width - root.pill-right-guard - 16px - root.pill-nav-w)
+    );
+
+    private property <bool> lib-trigger-hover: false;
+    private property <bool> lib-bridge-hover: false;
+    private property <bool> lib-all-hover: false;
+    private property <int> lib-menu-hover-idx: -1;
+    private property <bool> lib-menu-pinned: false;
+    private property <bool> lib-menu-open:
+        !root.playing-active && !root.is-file-browse
+        && root.library-visible-views.length > 0
+        && !root.server-menu-open && !root.quick-search-open
+        && (root.lib-trigger-hover || root.lib-bridge-hover || root.lib-all-hover || root.lib-menu-hover-idx >= 0 || root.lib-menu-pinned);
 
     // 全局右键菜单 / Ctrl+K 搜索浮层 / Shift+? 快捷键一览 / ; 按键提示
     in-out property <bool> ctx-menu-open: false;
@@ -311,6 +375,7 @@ export component MainWindow inherits Window {
     in-out property <string> detail-series-name: "";
     in-out property <string> detail-episode-badge: "";
     in-out property <string> detail-title: "";
+    in-out property <int> detail-title-len: 0;
     in-out property <string> detail-original-title: "";
     in-out property <string> detail-tagline: "";
     in-out property <string> detail-overview: "";
@@ -634,6 +699,9 @@ export component MainWindow inherits Window {
     in-out property <string> pref-actor-avatar-source: "";
     in-out property <string> pref-tmdb-api-key: "";
     in-out property <string> pref-mdblist-api-key: "";
+    in-out property <string> pref-api-scope-mode: "all";
+    in-out property <[PrefetchServerRow]> pref-api-servers;
+    in-out property <string> pref-api-scope-summary: "全部媒体服务器";
 
     in-out property <string> pref-update-channel: "stable";
     in-out property <bool> pref-update-auto: true;
@@ -655,6 +723,7 @@ export component MainWindow inherits Window {
     in-out property <bool> browse-auth-error: false;
     in-out property <[BrowseCrumbData]> browse-crumbs;
     in-out property <[BrowseEntryData]> browse-entries;
+    in-out property <[BrowseHistoryItem]> browse-history;
     in-out property <string> browse-search-query: "";
     in-out property <string> browse-active-search: "";
     in-out property <int> browse-quality-pref: 0;
@@ -666,7 +735,6 @@ export component MainWindow inherits Window {
     callback window-close();
     callback set-dark-theme(bool);
     callback set-theme-preset(string);
-    callback set-sidebar-collapsed(bool);
     callback global-shortcut(string);
     callback dispatch-key(string, bool, bool, bool, bool) -> bool;
     callback open-context-menu(string, string, string, float, float, bool);
@@ -845,6 +913,9 @@ export component MainWindow inherits Window {
     callback browse-clear-search();
     callback browse-refresh();
     callback browse-change-quality-pref(int);
+    callback browse-play-history(string);
+    callback browse-delete-history(string);
+    callback browse-clear-history();
     callback detail-start-watch-party();
 
     // ── UHD 专属中心回调 ───────────────────────────────────────────
@@ -954,6 +1025,8 @@ export component MainWindow inherits Window {
     callback fix-desktop-shortcut();
     callback save-actor-avatar-source(string);
     callback save-metadata-api-keys(string, string);
+    callback set-api-scope-mode(string);
+    callback toggle-api-server(string, bool);
     callback save-update-settings(string, bool, string);
     callback check-update();
     callback download-install-update();
@@ -989,6 +1062,15 @@ export component MainWindow inherits Window {
                 if root.shortcuts-help-open { root.shortcuts-help-open = false; root-focus.focus(); return accept; }
                 if root.key-hints-open { root.key-hints-open = false; root-focus.focus(); return accept; }
                 if root.server-menu-open { root.server-menu-open = false; root-focus.focus(); return accept; }
+                if root.lib-menu-pinned || root.lib-menu-open {
+                    root.lib-menu-pinned = false;
+                    root.lib-trigger-hover = false;
+                    root.lib-bridge-hover = false;
+                    root.lib-all-hover = false;
+                    root.lib-menu-hover-idx = -1;
+                    root-focus.focus();
+                    return accept;
+                }
                 if root.detail-dl-modal-open { root.detail-dl-modal-open = false; root-focus.focus(); return accept; }
                 if root.downloads-confirm-remove-open { root.downloads-confirm-remove-open = false; root-focus.focus(); return accept; }
                 if root.downloads-modal-open { root.close-download-group(); root-focus.focus(); return accept; }
@@ -1009,6 +1091,7 @@ export component MainWindow inherits Window {
                 if ev.text == "h" || ev.text == "H" { root.navigate("home"); return accept; }
                 if ev.text == "l" || ev.text == "L" { root.navigate("library"); return accept; }
                 if ev.text == "e" || ev.text == "E" { root.navigate("favorites"); return accept; }
+                if ev.text == "a" || ev.text == "A" { root.navigate("aggregate"); return accept; }
                 if ev.text == "d" || ev.text == "D" { root.navigate("downloads"); return accept; }
                 if ev.text == "v" || ev.text == "V" { root.navigate("servers"); return accept; }
                 if ev.text == "s" || ev.text == "S" { root.quick-search-open = true; return accept; }
@@ -1041,13 +1124,13 @@ export component MainWindow inherits Window {
                 : Theme.sidebar-bg;
         }
 
-        // ── 主内容容器（首页/详情页全出血贯穿 x=0 与 y=0，剧照直透侧栏与顶栏下方，彻底消除边缘割裂） ──
+        // ── 主内容容器（无左侧边栏，100% 全宽影院画布；首页与详情页剧照直透顶栏下方全出血沉浸） ──
         Rectangle {
-            x: (root.playing-active || root.immersive-top) ? 0px : root.sidebar-w;
+            x: 0px;
             y: (root.playing-active || root.immersive-top) ? 0px : (Theme.is-hills ? Theme.topbar-h : 0px);
-            width: max(0px, parent.width - self.x);
+            width: parent.width;
             height: max(0px, parent.height - self.y);
-            border-top-left-radius: (Theme.is-hills && !root.playing-active && !root.immersive-top && !root.is-maximized && root.current-route != "settings") ? 10px : 0px;
+            border-radius: 0px;
             clip: !root.playing-active;
             background: root.immersive-top ? transparent : Theme.canvas-bg;
             border-width: 0px;
@@ -1079,7 +1162,7 @@ export component MainWindow inherits Window {
                 visible: root.current-route == "home";
                 width: 100%;
                 height: 100%;
-                sidebar-inset: root.immersive-top ? root.sidebar-w : 0px;
+                sidebar-inset: 0px;
                 has-server: root.has-server;
                 server-name: root.server-name;
                 loading: root.home-loading;
@@ -1166,7 +1249,7 @@ export component MainWindow inherits Window {
             if root.current-route == "detail": DetailPage {
                 width: 100%;
                 height: 100%;
-                sidebar-inset: root.immersive-top ? root.sidebar-w : 0px;
+                sidebar-inset: 0px;
                 scroll-y <=> root.detail-scroll-y;
                 item-id: root.detail-item-id;
                 item-type: root.detail-item-type;
@@ -1174,6 +1257,7 @@ export component MainWindow inherits Window {
                 series-name: root.detail-series-name;
                 episode-badge: root.detail-episode-badge;
                 title: root.detail-title;
+                title-len: root.detail-title-len;
                 original-title: root.detail-original-title;
                 tagline: root.detail-tagline;
                 overview: root.detail-overview;
@@ -1442,6 +1526,7 @@ export component MainWindow inherits Window {
                 auth-error: root.browse-auth-error;
                 crumbs: root.browse-crumbs;
                 entries: root.browse-entries;
+                history: root.browse-history;
                 search-query <=> root.browse-search-query;
                 active-search-query: root.browse-active-search;
                 preferred-quality-idx: root.browse-quality-pref;
@@ -1449,6 +1534,9 @@ export component MainWindow inherits Window {
                 jump-crumb(idx) => { root.browse-jump-crumb(idx); }
                 go-up => { root.browse-go-up(); }
                 play-entry(id) => { root.browse-play-entry(id); }
+                play-history(id) => { root.browse-play-history(id); }
+                delete-history(id) => { root.browse-delete-history(id); }
+                clear-history => { root.browse-clear-history(); }
                 search-submit(q) => { root.browse-search-submit(q); }
                 clear-search => { root.browse-clear-search(); }
                 refresh => { root.browse-refresh(); }
@@ -1730,6 +1818,9 @@ export component MainWindow inherits Window {
                 actor-avatar-source <=> root.pref-actor-avatar-source;
                 tmdb-api-key <=> root.pref-tmdb-api-key;
                 mdblist-api-key <=> root.pref-mdblist-api-key;
+                api-scope-mode: root.pref-api-scope-mode;
+                api-servers: root.pref-api-servers;
+                api-scope-summary: root.pref-api-scope-summary;
                 update-channel: root.pref-update-channel;
                 update-auto: root.pref-update-auto;
                 update-proxy <=> root.pref-update-proxy;
@@ -1804,6 +1895,8 @@ export component MainWindow inherits Window {
                 fix-desktop-shortcut => { root.fix-desktop-shortcut(); }
                 save-actor-avatar-source(v) => { root.save-actor-avatar-source(v); }
                 save-metadata-api-keys(t, m) => { root.save-metadata-api-keys(t, m); }
+                set-api-scope-mode(mode) => { root.set-api-scope-mode(mode); }
+                toggle-api-server(srv, en) => { root.toggle-api-server(srv, en); }
                 save-update-settings(c, a, p) => { root.save-update-settings(c, a, p); }
                 check-update => { root.check-update(); }
                 download-install-update => { root.download-install-update(); }
@@ -1817,228 +1910,23 @@ export component MainWindow inherits Window {
             }
         }
 
-        // ── 左侧可折叠导航边栏（沉浸页悬浮于全出血剧照与动态氛围之上，深浅模式均采用同色系通透渐层雾面，与顶栏 0 色差融为一体） ──
-        if !root.playing-active: Rectangle {
+        // ── 沉浸页全宽顶部极柔护读渐晕（仅护读悬浮顶栏胶囊，无实底横切线；向下滚动后平滑浮出动态色磨砂底） ──
+        if root.immersive-top: Rectangle {
             x: 0;
             y: 0;
-            width: root.sidebar-w;
-            height: parent.height;
-            background: root.ambient-chrome-active
-                ? (Theme.dark
-                    ? @linear-gradient(
-                        180deg,
-                        root.ambient-chrome-tone.with-alpha(0.56) 0%,
-                        root.ambient-chrome-tone.with-alpha(0.48) 44%,
-                        root.ambient-chrome-mid.with-alpha(0.74) 76%,
-                        root.ambient-chrome-mid.with-alpha(0.90) 100%
-                    )
-                    : @linear-gradient(
-                        180deg,
-                        root.ambient-chrome-tone.with-alpha(0.76) 0%,
-                        root.ambient-chrome-tone.with-alpha(0.68) 42%,
-                        root.ambient-chrome-tone.with-alpha(0.78) 64%,
-                        root.ambient-chrome-mid.with-alpha(0.86) 84%,
-                        root.ambient-chrome-mid.with-alpha(0.94) 100%
-                    ))
-                : transparent;
-            clip: true;
-
-            if !Theme.is-hills || root.immersive-top: Rectangle {
-                x: parent.width - 1px;
-                y: 0;
-                width: 1px;
-                height: parent.height;
-                background: root.immersive-top
-                    ? (Theme.dark ? #FFFFFF0A : #1C1C1E0A)
-                    : Theme.border-subtle;
-            }
-
-            // 顶区：应用 Logo + 名称（支持拖动窗口）
-            Rectangle {
-                x: 0;
-                y: 0;
-                width: parent.width;
-                height: Theme.topbar-h;
-                background: transparent;
-
-                TouchArea {
-                    width: 100%;
-                    height: 100%;
-                    pointer-event(ev) => {
-                        if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
-                            root.server-menu-open = false;
-                            root.window-drag();
-                        }
-                    }
-                }
-
-                if root.eff-collapsed: Image {
-                    source: @image-url("../assets/logo.png");
-                    width: 22px;
-                    height: 22px;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                }
-
-                if !root.eff-collapsed: HorizontalLayout {
-                    x: 16px;
-                    y: 0;
-                    height: parent.height;
-                    spacing: 9px;
-                    alignment: start;
-                    VerticalLayout {
-                        alignment: center;
-                        Image {
-                            source: @image-url("../assets/logo.png");
-                            width: 20px;
-                            height: 20px;
-                        }
-                    }
-                    Text {
-                        text: "AsukaCine";
-                        color: Theme.text;
-                        font-size: 14px;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-
-            // 主导航滚动区
-            Flickable {
-                x: 0;
-                y: Theme.topbar-h + 6px;
-                width: parent.width;
-                height: max(0px, parent.height - Theme.topbar-h - 104px);
-                content-height: nav-list.preferred-height;
-
-                nav-list := VerticalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    spacing: 3px;
-
-                    if root.is-file-browse: SidebarNavItem { label: "网盘文件"; icon: @image-url("icons/folder.svg"); active: root.current-route == "browse"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("browse"); } }
-                    if !root.is-file-browse: SidebarNavItem { label: "首页"; icon: @image-url("icons/home.svg"); active: root.current-route == "home"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("home"); } }
-                    if !root.is-file-browse: SidebarNavItem { label: "媒体库"; icon: @image-url("icons/library.svg"); active: root.current-route == "library" && root.library-active-view == ""; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("library"); } }
-                    if !root.is-file-browse && !root.eff-collapsed && root.library-visible-views.length > 0: VerticalLayout {
-                        spacing: 2px;
-                        for lv[idx] in root.library-visible-views: VerticalLayout {
-                            if idx < 6: SidebarNavItem {
-                                label: lv.name;
-                                icon: @image-url("icons/folder.svg");
-                                compact: true;
-                                active: root.current-route == "library" && root.library-active-view == lv.id;
-                                collapsed: false;
-                                immersive: root.ambient-chrome-active;
-                                clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.open-library-from-home(lv.id); }
-                            }
-                        }
-                    }
-                    if !root.is-file-browse: Rectangle { height: 6px; background: transparent; }
-                    if !root.is-file-browse: SidebarNavItem { label: "探索"; icon: @image-url("icons/fire.svg"); active: root.current-route == "discover"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("discover"); } }
-                    if !root.is-file-browse: SidebarNavItem { label: "收藏"; icon: @image-url("icons/heart.svg"); active: root.current-route == "favorites"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("favorites"); } }
-                    if !root.is-file-browse: SidebarNavItem { label: "日历"; icon: @image-url("icons/list.svg"); active: root.current-route == "calendar"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("calendar"); } }
-                    SidebarNavItem { label: "聚合"; icon: @image-url("icons/layers.svg"); active: root.current-route == "aggregate"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("aggregate"); } }
-                    SidebarNavItem { label: "下载"; icon: @image-url("icons/download.svg"); active: root.current-route == "downloads"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("downloads"); } }
-                    if root.is-uhd-server: SidebarNavItem { label: "UHD"; icon: @image-url("icons/sparkles.svg"); active: root.current-route == "uhd"; collapsed: root.eff-collapsed; immersive: root.ambient-chrome-active; hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } } clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("uhd"); } }
-                }
-            }
-
-            // 底区：设置 + 展开/收起按钮（参考图左下角清爽双图标）
-            Rectangle {
-                x: 8px;
-                y: parent.height - 92px;
-                width: max(0px, parent.width - 16px);
-                height: 1px;
-                background: root.ambient-chrome-active
-                    ? (Theme.dark ? #FFFFFF10 : #1C1C1E12)
-                    : Theme.border-subtle;
-            }
-
-            VerticalLayout {
-                x: 8px;
-                y: parent.height - 84px;
-                width: max(0px, parent.width - 16px);
-                spacing: 4px;
-
-                SidebarNavItem {
-                    label: "设置";
-                    icon: @image-url("icons/settings.svg");
-                    active: root.current-route == "settings";
-                    collapsed: root.eff-collapsed;
-                    immersive: root.ambient-chrome-active;
-                    badge-dot: root.update-available-badge;
-                    hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } }
-                    clicked => { root.rail-tip-open = false; root.server-menu-open = false; root.navigate("settings"); }
-                }
-
-                SidebarNavItem {
-                    label: root.eff-collapsed ? "展开导航" : "收起导航";
-                    icon: root.eff-collapsed ? @image-url("icons/chevron-right.svg") : @image-url("icons/chevron-left.svg");
-                    active: false;
-                    collapsed: root.eff-collapsed;
-                    immersive: root.ambient-chrome-active;
-                    hovered(on, l, cy) => { if on { root.rail-tip-label = l; root.rail-tip-y = cy; root.rail-tip-open = true; } else if root.rail-tip-label == l { root.rail-tip-open = false; } }
-                    clicked => {
-                        root.rail-tip-open = false;
-                        if root.current-route != "settings" {
-                            root.sidebar-collapsed = !root.sidebar-collapsed;
-                            root.set-sidebar-collapsed(root.sidebar-collapsed);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Lucian UX/UI Prompt #437 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#437
-        // 收起态图标轨滑移提示气泡（沿侧栏平滑弹簧滑移，420ms cubic-bezier(0.3,1.35,0.5,1)）
-        if root.eff-collapsed && !root.playing-active: Rectangle {
-            x: root.rail-tip-open ? root.sidebar-w + 10px : root.sidebar-w + 3px;
-            y: clamp(root.rail-tip-y - 16px, Theme.topbar-h + 4px, max(Theme.topbar-h + 4px, root.height - 40px));
-            width: rail-tip-txt.preferred-width + 22px;
-            height: 32px;
-            border-radius: 9px;
-            background: Theme.menu-bg;
-            border-width: 1px;
-            border-color: Theme.border;
-            drop-shadow-blur: 18px;
-            drop-shadow-offset-y: 6px;
-            drop-shadow-color: Theme.shadow-card;
-            opacity: root.rail-tip-open && root.rail-tip-label != "" ? 1.0 : 0.0;
-            visible: self.opacity > 0.01;
-            animate y { duration: 420ms; easing: cubic-bezier(0.3, 1.35, 0.5, 1); }
-            animate x { duration: 360ms; easing: cubic-bezier(0.3, 1.6, 0.5, 1); }
-            animate opacity { duration: 150ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-
-            rail-tip-txt := Text {
-                text: root.rail-tip-label;
-                color: Theme.text;
-                font-size: 12.5px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                width: 100%;
-                height: 100%;
-            }
-        }
-
-        // ── 沉浸页顶部极柔护读渐晕（仅护读悬浮顶栏按钮，无实底横切线；向下滚动后平滑浮出柔和磨砂底） ──
-        if root.immersive-top: Rectangle {
-            x: root.sidebar-w;
-            y: 0;
-            width: max(0px, root.width - root.sidebar-w);
-            height: 76px;
+            width: parent.width;
+            height: 84px;
             background: Theme.dark
-                ? @linear-gradient(180deg, #00000046 0%, #00000018 54%, #00000000 100%)
-                : @linear-gradient(180deg, root.ambient-chrome-tone.with-alpha(0.76) 0%, root.ambient-chrome-tone.with-alpha(0.32) 56%, root.ambient-chrome-tone.with-alpha(0.0) 100%);
+                ? @linear-gradient(180deg, #00000052 0%, #0000001C 56%, #00000000 100%)
+                : @linear-gradient(180deg, root.ambient-chrome-tone.with-alpha(0.78) 0%, root.ambient-chrome-tone.with-alpha(0.32) 56%, root.ambient-chrome-tone.with-alpha(0.0) 100%);
         }
 
         if root.immersive-top: Rectangle {
-            x: root.sidebar-w;
+            x: 0;
             y: 0;
-            width: max(0px, root.width - root.sidebar-w);
+            width: parent.width;
             height: Theme.topbar-h;
-            background: root.ambient-chrome-tone.with-alpha(Theme.dark ? 0.88 : 0.90);
+            background: root.ambient-chrome-tone.with-alpha(Theme.dark ? 0.90 : 0.92);
             opacity: root.topbar-scrolled ? 1.0 : 0.0;
             animate opacity { duration: 220ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
 
@@ -2051,11 +1939,11 @@ export component MainWindow inherits Window {
             }
         }
 
-        // ── 顶部 Win11 标题栏（沉浸页透明悬浮于剧照之上，集成 Lucian #002 / #471 / #413+#037 / #085 / #021 全套顶栏交互） ──
+        // ── 顶部全宽悬浮导航栏（方案 A · Apple TV+ / Infuse 无侧栏影院风：左品牌/返回 · 中悬浮玻璃胶囊 · 右快捷工具簇） ──
         if !root.playing-active: Rectangle {
-            x: root.sidebar-w;
+            x: 0;
             y: 0;
-            width: max(0px, root.width - root.sidebar-w);
+            width: parent.width;
             height: Theme.topbar-h;
             background: transparent;
 
@@ -2065,14 +1953,15 @@ export component MainWindow inherits Window {
                 pointer-event(ev) => {
                     if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
                         root.server-menu-open = false;
+                        root.lib-menu-pinned = false;
                         root.window-drag();
                     }
                 }
             }
 
-            // 左区：Lucian #002 磁吸双箭返回胶囊 / 页面标题
+            // 左区：详情页自动切 Lucian #002 磁吸返回胶囊；其余页显示简洁 AsukaCine 品牌标识（点击回主页）
             top-left-bar := HorizontalLayout {
-                x: 16px;
+                x: 14px;
                 y: 0;
                 width: self.preferred-width;
                 height: parent.height;
@@ -2083,53 +1972,239 @@ export component MainWindow inherits Window {
                     alignment: center;
                     LucianBackButton {
                         label: "返回";
-                        clicked => { root.server-menu-open = false; root.detail-back(); }
+                        clicked => {
+                            root.server-menu-open = false;
+                            root.lib-menu-pinned = false;
+                            root.detail-back();
+                        }
                     }
                 }
 
-                if root.current-route != "detail": Text {
-                    text: root.current-route == "home" ? "首页"
-                        : root.current-route == "browse" ? (root.server-name != "" ? root.server-name : "网盘文件")
-                        : root.current-route == "library" ? (root.library-active-name != "" ? root.library-active-name : "媒体库")
-                        : root.current-route == "discover" ? "探索"
-                        : root.current-route == "favorites" ? "收藏"
-                        : root.current-route == "calendar" ? "日历"
-                        : root.current-route == "aggregate" ? "聚合"
-                        : root.current-route == "downloads" ? "下载"
-                        : root.current-route == "servers" ? "服务器"
-                        : root.current-route == "plugins" ? "插件"
-                        : root.current-route == "search" ? "搜索"
-                        : root.current-route == "uhd" ? "UHD"
-                        : root.current-route == "settings" ? "设置"
-                        : "";
-                    color: Theme.text;
-                    font-size: 13px;
-                    font-weight: 600;
-                    vertical-alignment: center;
+                if root.current-route != "detail": VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 32px;
+                        width: brand-row.preferred-width;
+                        border-radius: 10px;
+                        background: brand-ta.has-hover ? (Theme.dark ? #FFFFFF12 : #1C1C1E0B) : transparent;
+                        animate background { duration: 150ms; }
+
+                        brand-row := HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: root.width >= 1160px ? 9px : 6px;
+                            spacing: 8px;
+                            alignment: center;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: @image-url("../assets/logo.png");
+                                    width: 22px;
+                                    height: 22px;
+                                }
+                            }
+                            if root.width >= 1160px: Text {
+                                text: "AsukaCine";
+                                color: Theme.text;
+                                font-size: 14px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        brand-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.server-menu-open = false;
+                                root.lib-menu-pinned = false;
+                                root.nav-prev-idx = root.nav-active-idx >= 0 ? root.nav-active-idx : 0;
+                                root.navigate(root.is-file-browse ? "browse" : "home");
+                            }
+                        }
+                    }
                 }
             }
 
-            // 中区：Lucian #471 Command K 立体双键帽快捷搜索钮（宽窗严格几何居中，窄窗自动避让左右区）
-            top-search := LucianCommandKButton {
-                width: clamp(220px, root.width * 0.25, 356px);
-                x: clamp(
-                    (root.width - self.width) / 2 - root.sidebar-w,
-                    top-left-bar.preferred-width + 28px,
-                    max(top-left-bar.preferred-width + 28px, parent.width - top-right-bar.preferred-width - 24px - self.width)
-                );
+            // 中区：Lucian #416 居中悬浮玻璃胶囊导航（Emby：首页 · 媒体库 ▾ · 收藏 · 聚合 · 服务器；夸克：网盘文件 · 聚合 · 服务器）
+            top-pill-nav := Rectangle {
+                width: root.pill-nav-w;
+                height: 38px;
+                x: root.pill-nav-x;
                 y: (parent.height - self.height) / 2;
-                placeholder: "搜索影片、剧集或演员...";
-                clicked => { root.server-menu-open = false; root.quick-search-open = true; }
+                border-radius: 19px;
+                background: root.immersive-top && !root.topbar-scrolled
+                    ? (Theme.dark ? #14161CC4 : #FFFFFFC8)
+                    : (Theme.dark ? #FFFFFF10 : #FFFFFFD6);
+                border-width: 1px;
+                border-color: Theme.dark ? #FFFFFF1C : #1C1C1E14;
+                drop-shadow-blur: root.immersive-top ? 20px : 10px;
+                drop-shadow-offset-y: root.immersive-top ? 5px : 2px;
+                drop-shadow-color: Theme.dark ? #00000044 : #1C1C1E14;
+                animate width { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                animate background { duration: 200ms; }
+
+                // #416 方向感知果冻拉伸激活滑块
+                Rectangle {
+                    x: root.nav-slider-l;
+                    y: 4px;
+                    width: max(0px, root.nav-slider-r - root.nav-slider-l);
+                    height: 30px;
+                    border-radius: 15px;
+                    background: Theme.dark ? #FFFFFF1F : #FFFFFF;
+                    border-width: 1px;
+                    border-color: Theme.dark ? #FFFFFF22 : #1C1C1E12;
+                    drop-shadow-blur: Theme.dark ? 0px : 6px;
+                    drop-shadow-offset-y: Theme.dark ? 0px : 1px;
+                    drop-shadow-color: Theme.dark ? transparent : #1C1C1E12;
+                    opacity: root.nav-active-idx >= 0 ? 1.0 : 0.0;
+                    animate opacity { duration: 160ms; }
+                }
+
+                // ── 夸克 / 本机网盘模式 3 项胶囊 ──
+                if root.is-file-browse: TopNavPill {
+                    x: 4px; y: 4px; width: 94px;
+                    label: "网盘文件";
+                    icon: @image-url("icons/folder.svg");
+                    active: root.current-route == "browse";
+                    immersive: root.immersive-top;
+                    clicked => {
+                        root.server-menu-open = false;
+                        root.nav-prev-idx = root.nav-active-idx >= 0 ? root.nav-active-idx : 0;
+                        root.navigate("browse");
+                    }
+                }
+                if root.is-file-browse: TopNavPill {
+                    x: 100px; y: 4px; width: 68px;
+                    label: "聚合";
+                    icon: @image-url("icons/layers.svg");
+                    active: root.current-route == "aggregate";
+                    immersive: root.immersive-top;
+                    clicked => {
+                        root.server-menu-open = false;
+                        root.nav-prev-idx = root.nav-active-idx >= 0 ? root.nav-active-idx : 0;
+                        root.navigate("aggregate");
+                    }
+                }
+                if root.is-file-browse: TopNavPill {
+                    x: 170px; y: 4px; width: 78px;
+                    label: "服务器";
+                    icon: @image-url("icons/server.svg");
+                    active: root.current-route == "servers";
+                    immersive: root.immersive-top;
+                    clicked => {
+                        root.server-menu-open = false;
+                        root.nav-prev-idx = root.nav-active-idx >= 0 ? root.nav-active-idx : 0;
+                        root.navigate("servers");
+                    }
+                }
+
+                // ── Emby / 媒体服务器模式 5 项胶囊（+ 条件 UHD） ──
+                if !root.is-file-browse: TopNavPill {
+                    x: 4px; y: 4px; width: 68px;
+                    label: "首页";
+                    icon: @image-url("icons/home.svg");
+                    active: root.current-route == "home";
+                    immersive: root.immersive-top;
+                    clicked => {
+                        root.server-menu-open = false;
+                        root.lib-menu-pinned = false;
+                        root.nav-prev-idx = root.nav-active-idx >= 0 ? root.nav-active-idx : 0;
+                        root.navigate("home");
+                    }
+                }
+                if !root.is-file-browse: TopNavPill {
+                    x: 74px; y: 4px; width: 90px;
+                    label: "媒体库";
+                    icon: @image-url("icons/library.svg");
+                    active: root.current-route == "library";
+                    has-dropdown: root.library-visible-views.length > 0;
+                    dropdown-open: root.lib-menu-open;
+                    immersive: root.immersive-top;
+                    hover-changed(on) => { root.lib-trigger-hover = on; }
+                    clicked => {
+                        root.server-menu-open = false;
+                        root.lib-menu-pinned = false;
+                        root.lib-trigger-hover = false;
+                        root.nav-prev-idx = root.nav-active-idx >= 0 ? root.nav-active-idx : 0;
+                        root.navigate("library");
+                    }
+                }
+                if !root.is-file-browse: TopNavPill {
+                    x: 166px; y: 4px; width: 68px;
+                    label: "收藏";
+                    icon: @image-url("icons/heart.svg");
+                    active: root.current-route == "favorites";
+                    immersive: root.immersive-top;
+                    clicked => {
+                        root.server-menu-open = false;
+                        root.lib-menu-pinned = false;
+                        root.nav-prev-idx = root.nav-active-idx >= 0 ? root.nav-active-idx : 0;
+                        root.navigate("favorites");
+                    }
+                }
+                if !root.is-file-browse: TopNavPill {
+                    x: 236px; y: 4px; width: 68px;
+                    label: "聚合";
+                    icon: @image-url("icons/layers.svg");
+                    active: root.current-route == "aggregate";
+                    immersive: root.immersive-top;
+                    clicked => {
+                        root.server-menu-open = false;
+                        root.lib-menu-pinned = false;
+                        root.nav-prev-idx = root.nav-active-idx >= 0 ? root.nav-active-idx : 0;
+                        root.navigate("aggregate");
+                    }
+                }
+                if !root.is-file-browse: TopNavPill {
+                    x: 306px; y: 4px; width: 78px;
+                    label: "服务器";
+                    icon: @image-url("icons/server.svg");
+                    active: root.current-route == "servers";
+                    immersive: root.immersive-top;
+                    clicked => {
+                        root.server-menu-open = false;
+                        root.lib-menu-pinned = false;
+                        root.nav-prev-idx = root.nav-active-idx >= 0 ? root.nav-active-idx : 0;
+                        root.navigate("servers");
+                    }
+                }
+                if !root.is-file-browse && root.is-uhd-server: TopNavPill {
+                    x: 386px; y: 4px; width: 68px;
+                    label: "UHD";
+                    icon: @image-url("icons/sparkles.svg");
+                    active: root.current-route == "uhd";
+                    immersive: root.immersive-top;
+                    clicked => {
+                        root.server-menu-open = false;
+                        root.lib-menu-pinned = false;
+                        root.nav-prev-idx = root.nav-active-idx >= 0 ? root.nav-active-idx : 0;
+                        root.navigate("uhd");
+                    }
+                }
             }
 
-            // 右区：Lucian #413+#037 品牌服务器快切胶囊 + Lucian #085 圆形旋转刷新 + Lucian #021 日夜天空开关 + Win11 窗口控制
+            // 右区：紧凑 Ctrl+K 搜索 + 品牌服务器快切 + 下载 + 刷新 + 日夜天空开关 + 设置 + Win11 窗口控制
             top-right-bar := HorizontalLayout {
                 x: parent.width - self.preferred-width - 10px;
                 y: 0;
                 width: self.preferred-width;
                 height: parent.height;
-                spacing: 7px;
+                spacing: 5px;
                 alignment: end;
+
+                VerticalLayout {
+                    alignment: center;
+                    LucianCommandKButton {
+                        compact: true;
+                        icon-only: root.width < 1220px;
+                        width: root.width < 1220px ? 30px : 84px;
+                        clicked => {
+                            root.server-menu-open = false;
+                            root.lib-menu-pinned = false;
+                            root.quick-search-open = true;
+                        }
+                    }
+                }
 
                 // Lucian UX/UI Prompt #413 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#413
                 // Lucian UX/UI Prompt #037 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#037
@@ -2155,8 +2230,8 @@ export component MainWindow inherits Window {
 
                         srv-chip-row := HorizontalLayout {
                             padding-left: 7px;
-                            padding-right: 10px;
-                            spacing: 7px;
+                            padding-right: 9px;
+                            spacing: 6px;
                             alignment: center;
 
                             VerticalLayout {
@@ -2178,21 +2253,21 @@ export component MainWindow inherits Window {
                                     background: Theme.gold;
                                 }
                             }
-                            Text {
+                            if root.width >= 1120px: Text {
                                 text: root.has-server ? root.server-name : "添加服务器";
                                 color: Theme.text;
                                 font-size: 12px;
                                 font-weight: 600;
                                 vertical-alignment: center;
-                                max-width: 124px;
+                                max-width: 82px;
                                 overflow: elide;
                             }
                             VerticalLayout {
                                 alignment: center;
                                 Image {
                                     source: @image-url("icons/chevron-down.svg");
-                                    width: 12px;
-                                    height: 12px;
+                                    width: 11px;
+                                    height: 11px;
                                     colorize: root.server-menu-open ? Theme.accent : Theme.text-secondary;
                                     transform-rotation: root.server-menu-open ? 180deg : 0deg;
                                     animate transform-rotation { duration: 480ms; easing: cubic-bezier(0.3, 1.6, 0.5, 1); }
@@ -2204,6 +2279,7 @@ export component MainWindow inherits Window {
                         srv-ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
+                                root.lib-menu-pinned = false;
                                 if root.servers-list.length == 0 {
                                     root.navigate("servers");
                                 } else {
@@ -2217,8 +2293,26 @@ export component MainWindow inherits Window {
 
                 VerticalLayout {
                     alignment: center;
+                    TopbarIconBtn {
+                        icon: @image-url("icons/download.svg");
+                        active: root.current-route == "downloads";
+                        badge-dot: root.downloads-groups.length > 0 && root.current-route != "downloads";
+                        clicked => {
+                            root.server-menu-open = false;
+                            root.lib-menu-pinned = false;
+                            root.navigate("downloads");
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
                     LucianRefreshButton {
-                        clicked => { root.server-menu-open = false; root.refresh-current-page(); }
+                        clicked => {
+                            root.server-menu-open = false;
+                            root.lib-menu-pinned = false;
+                            root.refresh-current-page();
+                        }
                     }
                 }
 
@@ -2227,6 +2321,20 @@ export component MainWindow inherits Window {
                     LucianDayNightSwitch {
                         dark: root.dark-theme;
                         toggled(d) => { root.set-dark-theme(d); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    TopbarIconBtn {
+                        icon: @image-url("icons/settings.svg");
+                        active: root.current-route == "settings";
+                        badge-dot: root.update-available-badge;
+                        clicked => {
+                            root.server-menu-open = false;
+                            root.lib-menu-pinned = false;
+                            root.navigate("settings");
+                        }
                     }
                 }
 
@@ -2250,6 +2358,197 @@ export component MainWindow inherits Window {
             }
         }
 
+        // ── 媒体库悬停子库快捷浮层（带 3px 重叠无隙悬停桥 + Lucian #413 滑轨高亮跟随） ──
+        Rectangle {
+            x: clamp(
+                root.pill-nav-x + 119px - self.width / 2,
+                12px,
+                max(12px, parent.width - self.width - 12px)
+            );
+            y: root.lib-menu-open ? 42px : 34px;
+            width: 224px;
+            height: lib-pop-col.preferred-height + 10px;
+            background: transparent;
+            opacity: root.lib-menu-open ? 1.0 : 0.0;
+            visible: self.opacity > 0.01;
+            animate opacity { duration: 170ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+            animate y { duration: root.lib-menu-open ? 320ms : 160ms; easing: cubic-bezier(0.25, 1.4, 0.45, 1); }
+
+            // 透明顶桥 + 浮层外框底层悬停承接（仅在打开态启用，绝不拦截下方剧照点击）
+            TouchArea {
+                enabled: root.lib-menu-open;
+                width: 100%;
+                height: 100%;
+                changed has-hover => { root.lib-bridge-hover = self.has-hover; }
+            }
+
+            Rectangle {
+                x: 0;
+                y: 10px;
+                width: parent.width;
+                height: lib-pop-col.preferred-height;
+                border-radius: 15px;
+                background: Theme.menu-bg;
+                border-width: 1px;
+                border-color: Theme.border;
+                drop-shadow-blur: 26px;
+                drop-shadow-offset-y: 12px;
+                drop-shadow-color: Theme.shadow-card;
+
+                lib-pop-col := VerticalLayout {
+                    padding: 6px;
+                    spacing: 3px;
+
+                    // 全部媒体库直达项
+                    Rectangle {
+                        height: 36px;
+                        border-radius: 10px;
+                        background: (root.current-route == "library" && root.library-active-view == "")
+                            ? Theme.accent-soft
+                            : (lib-all-ta.has-hover ? Theme.surface-pill-h : transparent);
+                        animate background { duration: Theme.dur-fast; }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 9px;
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: @image-url("icons/library.svg");
+                                    width: 14px;
+                                    height: 14px;
+                                    colorize: (root.current-route == "library" && root.library-active-view == "") ? Theme.accent : Theme.text-secondary;
+                                }
+                            }
+                            Text {
+                                text: "全部媒体库";
+                                color: (root.current-route == "library" && root.library-active-view == "") ? Theme.accent : Theme.text;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            if root.current-route == "library" && root.library-active-view == "": VerticalLayout {
+                                alignment: center;
+                                Image { source: @image-url("icons/check.svg"); width: 13px; height: 13px; colorize: Theme.accent; }
+                            }
+                        }
+
+                        lib-all-ta := TouchArea {
+                            enabled: root.lib-menu-open;
+                            mouse-cursor: pointer;
+                            changed has-hover => { root.lib-all-hover = self.has-hover; }
+                            clicked => {
+                                root.lib-trigger-hover = false;
+                                root.lib-bridge-hover = false;
+                                root.lib-all-hover = false;
+                                root.lib-menu-hover-idx = -1;
+                                root.lib-menu-pinned = false;
+                                root.nav-prev-idx = root.nav-active-idx >= 0 ? root.nav-active-idx : 0;
+                                root.navigate("library");
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                    // 各子媒体库列表（Lucian #413 滑轨跟随高亮，点击直达对应子库）
+                    Rectangle {
+                        width: 100%;
+                        height: root.library-visible-views.length * 38px;
+                        background: transparent;
+
+                        if root.library-visible-views.length > 0: Rectangle {
+                            x: 0;
+                            y: max(0, root.lib-menu-hover-idx) * 38px;
+                            width: parent.width;
+                            height: 36px;
+                            border-radius: 10px;
+                            background: Theme.surface-pill-h;
+                            opacity: root.lib-menu-hover-idx >= 0 ? 1.0 : 0.0;
+                            animate y { duration: 240ms; easing: cubic-bezier(0.3, 1.35, 0.5, 1); }
+                            animate opacity { duration: 140ms; }
+                        }
+
+                        for lv[idx] in root.library-visible-views: Rectangle {
+                            x: 0;
+                            y: idx * 38px;
+                            width: parent.width;
+                            height: 36px;
+                            border-radius: 10px;
+                            background: (root.current-route == "library" && root.library-active-view == lv.id)
+                                ? Theme.accent-soft
+                                : transparent;
+
+                            if root.current-route == "library" && root.library-active-view == lv.id: Rectangle {
+                                x: 3px;
+                                y: 9px;
+                                width: 3px;
+                                height: 18px;
+                                border-radius: 1.5px;
+                                background: Theme.accent;
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 10px;
+                                spacing: 9px;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Image {
+                                        source: @image-url("icons/folder.svg");
+                                        width: 14px;
+                                        height: 14px;
+                                        colorize: (root.current-route == "library" && root.library-active-view == lv.id)
+                                            ? Theme.accent
+                                            : Theme.text-secondary;
+                                    }
+                                }
+                                Text {
+                                    text: lv.name;
+                                    color: (root.current-route == "library" && root.library-active-view == lv.id)
+                                        ? Theme.accent
+                                        : Theme.text;
+                                    font-size: 12.5px;
+                                    font-weight: (root.current-route == "library" && root.library-active-view == lv.id) ? 700 : 500;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                if root.current-route == "library" && root.library-active-view == lv.id: VerticalLayout {
+                                    alignment: center;
+                                    Image { source: @image-url("icons/check.svg"); width: 13px; height: 13px; colorize: Theme.accent; }
+                                }
+                            }
+
+                            lv-ta := TouchArea {
+                                enabled: root.lib-menu-open;
+                                mouse-cursor: pointer;
+                                changed has-hover => {
+                                    if self.has-hover {
+                                        root.lib-menu-hover-idx = idx;
+                                    } else if root.lib-menu-hover-idx == idx {
+                                        root.lib-menu-hover-idx = -1;
+                                    }
+                                }
+                                clicked => {
+                                    root.lib-trigger-hover = false;
+                                    root.lib-bridge-hover = false;
+                                    root.lib-all-hover = false;
+                                    root.lib-menu-hover-idx = -1;
+                                    root.lib-menu-pinned = false;
+                                    root.nav-prev-idx = root.nav-active-idx >= 0 ? root.nav-active-idx : 0;
+                                    root.open-library-from-home(lv.id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 服务器快切下拉菜单（移植 #413 Product dropdown + #037 Account switcher menu：滑轨跟随高亮 + 品牌图标方块 + 弹簧展开）
         if root.server-menu-open: TouchArea {
             width: 100%;
@@ -2258,8 +2557,8 @@ export component MainWindow inherits Window {
         }
 
         Rectangle {
-            // 右缘距窗口右边界固定 246px（对齐 #021 日夜开关加宽后的服务器按钮右缘）
-            x: clamp(parent.width - 246px - self.width, 12px, max(12px, parent.width - self.width - 12px));
+            // 右缘对齐服务器快切按钮（右侧为下载/刷新/日夜/设置/Win11 窗口控制）
+            x: clamp(parent.width - 297px - self.width + 64px, 12px, max(12px, parent.width - self.width - 12px));
             y: root.server-menu-open ? Theme.topbar-h + 6px : Theme.topbar-h - 6px;
             width: 274px;
             height: pop-col.preferred-height;
@@ -2460,6 +2759,7 @@ export component MainWindow inherits Window {
                 if k == "H" { root.navigate("home"); }
                 else if k == "L" { root.navigate("library"); }
                 else if k == "E" { root.navigate("favorites"); }
+                else if k == "A" { root.navigate("aggregate"); }
                 else if k == "D" { root.navigate("downloads"); }
                 else if k == "V" { root.navigate("servers"); }
                 else if k == "S" { root.quick-search-open = true; }

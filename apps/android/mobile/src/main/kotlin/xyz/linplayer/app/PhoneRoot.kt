@@ -147,8 +147,8 @@ private fun MainShell() {
     val route = entry?.destination?.route.orEmpty()
     val tab = when {
         route.endsWith(".Home") -> 0
-        route.endsWith(".MediaHub") -> 1
-        route.endsWith(".Favorites") -> 2
+        route.endsWith(".Aggregate") -> 1
+        route.endsWith(".Servers") -> 2
         route.endsWith(".Settings") -> 3
         else -> -1
     }
@@ -208,8 +208,8 @@ private fun MainShell() {
         nav.switchTab(
             when (it) {
                 0 -> Route.Home
-                1 -> Route.MediaHub
-                2 -> Route.Favorites
+                1 -> Route.Aggregate
+                2 -> Route.Servers
                 else -> Route.Settings
             }
         )
@@ -231,7 +231,7 @@ private fun MainShell() {
             val motion = xyz.linplayer.app.ui.theme.LocalMotionScale.current
             fun String?.isTopTab(): Boolean {
                 val r = this ?: return false
-                return r.endsWith(".Home") || r.endsWith(".MediaHub") || r.endsWith(".Favorites") || r.endsWith(".Settings")
+                return r.endsWith(".Home") || r.endsWith(".Aggregate") || r.endsWith(".Servers") || r.endsWith(".Settings")
             }
             Box(Modifier.fillMaxSize()) {
                 NavHost(

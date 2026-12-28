@@ -226,6 +226,18 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     }
     val isFileBrowse = fileSrcObj != null
     val fileServerId = remember(fileSrcObj) { fileSrcObj.str("server_id").orEmpty() }
+    val fileServerName = remember(fileSrcObj) {
+        fileSrcObj.str("server_name")?.takeIf { it.isNotBlank() }
+            ?: xyz.linplayer.app.ui.pages.SourceBrowseQueue.serverName.ifBlank { "夸克网盘" }
+    }
+    val fileKind = remember(fileSrcObj) {
+        fileSrcObj.str("kind")?.takeIf { it.isNotBlank() }
+            ?: xyz.linplayer.app.ui.pages.SourceBrowseQueue.kind.ifBlank { "quark" }
+    }
+    val fileDirPath = remember(fileSrcObj) {
+        fileSrcObj.str("dir_path")?.takeIf { it.isNotBlank() }
+            ?: xyz.linplayer.app.ui.pages.SourceBrowseQueue.dirPath
+    }
     var fileQualityPref by remember(route.itemId, fileSrcObj) {
         mutableStateOf(fileSrcObj.str("quality_id")?.ifBlank { "original" } ?: "original")
     }
@@ -292,6 +304,24 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
     /* 退场:**先松方向锁、等屏幕转回去,再 pop**。
        直接 pop 的话系统拍到的是详情页横着的第一帧,转过来就是用户说的「反之也有」;
        在这儿转,拍到的是播放页那块黑幕。等的这一下顺带把 OSD 撤了(见 [leaving])。 */
+    fun persistFileHistory(id: String, titleStr: String, pos: Double, dur: Double, finished: Boolean = false) {
+        if (!isFileBrowse || id.isBlank()) return
+        xyz.linplayer.app.ui.pages.SourceProgressStore.saveProgress(ctx, "quark:$id", pos, dur, finished)
+        xyz.linplayer.app.ui.pages.saveSourceHistoryFireAndForget(
+            app = app,
+            serverId = fileServerId,
+            serverName = fileServerName,
+            sourceKind = fileKind,
+            fileId = id,
+            name = titleStr,
+            dirPath = fileDirPath,
+            posSecs = pos,
+            durSecs = dur,
+            finished = finished,
+            raw = xyz.linplayer.app.ui.pages.SourceBrowseQueue.rawById[id],
+        )
+    }
+
     var leaving by remember { mutableStateOf(false) }
     val leave: () -> Unit = { leaving = true }
     LaunchedEffect(leaving) {
@@ -304,9 +334,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             if (everMoved || reported > 0.5) {
                 exitCommitted = true
                 if (isFileBrowse) {
-                    xyz.linplayer.app.ui.pages.SourceProgressStore.saveProgress(
-                        ctx, "quark:$activeItemId", reported, dur,
-                    )
+                    persistFileHistory(activeItemId, activeTitle, reported, dur)
                 } else {
                     app.updatePlaybackProgressLocal(
                         itemId = activeItemId,
@@ -443,10 +471,9 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         if (switchingEpisode || ep.id == activeItemId) return
         val outgoingPos = clock.position.doubleValue
         val outgoingId = activeItemId
+        val outgoingTitle = activeTitle
         if (isFileBrowse) {
-            xyz.linplayer.app.ui.pages.SourceProgressStore.saveProgress(
-                ctx, "quark:$outgoingId", outgoingPos, duration, finished = markCurrentWatched,
-            )
+            persistFileHistory(outgoingId, outgoingTitle, outgoingPos, duration, finished = markCurrentWatched)
         } else if (markCurrentWatched) {
             pendingWatchedId = outgoingId
             pendingWatchedDur = duration
@@ -691,6 +718,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
                     if (speed != 1.0) {
                         runCatching { app.call("player.setSpeed", args("speed" to speed)) }
                     }
+                    persistFileHistory(activeItemId, activeTitle, savedResume, duration)
                     return@runCatching
                 }
                 val src = if (activeItemId == route.itemId) {
@@ -934,13 +962,14 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             val curP = clock.position.doubleValue
             if (!paused && curP > 0) {
                 if (isFileBrowse) {
-                    xyz.linplayer.app.ui.pages.SourceProgressStore.saveProgress(ctx, "quark:$activeItemId", curP, duration)
+                    persistFileHistory(activeItemId, activeTitle, curP, duration)
                 } else runCatching {
                     app.call("emby.reportProgress", args("pos" to curP, "paused" to paused))
                 }
             }
         }
     }
+    val latestActiveTitle by rememberUpdatedState(activeTitle)
     DisposableEffect(route.itemId) {
         onDispose {
             app.wantsPip = false
@@ -956,7 +985,7 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
             var resolvedSeason = finalSeason
             if (!latestExitCommitted && (latestEverMoved || finalReported > 0.5)) {
                 if (isFileBrowse) {
-                    xyz.linplayer.app.ui.pages.SourceProgressStore.saveProgress(ctx, "quark:$finalId", finalReported, finalDur)
+                    persistFileHistory(finalId, latestActiveTitle, finalReported, finalDur)
                 } else {
                     resolvedSeason = app.updatePlaybackProgressLocal(
                         itemId = finalId,

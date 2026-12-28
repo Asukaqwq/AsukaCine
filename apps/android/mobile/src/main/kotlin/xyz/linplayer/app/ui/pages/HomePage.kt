@@ -334,7 +334,7 @@ fun HomePage(nav: NavController) {
                 onPick = { a -> pickServer = false; switchServer(a) },
                 // ☠ 这里必须是 navigate 不是 switchTab:2026-09-12 起服务器**不是 Tab 了**,
                 //    switchTab 会把它当成一根平级栈弹到起点 —— 表现是返回键回不到首页
-                onManage = { pickServer = false; nav.navigate(Route.Servers) },
+                onManage = { pickServer = false; nav.switchTab(Route.Servers) },
                 onAdd = { pickServer = false; nav.navigate(Route.AddServer) },
             )
         }

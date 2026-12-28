@@ -241,3 +241,56 @@ func Test合集栏默认显示(t *testing.T) {
 		t.Fatal("别的服务器不该被牵连 —— 这个开关的粒度就是服务器")
 	}
 }
+
+func TestAPIEnabledForServerAndCanonicalResolution(t *testing.T) {
+	p := DefaultPrefs()
+	if p.APIScopeMode != "all" || !p.APIEnabledForServer("https://tg-emby.example") {
+		t.Fatal("默认模式应为 all，对所有服务器生效")
+	}
+
+	p.APIScopeMode = "selected"
+	p.APIAllowedServers = []string{}
+	if p.APIEnabledForServer("https://tg-emby.example") {
+		t.Fatal("selected 模式下白名单为空时应全部屏蔽，不可回退为全开")
+	}
+
+	p.APIAllowedServers = []string{"https://nas.local:5055/"}
+	if !p.APIEnabledForServer("https://nas.local:5055") {
+		t.Fatal("白名单内的服务器（忽略尾斜杠）应放行")
+	}
+	if p.APIEnabledForServer("https://tg-emby.example") {
+		t.Fatal("未在白名单内的电报服务器应被严格屏蔽")
+	}
+
+	// 验证备用线路（如 Tailscale）可经 CanonicalServer 归并到所属主服务器
+	cfg := defaults()
+	idx := 0
+	cfg.Active = &idx
+	cfg.AccountList = []Account{
+		{
+			Server: "https://nas.local:5055",
+			Name:   "极影视",
+			Lines: []ServerLine{
+				{ID: "lan", Name: "局域网", URL: "https://nas.local:5055"},
+				{ID: "ts", Name: "Tailscale", URL: "https://100.64.0.9:5055"},
+			},
+			ActiveLine: 1,
+		},
+		{
+			Server: "https://tg-emby.example",
+			Name:   "电报服",
+		},
+	}
+	if err := cfg.SetPrefs(p); err != nil {
+		t.Fatalf("SetPrefs failed: %v", err)
+	}
+	if !cfg.APIEnabledFor("https://100.64.0.9:5055") {
+		t.Fatal("备用线路地址应归并至主服务器并命中白名单")
+	}
+	if !cfg.APIEnabledFor("") {
+		t.Fatal("空 serverID 应使用当前活跃账号（极影视）并放行")
+	}
+	if cfg.APIEnabledFor("https://tg-emby.example") {
+		t.Fatal("电报服务器不应允许外部 API 调用")
+	}
+}

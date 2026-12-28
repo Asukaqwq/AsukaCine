@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"linplayer/core/config"
 	"linplayer/core/paths"
 	"linplayer/core/secrets"
 )
@@ -208,5 +209,67 @@ func TestSeasonEpisodes_EmbyPriorityAndTMDBFallback(t *testing.T) {
 	}
 	if tmdbHits.Load() != hitsBeforeDetail {
 		t.Fatalf("expected disk cache hit with 0 extra TMDB calls, got %d -> %d", hitsBeforeDetail, tmdbHits.Load())
+	}
+}
+
+func TestSeasonEpisodes_DisallowedServerSkipsTMDB(t *testing.T) {
+	resetTMDBEpisodeCacheForTest()
+	origBase := tmdbAPIBase
+	defer func() { tmdbAPIBase = origBase }()
+	secrets.SetRuntimeAPIKeys("test-tmdb-key", "")
+	defer secrets.SetRuntimeAPIKeys("", "")
+
+	paths.SetRoot(t.TempDir())
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load failed: %v", err)
+	}
+	p := cfg.PrefsOf()
+	p.APIScopeMode = "selected"
+	p.APIAllowedServers = []string{"https://only-allowed-nas.local"}
+	if err := cfg.SetPrefs(p); err != nil {
+		t.Fatalf("SetPrefs failed: %v", err)
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatalf("cfg.Save failed: %v", err)
+	}
+	t.Cleanup(func() {
+		paths.SetRoot(t.TempDir())
+		_, _ = config.Load()
+	})
+
+	var tmdbHits atomic.Int32
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tmdbHits.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer tmdbSrv.Close()
+	tmdbAPIBase = tmdbSrv.URL
+
+	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/Users/u1/Items/series-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": "series-1", "ProviderIds": map[string]string{"Tmdb": "12971"}})
+		case "/Users/u1/Items":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"TotalRecordCount": 1,
+				"Items": []map[string]any{
+					{"Id": "ep-1", "Name": "1", "Type": "Episode", "SeriesId": "series-1", "ParentIndexNumber": 1, "IndexNumber": 1, "Overview": ""},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer embySrv.Close()
+
+	client := NewClient("LinPlayer/test")
+	sess := &Session{Server: embySrv.URL, Token: "tok", UserID: "u1", DeviceID: "d1"}
+	if _, err := client.SeasonEpisodes(context.Background(), sess, "series-1", 0, 20); err != nil {
+		t.Fatalf("SeasonEpisodes failed: %v", err)
+	}
+	if tmdbHits.Load() != 0 {
+		t.Fatalf("disallowed server should make 0 TMDB calls, got %d", tmdbHits.Load())
 	}
 }

@@ -36,14 +36,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -960,6 +964,186 @@ fun LpMenuItem(
         if (selected) Icon(LpIcons.check, null,
             Modifier.padding(start = Sp.x8).size(17.dp), tint = c.acc)
     }
+}
+
+/** 悬浮操作菜单相对锚点的定位方式（仿 Hills 无暗幕轻量悬浮浮层）。 */
+enum class MenuAnchor {
+    /** 挂在顶部图标按钮正下方、右对齐 */
+    DropdownEnd,
+    /** 贴合卡片左侧偏下悬浮（双列左卡） */
+    CardStart,
+    /** 贴合卡片右侧偏下悬浮（双列右卡） */
+    CardEnd,
+    /** 居中悬浮在被点按卡片上方/正中（自动避让状态栏与底部导航栏） */
+    CardCenter,
+}
+
+private class SmartMenuPositionProvider(
+    private val anchor: MenuAnchor,
+    private val marginPx: Int,
+    private val topSafePx: Int,
+    private val bottomSafePx: Int,
+    private val overlapYPx: Int,
+    private val overlapXPx: Int,
+) : androidx.compose.ui.window.PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: androidx.compose.ui.unit.IntRect,
+        windowSize: androidx.compose.ui.unit.IntSize,
+        layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+        popupContentSize: androidx.compose.ui.unit.IntSize,
+    ): androidx.compose.ui.unit.IntOffset {
+        val maxX = (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx)
+        val rawX = when (anchor) {
+            MenuAnchor.DropdownEnd -> anchorBounds.right - popupContentSize.width
+            MenuAnchor.CardStart -> anchorBounds.left + overlapXPx
+            MenuAnchor.CardEnd -> anchorBounds.right - popupContentSize.width - overlapXPx
+            MenuAnchor.CardCenter -> anchorBounds.left + (anchorBounds.width - popupContentSize.width) / 2
+        }
+        val x = rawX.coerceIn(marginPx, maxX)
+
+        val maxY = (windowSize.height - popupContentSize.height - bottomSafePx).coerceAtLeast(topSafePx)
+        val rawY = when (anchor) {
+            MenuAnchor.DropdownEnd -> anchorBounds.bottom + overlapYPx / 4
+            MenuAnchor.CardStart, MenuAnchor.CardEnd -> anchorBounds.top + overlapYPx
+            MenuAnchor.CardCenter -> {
+                val below = anchorBounds.top + anchorBounds.height / 3
+                if (below + popupContentSize.height <= windowSize.height - bottomSafePx) {
+                    below
+                } else {
+                    anchorBounds.bottom - popupContentSize.height
+                }
+            }
+        }
+        val y = rawY.coerceIn(topSafePx, maxY)
+        return androidx.compose.ui.unit.IntOffset(x, y)
+    }
+}
+
+/**
+ * Hills 风格无暗幕轻悬浮操作菜单（锚定到具体卡片或按钮，不压黑全屏、不另起整页/大弹窗）。
+ * 保留 Lucian #038 弹性绽放动效与磨砂通透表面，点菜单外或返回键即刻收起。
+ */
+@Composable
+fun LpFloatingMenu(
+    open: Boolean,
+    onDismiss: () -> Unit,
+    anchor: MenuAnchor = MenuAnchor.CardCenter,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    if (!open) return
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val screenH = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+    val topInset = androidx.compose.foundation.layout.WindowInsets.statusBars
+        .asPaddingValues().calculateTopPadding()
+    val bottomInset = androidx.compose.foundation.layout.WindowInsets.navigationBars
+        .asPaddingValues().calculateBottomPadding()
+    val provider = remember(anchor, topInset, bottomInset, density) {
+        with(density) {
+            SmartMenuPositionProvider(
+                anchor = anchor,
+                marginPx = 14.dp.roundToPx(),
+                topSafePx = (topInset + 10.dp).roundToPx(),
+                bottomSafePx = (bottomInset + 16.dp).roundToPx(),
+                overlapYPx = 40.dp.roundToPx(),
+                overlapXPx = 26.dp.roundToPx(),
+            )
+        }
+    }
+    androidx.compose.ui.window.Popup(
+        popupPositionProvider = provider,
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.PopupProperties(focusable = true),
+    ) {
+        var shown by remember { mutableStateOf(false) }
+        androidx.compose.runtime.LaunchedEffect(Unit) { shown = true }
+        val sc by animateFloatAsState(
+            if (shown) 1f else 0.88f, lpTween(360, LpEasing.uxSpring), label = "fmenuS",
+        )
+        val op by animateFloatAsState(
+            if (shown) 1f else 0f, lpTween(140, LpEasing.uxEase), label = "fmenuA",
+        )
+        val origin = when (anchor) {
+            MenuAnchor.DropdownEnd, MenuAnchor.CardEnd -> androidx.compose.ui.graphics.TransformOrigin(0.92f, 0.08f)
+            MenuAnchor.CardStart -> androidx.compose.ui.graphics.TransformOrigin(0.12f, 0.08f)
+            MenuAnchor.CardCenter -> androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.25f)
+        }
+        val c = Lp.colors
+        val menuShape = RoundedCornerShape(18.dp)
+        val surfaceBg = if (c.isDark) Color(0xF223252C) else Color(0xF5F7F8FA)
+        val rimBorder = if (c.isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
+        val shadowAlpha = if (c.isDark) 0.44f else 0.17f
+        Column(
+            Modifier
+                .graphicsLayer { scaleX = sc; scaleY = sc; alpha = op; transformOrigin = origin }
+                .widthIn(min = 204.dp, max = 252.dp)
+                .heightIn(max = (screenH * 0.72f).dp)
+                .shadow(20.dp, menuShape, ambientColor = Color.Black.copy(alpha = shadowAlpha), spotColor = Color.Black.copy(alpha = shadowAlpha))
+                .clip(menuShape)
+                .background(surfaceBg)
+                .border(Dim.hairline, rimBorder, menuShape)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            content = content,
+        )
+    }
+}
+
+/** 悬浮操作菜单单行项（图标 + 标签 + 可选右侧状态值/选中勾）。 */
+@Composable
+fun LpFloatingMenuItem(
+    icon: ImageVector,
+    label: String,
+    value: String? = null,
+    selected: Boolean = false,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val c = Lp.colors
+    val tint = when {
+        danger -> c.bad
+        selected -> c.acc
+        else -> c.fg
+    }
+    val rowShape = RoundedCornerShape(11.dp)
+    Row(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 42.dp)
+            .clip(rowShape)
+            .background(if (selected) c.accDim else Color.Transparent)
+            .pressable(onClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, Modifier.size(18.dp), tint = tint)
+        Spacer(Modifier.width(13.dp))
+        Text(
+            label,
+            Modifier.weight(1f),
+            color = tint,
+            fontSize = 14.5.sp,
+            fontWeight = if (selected || danger) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!value.isNullOrEmpty()) {
+            Spacer(Modifier.width(8.dp))
+            Text(value, color = c.fg3, fontSize = 12.sp, maxLines = 1)
+        } else if (selected) {
+            Spacer(Modifier.width(8.dp))
+            Icon(LpIcons.check, null, Modifier.size(16.dp), tint = c.acc)
+        }
+    }
+}
+
+/** 悬浮操作菜单内的分组细分割线。 */
+@Composable
+fun LpFloatingMenuDivider() {
+    Box(
+        Modifier.fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .height(Dim.hairline)
+            .background(Lp.colors.line),
+    )
 }
 
 // ---------------------------------------------------------------- 分隔与容器

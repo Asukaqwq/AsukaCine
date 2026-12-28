@@ -4,9 +4,11 @@ import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -30,7 +34,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -43,9 +49,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -55,13 +63,18 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.NavController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import xyz.linplayer.app.data.Account
+import xyz.linplayer.app.data.AppState
 import xyz.linplayer.app.data.Block
 import xyz.linplayer.app.data.Item
+import xyz.linplayer.app.data.dbl
 import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.ToastKind
 import xyz.linplayer.app.data.arr
@@ -70,6 +83,7 @@ import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
 import xyz.linplayer.app.ui.Route
+import xyz.linplayer.app.ui.switchTab
 import xyz.linplayer.app.ui.components.Body
 import xyz.linplayer.app.ui.components.BtnKind
 import xyz.linplayer.app.ui.components.Dim3
@@ -143,20 +157,158 @@ data class SourceEntryMeta(
     val raw: JsonElement?,
 )
 
+/** 网盘 / 夸克播放历史记录（由 Go 核心 source_history.json 持久化）。 */
+@Immutable
+data class SourceHistoryItem(
+    val serverId: String,
+    val serverName: String,
+    val sourceKind: String,
+    val fileId: String,
+    val name: String,
+    val dirPath: String,
+    val posSecs: Double,
+    val durSecs: Double,
+    val finished: Boolean,
+    val updatedAt: Long,
+    val raw: JsonElement?,
+) {
+    val progress: Float
+        get() = when {
+            finished -> 1f
+            durSecs > 0.0 && posSecs > 0.0 -> (posSecs / durSecs).toFloat().coerceIn(0f, 1f)
+            else -> 0f
+        }
+
+    val progressLabel: String
+        get() = when {
+            finished -> "已看完"
+            posSecs > 5.0 && durSecs > 0.0 -> "${formatProgressHms(posSecs)} / ${formatProgressHms(durSecs)}"
+            posSecs > 5.0 -> "上次看到 ${formatProgressHms(posSecs)}"
+            else -> "刚刚播放"
+        }
+
+    companion object {
+        fun from(e: JsonElement?): SourceHistoryItem? {
+            val o = e.obj() ?: return null
+            val fid = o.str("file_id")?.takeIf { it.isNotBlank() } ?: return null
+            return SourceHistoryItem(
+                serverId = o.str("server_id").orEmpty(),
+                serverName = o.str("server_name")?.takeIf { it.isNotBlank() } ?: "夸克网盘",
+                sourceKind = o.str("source_kind")?.takeIf { it.isNotBlank() } ?: "quark",
+                fileId = fid,
+                name = o.str("name")?.takeIf { it.isNotBlank() } ?: fid,
+                dirPath = o.str("dir_path").orEmpty(),
+                posSecs = o.dbl("pos_secs") ?: 0.0,
+                durSecs = o.dbl("dur_secs") ?: 0.0,
+                finished = o.bool("finished"),
+                updatedAt = o.long("updated_at") ?: 0L,
+                raw = o["raw"],
+            )
+        }
+
+        fun list(e: JsonElement?): List<SourceHistoryItem> = e.arr().mapNotNull { from(it) }
+    }
+}
+
+private val sourceHistoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+/** 后台异步写入网盘播放历史（使用独立 IO 协程，退出播放页 onDispose 时也不会被取消）。 */
+fun saveSourceHistoryFireAndForget(
+    app: AppState,
+    serverId: String,
+    serverName: String,
+    sourceKind: String,
+    fileId: String,
+    name: String,
+    dirPath: String,
+    posSecs: Double,
+    durSecs: Double,
+    finished: Boolean = false,
+    raw: JsonElement? = null,
+) {
+    if (fileId.isBlank()) return
+    sourceHistoryScope.launch {
+        runCatching {
+            val payload = buildMap<String, JsonElement> {
+                if (serverId.isNotBlank()) put("server_id", JsonPrimitive(serverId))
+                if (serverName.isNotBlank()) put("server_name", JsonPrimitive(serverName))
+                if (sourceKind.isNotBlank()) put("source_kind", JsonPrimitive(sourceKind))
+                put("file_id", JsonPrimitive(fileId))
+                if (name.isNotBlank()) put("name", JsonPrimitive(name))
+                if (dirPath.isNotBlank()) put("dir_path", JsonPrimitive(dirPath))
+                put("pos_secs", JsonPrimitive(posSecs.coerceAtLeast(0.0)))
+                if (durSecs > 0.0) put("dur_secs", JsonPrimitive(durSecs))
+                put("finished", JsonPrimitive(finished || (durSecs > 60.0 && posSecs >= durSecs * 0.92)))
+                if (raw != null) put("raw", raw)
+            }
+            app.call("source.historySave", JsonObject(payload))
+        }
+    }
+}
+
+/** 从历史记录或聚合视界一键直接续播夸克/网盘视频（自动回填断点与 raw 元数据）。 */
+fun launchSourceHistoryItem(ctx: Context, nav: NavController, item: SourceHistoryItem) {
+    val qualityPref = SourceProgressStore.getQualityPref(ctx)
+    if (item.finished) {
+        SourceProgressStore.saveProgress(ctx, "quark:${item.fileId}", 0.0, item.durSecs, finished = true)
+    } else if (item.posSecs > 5.0) {
+        SourceProgressStore.saveProgress(ctx, "quark:${item.fileId}", item.posSecs, item.durSecs)
+    }
+    SourceBrowseQueue.setSingle(item, qualityPref)
+    val fileSrcJson = JsonObject(buildMap {
+        put("server_id", JsonPrimitive(item.serverId))
+        put("server_name", JsonPrimitive(item.serverName))
+        put("quality_id", JsonPrimitive(qualityPref))
+        put("kind", JsonPrimitive(item.sourceKind))
+        if (item.dirPath.isNotBlank()) put("dir_path", JsonPrimitive(item.dirPath))
+    }).toString()
+    nav.navigate(Route.Player(item.fileId, item.name, fileSrc = fileSrcJson))
+}
+
 /** 同目录视频列表与元数据内存交接箱（供 BrowsePage → PlayerPage 支持上下集、选集抽屉与同目录字幕）。 */
 object SourceBrowseQueue {
     @Volatile var serverId: String = ""
+    @Volatile var serverName: String = ""
     @Volatile var kind: String = ""
+    @Volatile var dirPath: String = ""
     @Volatile var qualityPref: String = "original"
     @Volatile var siblings: List<SourceEntryMeta> = emptyList()
     @Volatile var rawById: Map<String, JsonElement> = emptyMap()
 
-    fun set(serverId: String, kind: String, qualityPref: String, videos: List<SourceEntryMeta>) {
+    fun set(
+        serverId: String,
+        kind: String,
+        qualityPref: String,
+        videos: List<SourceEntryMeta>,
+        serverName: String = "",
+        dirPath: String = "",
+    ) {
         this.serverId = serverId
+        this.serverName = serverName
         this.kind = kind
+        this.dirPath = dirPath
         this.qualityPref = qualityPref
         this.siblings = videos
         this.rawById = videos.mapNotNull { e -> e.raw?.let { e.id to it } }.toMap()
+    }
+
+    fun setSingle(item: SourceHistoryItem, qualityPref: String) {
+        val entry = SourceEntryMeta(
+            id = item.fileId,
+            name = item.name,
+            isDir = false,
+            isVideo = true,
+            size = null,
+            raw = item.raw,
+        )
+        set(
+            serverId = item.serverId,
+            kind = item.sourceKind,
+            qualityPref = qualityPref,
+            videos = listOf(entry),
+            serverName = item.serverName,
+            dirPath = item.dirPath,
+        )
     }
 
     fun toItems(): List<Item> = siblings.mapIndexed { idx, e ->
@@ -193,6 +345,27 @@ private fun formatProgressHms(secs: Double): String {
 }
 
 /**
+ * 网盘 / 文件浏览页跨播放页往返的进程级状态快照（单槽位存入 PageCache，
+ * 避免从播放器返回时 composition 重建导致目录栈与滚动位置退回根目录）。
+ */
+private data class BrowsePageSavedState(
+    val source: JsonObject? = null,
+    val allAccounts: List<Account> = emptyList(),
+    val browseSources: List<Account> = emptyList(),
+    val stack: List<Pair<String?, String>> = emptyList(),
+    val entries: List<SourceEntryMeta> = emptyList(),
+    val state: Block<Unit> = Block.Loading,
+    val fetchedKey: String? = null,
+    val fetchedReload: Int = -1,
+    val loadedAccVer: Long = -1L,
+    val searchOpen: Boolean = false,
+    val searchInput: String = "",
+    val activeSearch: String = "",
+    val scrollIndex: Int = 0,
+    val scrollOffset: Int = 0,
+)
+
+/**
  * 网盘 / 文件浏览页（支持夸克网盘直挂与本机文件夹）。
  *
  * - `homeMode = true`：当前活跃账号是夸克网盘等文件源时直接作为「首页」呈现，
@@ -203,23 +376,29 @@ private fun formatProgressHms(secs: Double): String {
 fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
-    val list = rememberLazyListState()
     val ctx = LocalContext.current
     val tabClearance = LocalTabClearance.current
 
-    var source by remember { mutableStateOf<JsonObject?>(null) }
-    var allAccounts by remember { mutableStateOf<List<Account>>(emptyList()) }
-    var browseSources by remember { mutableStateOf<List<Account>>(emptyList()) }
-    var stack by remember { mutableStateOf<List<Pair<String?, String>>>(emptyList()) }
-    var entries by remember { mutableStateOf<List<SourceEntryMeta>>(emptyList()) }
-    var state by remember { mutableStateOf<Block<Unit>>(Block.Loading) }
+    val cacheKey = if (homeMode) "browse.home" else "browse.route"
+    var saved by xyz.linplayer.app.data.keepState(cacheKey) { BrowsePageSavedState() }
+    val list = rememberLazyListState(saved.scrollIndex, saved.scrollOffset)
+
+    var source by remember(cacheKey) { mutableStateOf(saved.source) }
+    var allAccounts by remember(cacheKey) { mutableStateOf(saved.allAccounts) }
+    var browseSources by remember(cacheKey) { mutableStateOf(saved.browseSources) }
+    var stack by remember(cacheKey) { mutableStateOf(saved.stack) }
+    var entries by remember(cacheKey) { mutableStateOf(saved.entries) }
+    var state by remember(cacheKey) { mutableStateOf(saved.state) }
+    var fetchedKey by remember(cacheKey) { mutableStateOf(saved.fetchedKey) }
+    var fetchedReload by remember(cacheKey) { mutableIntStateOf(saved.fetchedReload) }
+    var loadedAccVer by remember(cacheKey) { mutableStateOf(saved.loadedAccVer) }
     var adding by remember { mutableStateOf(false) }
-    var reload by remember { mutableIntStateOf(0) }
+    var reload by remember(cacheKey) { mutableIntStateOf(saved.fetchedReload.coerceAtLeast(0)) }
     var progressTick by remember { mutableIntStateOf(0) }
 
-    var searchOpen by remember { mutableStateOf(false) }
-    var searchInput by remember { mutableStateOf("") }
-    var activeSearch by remember { mutableStateOf("") }
+    var searchOpen by remember(cacheKey) { mutableStateOf(saved.searchOpen) }
+    var searchInput by remember(cacheKey) { mutableStateOf(saved.searchInput) }
+    var activeSearch by remember(cacheKey) { mutableStateOf(saved.activeSearch) }
     var qualityPref by remember { mutableStateOf(SourceProgressStore.getQualityPref(ctx)) }
 
     var pickServer by remember { mutableStateOf(false) }
@@ -228,17 +407,45 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
 
     val accVer by app.accountsVersion.collectAsState()
 
-    // 从播放页返回时刷新本地断点标签
+    SideEffect {
+        saved = saved.copy(
+            source = source,
+            allAccounts = allAccounts,
+            browseSources = browseSources,
+            stack = stack,
+            entries = entries,
+            state = state,
+            fetchedKey = fetchedKey,
+            fetchedReload = fetchedReload,
+            loadedAccVer = loadedAccVer,
+            searchOpen = searchOpen,
+            searchInput = searchInput,
+            activeSearch = activeSearch,
+            scrollIndex = list.firstVisibleItemIndex,
+            scrollOffset = list.firstVisibleItemScrollOffset,
+        )
+    }
+
+    // 从播放页返回时刷新本地断点标签；离开组合时保住当前滚动位置
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, ev ->
             if (ev == Lifecycle.Event.ON_RESUME) progressTick++
         }
         lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(obs)
+            saved = saved.copy(
+                scrollIndex = list.firstVisibleItemIndex,
+                scrollOffset = list.firstVisibleItemScrollOffset,
+            )
+        }
     }
 
     LaunchedEffect(reload, accVer) {
+        if (source != null && reload == fetchedReload && loadedAccVer == accVer && stack.isNotEmpty()) {
+            return@LaunchedEffect
+        }
         val cur = runCatching { app.call("source.currentSource") }.getOrNull().obj()
             ?.takeIf { it.bool("active") && !it.str("server_id").isNullOrBlank() }
         val accs = Account.list(runCatching { app.call("account.listAccounts") }.getOrNull())
@@ -249,8 +456,11 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
         val prevServerId = source.str("server_id")
         val nextServerId = cur.str("server_id")
         source = cur
+        loadedAccVer = accVer
         if (cur == null) {
             stack = emptyList()
+            entries = emptyList()
+            fetchedKey = null
             activeSearch = ""
             searchInput = ""
             searchOpen = false
@@ -258,6 +468,7 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
             val rootLabel = if (cur.str("source_kind") == "quark") "全部文件"
             else cur.str("server_name")?.takeIf { it.isNotBlank() } ?: folderName(nextServerId ?: "")
             stack = listOf(null to rootLabel)
+            fetchedKey = null
             activeSearch = ""
             searchInput = ""
         }
@@ -267,6 +478,19 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
     val curSourceKind = source.str("source_kind").orEmpty()
     val isQuark = curSourceKind == "quark"
     val activeAccount = allAccounts.firstOrNull { it.isActive } ?: allAccounts.firstOrNull { it.id == curServerId }
+    var recentHistory by remember(cacheKey) { mutableStateOf<List<SourceHistoryItem>>(emptyList()) }
+
+    LaunchedEffect(curServerId, reload, progressTick) {
+        if (curServerId.isEmpty()) {
+            recentHistory = emptyList()
+            return@LaunchedEffect
+        }
+        recentHistory = SourceHistoryItem.list(
+            runCatching {
+                app.call("source.historyList", args("server_id" to curServerId, "limit" to 12))
+            }.getOrNull()
+        )
+    }
 
     LaunchedEffect(curServerId, stack, activeSearch, reload) {
         if (stack.isEmpty() || curServerId.isEmpty()) {
@@ -274,13 +498,19 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
             entries = emptyList()
             return@LaunchedEffect
         }
+        val dir = stack.last().first
+        val reqKey = "$curServerId|${dir.orEmpty()}|$activeSearch"
+        val forceRefresh = reload != fetchedReload
+        if (!forceRefresh && state is Block.Ok && fetchedKey == reqKey) {
+            return@LaunchedEffect
+        }
+        val switchedDir = fetchedKey != null && fetchedKey != reqKey
         state = Block.Loading
         entries = emptyList()
         val r = runCatching {
             if (activeSearch.isNotBlank()) {
                 app.call("source.search", args("server_id" to curServerId, "query" to activeSearch))
             } else {
-                val dir = stack.last().first
                 val a = buildMap<String, Any> {
                     put("server_id", curServerId)
                     if (dir != null) put("dir_id", dir)
@@ -301,6 +531,9 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
                     raw = o["raw"],
                 )
             }
+            fetchedKey = reqKey
+            fetchedReload = reload
+            if (switchedDir) runCatching { list.scrollToItem(0) }
             Block.Ok(Unit)
         }, { e ->
             val ce = e as? xyz.linplayer.app.core.CoreException
@@ -321,13 +554,21 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
     BackHandler(enabled = canGoUp) { goUp() }
 
     val openVideo: (SourceEntryMeta) -> Unit = { e ->
+        saved = saved.copy(
+            scrollIndex = list.firstVisibleItemIndex,
+            scrollOffset = list.firstVisibleItemScrollOffset,
+        )
+        val srvName = activeAccount?.name ?: source.str("server_name") ?: "夸克网盘"
+        val dirPath = stack.map { it.second }.filter { it.isNotBlank() }.joinToString(" / ")
         val videos = entries.filter { !it.isDir && it.isVideo }
-        SourceBrowseQueue.set(curServerId, curSourceKind, qualityPref, videos)
-        val fileSrcJson = JsonObject(mapOf(
-            "server_id" to JsonPrimitive(curServerId),
-            "quality_id" to JsonPrimitive(qualityPref),
-            "kind" to JsonPrimitive(curSourceKind),
-        )).toString()
+        SourceBrowseQueue.set(curServerId, curSourceKind, qualityPref, videos, srvName, dirPath)
+        val fileSrcJson = JsonObject(buildMap {
+            put("server_id", JsonPrimitive(curServerId))
+            put("server_name", JsonPrimitive(srvName))
+            put("quality_id", JsonPrimitive(qualityPref))
+            put("kind", JsonPrimitive(curSourceKind))
+            if (dirPath.isNotBlank()) put("dir_path", JsonPrimitive(dirPath))
+        }).toString()
         nav.navigate(Route.Player(e.id, e.name, fileSrc = fileSrcJson))
     }
 
@@ -496,11 +737,32 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
                 else -> {
                     // 读取 progressTick 触发返回后刷新断点标签
                     val tick = progressTick
+                    val showRecent = stack.size <= 1 && activeSearch.isBlank() && recentHistory.isNotEmpty()
                     LazyColumn(
                         Modifier.fillMaxSize(),
                         list,
                         contentPadding = PaddingValues(bottom = bottomPad),
                     ) {
+                        if (showRecent) {
+                            item("quark-recent") {
+                                BrowseRecentHistoryStrip(
+                                    items = recentHistory,
+                                    onPlay = { h -> launchSourceHistoryItem(ctx, nav, h) },
+                                    onDelete = { h ->
+                                        scope.launch {
+                                            runCatching {
+                                                app.call(
+                                                    "source.historyDelete",
+                                                    args("server_id" to h.serverId, "file_id" to h.fileId),
+                                                )
+                                            }.onSuccess {
+                                                recentHistory = recentHistory.filterNot { x -> x.fileId == h.fileId }
+                                            }.onFailure { app.report(it) }
+                                        }
+                                    },
+                                )
+                            }
+                        }
                         items(entries, key = { it.id }) { e ->
                             val progSecs = remember(e.id, tick) {
                                 if (e.isVideo) SourceProgressStore.getProgress(ctx, "quark:${e.id}") else 0.0
@@ -673,7 +935,7 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
                             )
                         }
                         if (allAccounts.isNotEmpty()) Hairline(Modifier.padding(vertical = Sp.x6))
-                        LpMenuItem("管理服务器…", { pickServer = false; nav.navigate(Route.Servers) })
+                        LpMenuItem("管理服务器…", { pickServer = false; nav.switchTab(Route.Servers) })
                         LpMenuItem("添加服务器…", { pickServer = false; nav.navigate(Route.AddServer) })
                     }
                 }
@@ -708,6 +970,113 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
     }
 
     if (adding) AddFolderDialog(ctx, onDismiss = { adding = false }, onPick = addFolder)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun BrowseRecentHistoryStrip(
+    items: List<SourceHistoryItem>,
+    onPlay: (SourceHistoryItem) -> Unit,
+    onDelete: (SourceHistoryItem) -> Unit,
+) {
+    val c = Lp.colors
+    val haptic = LocalHapticFeedback.current
+    Column(Modifier.fillMaxWidth().padding(top = Sp.x10, bottom = Sp.x6)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = Sp.x16, vertical = Sp.x4),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("最近观看", color = c.fg, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+            Text("${items.size} 条 · 点击续播", color = c.fg3, fontSize = 11.5.sp)
+        }
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = Sp.x16, vertical = Sp.x4),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(items, key = { "rh:${it.serverId}:${it.fileId}" }) { h ->
+                val shape = RoundedCornerShape(12.dp)
+                Column(
+                    Modifier.width(196.dp)
+                        .clip(shape)
+                        .background(c.s1)
+                        .border(Dim.hairline, c.line, shape)
+                        .combinedClickable(
+                            onClick = { onPlay(h) },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onDelete(h)
+                            },
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(22.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(c.acc.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(LpIcons.play, null, Modifier.size(12.dp), tint = c.acc)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            h.name,
+                            Modifier.weight(1f),
+                            color = c.fg,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Box(
+                            Modifier.size(22.dp)
+                                .clip(RoundedCornerShape(R.pill))
+                                .pressable({ onDelete(h) }),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(LpIcons.close, "移除记录", Modifier.size(12.dp), tint = c.fg3)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        h.progressLabel,
+                        color = if (h.finished) c.fg3 else c.acc,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (h.dirPath.isNotBlank()) {
+                        Text(
+                            h.dirPath,
+                            color = c.fg3,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 1.dp),
+                        )
+                    }
+                    if (h.progress > 0f) {
+                        Spacer(Modifier.height(6.dp))
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(R.pill))
+                                .background(c.s3),
+                        ) {
+                            Box(
+                                Modifier.fillMaxWidth(h.progress.coerceIn(0.05f, 1f))
+                                    .fillMaxHeight()
+                                    .background(if (h.finished) c.ok else c.acc),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Hairline(Modifier.padding(top = Sp.x8))
+    }
 }
 
 @Composable

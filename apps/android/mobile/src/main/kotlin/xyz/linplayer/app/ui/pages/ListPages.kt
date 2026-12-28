@@ -612,35 +612,103 @@ private fun clockOf(secs: Double): String {
 @Composable
 fun HistoryPage(nav: NavController) {
     val app = LocalApp.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
-    var onlyCurrent by remember { mutableStateOf(true) }
+    var onlyCurrent by remember { mutableStateOf(false) }
     var recs by remember { mutableStateOf<List<JsonObject>?>(null) }
+    var quarkRecs by remember { mutableStateOf<List<SourceHistoryItem>>(emptyList()) }
     val dateFmt = remember { java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()) }
     LaunchedEffect(onlyCurrent) {
-        recs = runCatching { app.call("emby.watchHistoryList", args("current_only" to onlyCurrent)) }
-            .getOrNull().arr().mapNotNull { it.obj() }
-            // 核心层不保证顺序,排序是展示层的事
-            .sortedByDescending { it.long("last_played_at") ?: 0L }
+        launch {
+            recs = runCatching { app.call("emby.watchHistoryList", args("current_only" to onlyCurrent)) }
+                .getOrNull().arr().mapNotNull { it.obj() }
+                // 核心层不保证顺序,排序是展示层的事
+                .sortedByDescending { it.long("last_played_at") ?: 0L }
+        }
+        launch {
+            val activeFbId = if (onlyCurrent) app.activeFileBrowse.value?.id.orEmpty() else ""
+            val a = buildMap<String, Any> {
+                put("limit", 120)
+                if (activeFbId.isNotEmpty()) put("server_id", activeFbId)
+            }
+            quarkRecs = SourceHistoryItem.list(
+                runCatching { app.call("source.historyList", args(*a.toList().toTypedArray())) }.getOrNull()
+            )
+        }
     }
 
     LpScaffold("观看历史", onBack = { nav.popBackStack() }, scrolled = rememberScrolled(list)) { pad ->
         LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = pad.calculateBottomPadding())) {
             item("scope") {
                 Row(Modifier.padding(horizontal = Sp.x16, vertical = Sp.x8), horizontalArrangement = Arrangement.spacedBy(Sp.x6)) {
-                    ToneChip("当前服务器", on = onlyCurrent) { onlyCurrent = true }
                     ToneChip("全部服务器", on = !onlyCurrent) { onlyCurrent = false }
+                    ToneChip("当前服务器", on = onlyCurrent) { onlyCurrent = true }
                 }
             }
             item("src") { SourceHistoryRow(nav) }
+
+            if (quarkRecs.isNotEmpty()) {
+                item("quark-h") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = Sp.x16, end = Sp.x12, top = Sp.x16, bottom = Sp.x6),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        xyz.linplayer.app.ui.components.H2("网盘 / 夸克记录", Modifier.weight(1f))
+                        LpButton("清空", {
+                            scope.launch {
+                                runCatching { app.call("source.historyClear") }
+                                    .onSuccess {
+                                        quarkRecs = emptyList()
+                                        app.toast("已清空网盘观看记录", ToastKind.Ok)
+                                    }
+                                    .onFailure { app.report(it) }
+                            }
+                        }, kind = BtnKind.Secondary)
+                    }
+                }
+                items(quarkRecs, key = { "qh:${it.serverId}:${it.fileId}" }) { qh ->
+                    val whenText = if (qh.updatedAt > 0) dateFmt.format(java.util.Date(qh.updatedAt)) else ""
+                    val sub = listOfNotNull(
+                        qh.serverName.takeIf { it.isNotBlank() },
+                        qh.dirPath.takeIf { it.isNotBlank() },
+                        whenText.takeIf { it.isNotBlank() },
+                    ).joinToString(" · ")
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            LpCell(
+                                label = qh.name,
+                                sub = sub,
+                                value = qh.progressLabel,
+                                onClick = { launchSourceHistoryItem(ctx, nav, qh) },
+                            )
+                        }
+                        LpIconButton(LpIcons.close, "删除记录") {
+                            scope.launch {
+                                runCatching {
+                                    app.call("source.historyDelete", args("server_id" to qh.serverId, "file_id" to qh.fileId))
+                                }.onSuccess {
+                                    SourceProgressStore.saveProgress(ctx, "quark:${qh.fileId}", 0.0, 0.0, finished = true)
+                                    quarkRecs = quarkRecs.filterNot { x -> x.serverId == qh.serverId && x.fileId == qh.fileId }
+                                }.onFailure { app.report(it) }
+                            }
+                        }
+                    }
+                    Hairline()
+                }
+            }
+
             val rows = recs
             if (rows == null) item("skel") {
                 Column(Modifier.padding(Sp.x16)) {
                     repeat(4) { Skeleton(Modifier.fillMaxWidth().height(56.dp)); Spacer(Modifier.height(Sp.x10)) }
                 }
-            } else if (rows.isEmpty()) item("none") {
-                EmptyState("还没有观看记录", "看过的片会记在本机,换服务器或重装之后还在。", LpIcons.rewind)
-            } else {
+            } else if (rows.isEmpty() && quarkRecs.isEmpty()) item("none") {
+                EmptyState("还没有观看记录", "看过的影片和夸克视频会记在本机,换服务器或重装之后还在。", LpIcons.rewind)
+            } else if (rows.isNotEmpty()) {
                 item("h") { xyz.linplayer.app.ui.components.H2("服务器", Modifier.padding(Sp.x16)) }
                 items(rows.take(200), key = { it.str("record_id") ?: "" }) { rec ->
                     val series = rec.str("series_title").orEmpty()

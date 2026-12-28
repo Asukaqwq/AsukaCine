@@ -231,12 +231,13 @@ fn run_player_window_mode(core: CoreClient, data_dir: PathBuf, spec_path: PathBu
                 ),
                 "downloaded" => pc.play_downloaded(&c, launch_spec.download_id.clone()),
                 "local_file" => pc.play_local_file(&c, launch_spec.local_path.clone()),
-                "source_entry" => pc.play_source_entry(
+                "source_entry" => pc.play_source_entry_with_dir(
                     &c,
                     launch_spec.source_server_id.clone(),
                     launch_spec.source_entry_id.clone(),
                     launch_spec.source_entry_name.clone(),
                     launch_spec.source_entry_raw.clone(),
+                    launch_spec.source_dir_path.clone(),
                     launch_spec.source_quality_id.clone(),
                     launch_spec.source_siblings.clone(),
                 ),
@@ -802,9 +803,9 @@ fn main() -> Result<()> {
                 "global.help" => ui.set_shortcuts_help_open(!ui.get_shortcuts_help_open()),
                 "nav.1" => ui.invoke_navigate("home".into()),
                 "nav.2" => ui.invoke_navigate("library".into()),
-                "nav.3" => ui.invoke_navigate("discover".into()),
-                "nav.4" => ui.invoke_navigate("downloads".into()),
-                "nav.5" => ui.invoke_navigate("plugins".into()),
+                "nav.3" => ui.invoke_navigate("favorites".into()),
+                "nav.4" => ui.invoke_navigate("aggregate".into()),
+                "nav.5" => ui.invoke_navigate("downloads".into()),
                 "nav.6" => ui.invoke_navigate("servers".into()),
                 "nav.7" => ui.invoke_navigate("settings".into()),
                 _ => return false,
@@ -1136,6 +1137,19 @@ fn main() -> Result<()> {
     {
         let c = ctx.clone();
         main_ui.on_browse_change_quality_pref(move |idx| browse::set_quality_pref(&c, idx));
+    }
+    {
+        let c = ctx.clone();
+        let p = Arc::clone(&player_ctrl);
+        main_ui.on_browse_play_history(move |fid| browse::play_history(&c, &p, fid.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_browse_delete_history(move |fid| browse::delete_history(&c, fid.into()));
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_browse_clear_history(move || browse::clear_history(&c));
     }
     {
         let c = ctx.clone();
@@ -1706,12 +1720,6 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
-        main_ui.on_set_sidebar_collapsed(move |collapsed| {
-            settings::save_sidebar_collapsed(&c.data_dir, collapsed);
-        });
-    }
-    {
-        let c = ctx.clone();
         let ui_weak = main_ui.as_weak();
         main_ui.on_refresh_current_page(move || {
             let (route, lib_view, search_q, search_filter) = ui_weak
@@ -2087,6 +2095,18 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
+        main_ui.on_set_api_scope_mode(move |mode| {
+            settings::set_api_scope_mode(&c, mode.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_toggle_api_server(move |srv, en| {
+            settings::toggle_api_server(&c, srv.into(), en);
+        });
+    }
+    {
+        let c = ctx.clone();
         main_ui.on_save_update_settings(move |ch, auto, px| {
             settings::save_update_settings(&c, ch.into(), auto, px.into());
         });
@@ -2297,7 +2317,6 @@ fn main() -> Result<()> {
         _ => settings::load_persisted_theme_preset(&data_dir),
     };
     settings::set_theme_preset(&ctx, &initial_preset);
-    main_ui.set_sidebar_collapsed(settings::load_persisted_sidebar_collapsed(&data_dir));
 
     servers::refresh_accounts(&ctx);
     settings::load(&ctx, LP_VERSION);

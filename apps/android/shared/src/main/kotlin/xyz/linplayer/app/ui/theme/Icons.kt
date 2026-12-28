@@ -118,4 +118,20 @@ object LpIcons {
         "fullscreenFit",
         "M3 6.4A2.4 2.4 0 0 1 5.4 4h13.2A2.4 2.4 0 0 1 21 6.4v11.2a2.4 2.4 0 0 1-2.4 2.4H5.4A2.4 2.4 0 0 1 3 17.6zM7 10.5V7.8h2.7M17 13.5v2.7h-2.7",
     )
+
+    // 底部 4-Tab 导航与聚合/服务器操作菜单图标（同 24×24 线性族）
+    val infinity = stroke(
+        "infinity",
+        "M18.18 8c5.1 0 5.1 8 0 8-5.1 0-7.14-8-12.74-8-4.58 0-4.58 8 0 8 5.6 0 7.64-8 12.74-8z",
+    )
+    val serverPlay = icon(
+        "serverPlay",
+        "M6.5 4.2h12.3a1.7 1.7 0 0 1 1.7 1.7v10.2a1.7 1.7 0 0 1-1.7 1.7H6.5a1.7 1.7 0 0 1-1.7-1.7V5.9a1.7 1.7 0 0 1 1.7-1.7zM3.2 8.2v9.6a2.2 2.2 0 0 0 2.2 2.2h10.2" to false,
+        "M10.8 8.3 15.8 11l-5 2.7z" to true,
+    )
+    val shield = stroke("shield", "M12 3.2 19 6v5.4c0 4.5-3 7.8-7 9.4-4-1.6-7-4.9-7-9.4V6z")
+    val clock = stroke("clock", "M20.5 12a8.5 8.5 0 1 1-17 0 8.5 8.5 0 0 1 17 0M12 7.5V12l3 2")
+    val sliders = stroke("sliders", "M4 7h16M4 17h16M8.5 4.5v5M15.5 14.5v5")
+    val minusCircle = stroke("minusCircle", "M20.5 12a8.5 8.5 0 1 1-17 0 8.5 8.5 0 0 1 17 0M8.5 12h7")
+    val checkCircle = stroke("checkCircle", "M20.5 12a8.5 8.5 0 1 1-17 0 8.5 8.5 0 0 1 17 0M8.5 12.2l2.3 2.3 4.8-4.8")
 }

@@ -40,6 +40,7 @@ type ServerGroup struct {
 // SourceOverview 聚合视界里的一张服务器卡。
 type SourceOverview struct {
 	ServerID     string      `json:"server_id"`
+	ServerURL    string      `json:"server_url,omitempty"`
 	ServerName   string      `json:"server_name"`
 	SourceKind   string      `json:"source_kind"`
 	IsFileBrowse bool        `json:"is_file_browse"`
@@ -87,7 +88,7 @@ func RegisterCommands(version string) {
 		for i := range c.AccountList {
 			acc := c.AccountList[i]
 			out[i] = SourceOverview{
-				ServerID: acc.Server, ServerName: acc.DisplayName(),
+				ServerID: acc.Server, ServerURL: acc.ActiveLineURL(), ServerName: acc.DisplayName(),
 				SourceKind: acc.SourceKind(), IsFileBrowse: acc.IsFileBrowse(),
 				Active: acc.Server == activeServer,
 				// 空切片不是 nil:调用方直接 .map() 拿到 null 会抛错

@@ -1066,6 +1066,7 @@ export component DetailPage inherits Rectangle {
     in property <bool> external-player-default: false;
     in property <string> external-player-path: "";
     in property <string> external-player-name: "";
+    in property <int> title-len: 0;
 
     private property <bool> overview-expanded: false;
     private property <bool> more-open: false;
@@ -1074,8 +1075,10 @@ export component DetailPage inherits Rectangle {
     private property <string> open-selector: ""; // "" | "line" | "version" | "audio" | "sub"
     private property <bool> compact-episodes: false;
 
-    // 固定黄金视口比例（含顶部 46px 全出血剧照延伸区，62% 视口高，512–596px），保证首屏饱满舒展
-    property <length> hero-h: round(clamp(root.height * 0.62, 512px, 596px) / 1px) * 1px;
+    // 黄金视口基准高（62% 视口高，512–596px），标题过长时自适应撑开，确保标题顶部与底部「立即播放」永不裁切
+    property <length> base-hero-h: round(clamp(root.height * 0.62, 512px, 596px) / 1px) * 1px;
+    property <length> hero-info-w: min(600px, max(320px, root.width - root.sidebar-inset - 96px));
+    property <length> hero-h: max(root.base-hero-h, hero-info.preferred-height + Theme.topbar-h + 56px);
     // 影片封面/剧照动态取色全页沉浸基底（底部 100% 同色零断层融进整页书架）
     property <bool> hero-on-dark: root.has-backdrop ? true : Theme.dark;
     property <color> stage-solid: (root.has-backdrop || root.has-poster) ? root.anim-tone-top.with-alpha(1.0) : Theme.canvas-bg.with-alpha(1.0);
@@ -1235,14 +1238,19 @@ export component DetailPage inherits Rectangle {
                 // 左对齐 Infuse 三段呼吸信息栈（自动避让顶部 46px 悬浮顶栏，48px 左距对齐书架）
                 hero-info := VerticalLayout {
                     x: root.sidebar-inset + 48px;
-                    y: clamp(Theme.topbar-h + (parent.height - Theme.topbar-h - self.preferred-height) * 0.46, Theme.topbar-h + 20px, Theme.topbar-h + 64px);
-                    width: min(500px, max(320px, parent.width - root.sidebar-inset - 96px));
+                    y: clamp(
+                        Theme.topbar-h + (parent.height - Theme.topbar-h - self.preferred-height) * 0.44,
+                        Theme.topbar-h + 20px,
+                        max(Theme.topbar-h + 20px, parent.height - self.preferred-height - 24px)
+                    );
+                    width: root.hero-info-w;
                     height: self.preferred-height;
                     spacing: 0px;
                     alignment: start;
 
                     // ── 段 1：身份识别组（ClearLogo + 克制副标） ──
                     VerticalLayout {
+                        width: root.hero-info-w;
                         spacing: 6px;
                         alignment: start;
 
@@ -1260,9 +1268,10 @@ export component DetailPage inherits Rectangle {
                         }
 
                         if !root.has-logo: Text {
+                            width: root.hero-info-w;
                             text: root.title != "" ? root.title : (root.loading ? "正在加载详情..." : "");
                             color: root.hero-on-dark ? #FFFFFF : Theme.text;
-                            font-size: 34px;
+                            font-size: root.title-len > 60 ? 19px : (root.title-len > 36 ? 22px : (root.title-len > 18 ? 26px : 34px));
                             font-weight: 800;
                             wrap: word-wrap;
                         }

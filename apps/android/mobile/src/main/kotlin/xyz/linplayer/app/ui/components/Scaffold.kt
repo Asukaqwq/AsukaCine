@@ -319,10 +319,10 @@ fun LpTabBar(current: Int, coverTonedSurface: Boolean = false, onPick: (Int) -> 
             ) {
                 Tab("首页", if (safeCur == 0) LpIcons.homeOn else LpIcons.home, safeCur == 0,
                     useLightInk, Modifier.weight(1f), badge("home")) { onPick(0) }
-                Tab("媒体库", LpIcons.grid, safeCur == 1,
-                    useLightInk, Modifier.weight(1f), badge("library")) { onPick(1) }
-                Tab("收藏", if (safeCur == 2) LpIcons.heartOn else LpIcons.heart, safeCur == 2,
-                    useLightInk, Modifier.weight(1f), badge("favorites")) { onPick(2) }
+                Tab("聚合视界", LpIcons.infinity, safeCur == 1,
+                    useLightInk, Modifier.weight(1f), badge("aggregate")) { onPick(1) }
+                Tab("服务器", LpIcons.serverPlay, safeCur == 2,
+                    useLightInk, Modifier.weight(1f), badge("servers")) { onPick(2) }
                 Tab("设置", LpIcons.settings, safeCur == 3,
                     useLightInk, Modifier.weight(1f), badge("settings")) { onPick(3) }
             }
@@ -409,10 +409,10 @@ fun LpSideRail(current: Int, coverTonedSurface: Boolean = false, onPick: (Int) -
                 ) {
                     RailTab("首页", if (safeCur == 0) LpIcons.homeOn else LpIcons.home, safeCur == 0,
                         useLightInk, badge("home")) { onPick(0) }
-                    RailTab("媒体库", LpIcons.grid, safeCur == 1,
-                        useLightInk, badge("library")) { onPick(1) }
-                    RailTab("收藏", if (safeCur == 2) LpIcons.heartOn else LpIcons.heart, safeCur == 2,
-                        useLightInk, badge("favorites")) { onPick(2) }
+                    RailTab("聚合视界", LpIcons.infinity, safeCur == 1,
+                        useLightInk, badge("aggregate")) { onPick(1) }
+                    RailTab("服务器", LpIcons.serverPlay, safeCur == 2,
+                        useLightInk, badge("servers")) { onPick(2) }
                     RailTab("设置", LpIcons.settings, safeCur == 3,
                         useLightInk, badge("settings")) { onPick(3) }
                 }

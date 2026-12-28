@@ -25,9 +25,9 @@ pub const SHORTCUT_DEFS: &[ShortcutDef] = &[
     ShortcutDef { id: "global.help", scope: "global", scope_label: "全局", label: "快捷键一览", default_combo: "shift+?", editable: true },
     ShortcutDef { id: "nav.1", scope: "global", scope_label: "页面", label: "切换到首页", default_combo: "alt+1", editable: true },
     ShortcutDef { id: "nav.2", scope: "global", scope_label: "页面", label: "切换到媒体库", default_combo: "alt+2", editable: true },
-    ShortcutDef { id: "nav.3", scope: "global", scope_label: "页面", label: "切换到探索(收藏/榜单/日历/聚合)", default_combo: "alt+3", editable: true },
-    ShortcutDef { id: "nav.4", scope: "global", scope_label: "页面", label: "切换到下载", default_combo: "alt+4", editable: true },
-    ShortcutDef { id: "nav.5", scope: "global", scope_label: "页面", label: "切换到插件", default_combo: "alt+5", editable: true },
+    ShortcutDef { id: "nav.3", scope: "global", scope_label: "页面", label: "切换到收藏", default_combo: "alt+3", editable: true },
+    ShortcutDef { id: "nav.4", scope: "global", scope_label: "页面", label: "切换到聚合", default_combo: "alt+4", editable: true },
+    ShortcutDef { id: "nav.5", scope: "global", scope_label: "页面", label: "切换到下载", default_combo: "alt+5", editable: true },
     ShortcutDef { id: "nav.6", scope: "global", scope_label: "页面", label: "切换到服务器", default_combo: "alt+6", editable: true },
     ShortcutDef { id: "nav.7", scope: "global", scope_label: "页面", label: "切换到设置", default_combo: "alt+7", editable: true },
     // 播放

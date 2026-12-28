@@ -833,9 +833,11 @@ export component LucianDayNightSwitch inherits Rectangle {
 // ── 立体 3D 键帽快捷搜索钮(移植 #471 Command K button: 融入顶栏氛围通透磨砂 + Ctrl+K 3D 键帽按压回弹) ─
 export component LucianCommandKButton inherits Rectangle {
     in property <string> placeholder: "搜索影片、剧集或演员...";
+    in property <bool> compact: false;
+    in property <bool> icon-only: false;
     callback clicked();
 
-    height: 32px;
+    height: 30px;
     background: transparent;
 
     body := Rectangle {
@@ -856,15 +858,25 @@ export component LucianCommandKButton inherits Rectangle {
         animate background { duration: 150ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
         animate border-color { duration: 160ms; }
 
-        HorizontalLayout {
-            padding-left: 12px;
-            padding-right: 7px;
-            spacing: 8px;
-            alignment: space-between;
+        if root.icon-only: Image {
+            source: @image-url("icons/search.svg");
+            width: 13.5px;
+            height: 13.5px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            colorize: ta.has-hover ? Theme.accent : Theme.text-secondary;
+            animate colorize { duration: 160ms; }
+        }
+
+        if !root.icon-only: HorizontalLayout {
+            padding-left: root.compact ? 10px : 12px;
+            padding-right: 6px;
+            spacing: root.compact ? 6px : 8px;
+            alignment: root.compact ? center : space-between;
 
             HorizontalLayout {
                 spacing: 7px;
-                horizontal-stretch: 1;
+                horizontal-stretch: root.compact ? 0 : 1;
                 VerticalLayout {
                     alignment: center;
                     Image {
@@ -875,7 +887,7 @@ export component LucianCommandKButton inherits Rectangle {
                         animate colorize { duration: 160ms; }
                     }
                 }
-                Text {
+                if !root.compact: Text {
                     text: root.placeholder;
                     color: ta.has-hover ? Theme.text : Theme.text-secondary;
                     font-size: 12px;
@@ -3237,7 +3249,8 @@ export component KeyHintsOverlay inherits Rectangle {
                 for item in [
                     { key: "H", label: "首页" },
                     { key: "L", label: "媒体库" },
-                    { key: "E", label: "探索/榜单/日历" },
+                    { key: "E", label: "收藏" },
+                    { key: "A", label: "聚合" },
                     { key: "D", label: "下载" },
                     { key: "V", label: "服务器" },
                 ]: Rectangle {

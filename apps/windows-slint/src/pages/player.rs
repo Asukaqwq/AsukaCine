@@ -97,6 +97,7 @@ struct ActivePlayItem {
     source_entry_id: String,
     source_entry_name: String,
     source_entry_raw: Value,
+    source_dir_path: String,
     source_quality_id: String,
     source_siblings: Vec<SourceSiblingSpec>,
 }
@@ -209,6 +210,8 @@ pub struct PlayerLaunchSpec {
     #[serde(default)]
     pub source_entry_raw: Value,
     #[serde(default)]
+    pub source_dir_path: String,
+    #[serde(default)]
     pub source_quality_id: String,
     #[serde(default)]
     pub source_siblings: Vec<SourceSiblingSpec>,
@@ -292,6 +295,7 @@ impl PlayerLaunchSpec {
             source_entry_id: String::new(),
             source_entry_name: String::new(),
             source_entry_raw: Value::Null,
+            source_dir_path: String::new(),
             source_quality_id: String::new(),
             source_siblings: Vec::new(),
         }
@@ -411,6 +415,7 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
             .map(|s| crate::pages::detail::prepare_playback_sync(&c, s))
             .unwrap_or((None, None));
         crate::pages::home::refresh_resume_only(&c);
+        crate::pages::browse::refresh_after_playback(&c);
         let c2 = c.clone();
         let ov_weak = c.overlay_ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
@@ -3491,6 +3496,48 @@ impl PlayerController {
         });
     }
 
+    fn persist_source_history(&self, ctx: &AppCtx, pos: f64, dur: f64, finished: bool) {
+        let info = self
+            .active_item
+            .read()
+            .ok()
+            .filter(|a| !a.source_entry_id.is_empty())
+            .map(|a| {
+                (
+                    a.source_server_id.clone(),
+                    a.source_entry_id.clone(),
+                    a.source_entry_name.clone(),
+                    a.source_dir_path.clone(),
+                    a.source_entry_raw.clone(),
+                )
+            });
+        let Some((srv_id, file_id, name, dir_path, raw)) = info else {
+            return;
+        };
+        let is_done = finished || (dur > 60.0 && pos >= dur * 0.92);
+        let mut payload = serde_json::Map::new();
+        if !srv_id.is_empty() {
+            payload.insert("server_id".into(), json!(srv_id));
+        }
+        payload.insert("source_kind".into(), json!("quark"));
+        payload.insert("file_id".into(), json!(file_id));
+        if !name.is_empty() {
+            payload.insert("name".into(), json!(name));
+        }
+        if !dir_path.is_empty() {
+            payload.insert("dir_path".into(), json!(dir_path));
+        }
+        payload.insert("pos_secs".into(), json!(pos.max(0.0)));
+        if dur > 0.0 {
+            payload.insert("dur_secs".into(), json!(dur));
+        }
+        payload.insert("finished".into(), json!(is_done));
+        if !raw.is_null() {
+            payload.insert("raw".into(), raw);
+        }
+        let _ = ctx.core.call("source.historySave", Value::Object(payload));
+    }
+
     fn save_current_source_progress(&self, ctx: &AppCtx, finished: bool) {
         let local_key = self
             .active_item
@@ -3511,16 +3558,18 @@ impl PlayerController {
             pos
         };
         ctx.save_local_progress(&local_key, save_pos);
+        self.persist_source_history(ctx, pos, dur, finished);
     }
 
     /// 播放网盘/文件浏览源视频（夸克直链多线程预取 + 云端转码热切 + 同目录连播 + 本地断点续播）。
-    pub fn play_source_entry(
+    pub fn play_source_entry_with_dir(
         self: &Arc<Self>,
         ctx: &AppCtx,
         server_id: String,
         entry_id: String,
         entry_name: String,
         entry_raw: Value,
+        dir_path: String,
         quality_id: String,
         siblings: Vec<SourceSiblingSpec>,
     ) {
@@ -3530,6 +3579,7 @@ impl PlayerController {
             spec.source_entry_id = entry_id;
             spec.source_entry_name = entry_name.clone();
             spec.source_entry_raw = entry_raw;
+            spec.source_dir_path = dir_path;
             spec.source_quality_id = quality_id;
             spec.source_siblings = siblings;
             if let Some(ref mut lp) = spec.init_prefs {
@@ -3540,6 +3590,9 @@ impl PlayerController {
                 ctx.toast(format!("打开独立播放窗口失败: {e}"), true);
             }
             return;
+        }
+        if let Ok(mut act) = self.active_item.write() {
+            act.source_dir_path = dir_path;
         }
         self.play_source_entry_at(ctx, server_id, entry_id, entry_name, entry_raw, quality_id, siblings, None);
     }
@@ -3585,6 +3638,7 @@ impl PlayerController {
             act.source_quality_id = quality_id.clone();
             act.source_siblings = siblings.clone();
         }
+        self.persist_source_history(ctx, resume_secs, 0.0, false);
 
         let cur_idx = siblings
             .iter()
@@ -5713,6 +5767,7 @@ impl PlayerController {
                     final_pos
                 };
                 ctx.save_local_progress(&local_path, save_pos);
+                self.persist_source_history(ctx, final_pos, final_dur, false);
             }
             let final_reported = if final_dur > 0.0 && final_pos >= final_dur - 2.0 {
                 final_dur
@@ -5808,6 +5863,7 @@ impl PlayerController {
                 final_pos
             };
             ctx.save_local_progress(&local_path, save_pos);
+            self.persist_source_history(ctx, final_pos, final_dur, false);
         }
         self.with_host_window(ctx, |win| {
             win_chrome::detach_player_overlay(win);

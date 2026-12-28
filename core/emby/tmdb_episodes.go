@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"linplayer/core/config"
 	"linplayer/core/httpx"
 	"linplayer/core/paths"
 	"linplayer/core/secrets"
@@ -450,6 +451,9 @@ func (c *Client) enrichEpisodesWithTMDB(ctx context.Context, s *Session, seriesI
 	if len(items) == 0 || !secrets.TMDBConfigured() {
 		return
 	}
+	if s != nil && !config.Current().APIEnabledFor(s.Server) {
+		return
+	}
 	// 先快速扫描：全都有简介且无占位集名则直接零开销返回
 	needIdx := make([]int, 0, len(items))
 	for i := range items {
@@ -589,6 +593,9 @@ func (c *Client) enrichEpisodesWithTMDB(ctx context.Context, s *Session, seriesI
 // enrichSingleEpisodeWithTMDB 用于单集详情页（emby.detail 返回 Episode）补全缺失简介、占位集名与官方剧照。
 func (c *Client) enrichSingleEpisodeWithTMDB(ctx context.Context, s *Session, seriesID string, seasonNo, epNo *int64, name, overview, posterURL *string) {
 	if !secrets.TMDBConfigured() || seriesID == "" || epNo == nil || *epNo <= 0 {
+		return
+	}
+	if s != nil && !config.Current().APIEnabledFor(s.Server) {
 		return
 	}
 	if !episodeNeedsTMDB(*name, *overview) {

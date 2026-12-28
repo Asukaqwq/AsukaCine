@@ -74,7 +74,7 @@ func skipMetaOf(ctx context.Context, s *emby.Session, it *emby.Item, owner strin
 	// - Season / Episode 通过 TMDB 季结构折算为 S4E19 供 IntroDB / TheIntroDB 精准命中
 	if !m.IsMovie && m.Episode > 0 {
 		m.AbsEpisode = m.Episode
-		if m.TMDb != "" {
+		if m.TMDb != "" && (s == nil || config.Current().APIEnabledFor(s.Server)) {
 			m.Season, m.Episode = emby.ResolveTMDBSeasonEpisode(ctx, m.TMDb, m.Season, m.Episode)
 		}
 	}

@@ -8,7 +8,8 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::{
     BlockedItemRow, CfSpeedResultRow, DanmakuSourceRow, InterpLevelData,
-    NetworkLineRow, ShaderLevelData, ShortcutRowData, Theme, WatchHistoryRow, win_chrome,
+    NetworkLineRow, PrefetchServerRow, ShaderLevelData, ShortcutRowData, Theme, WatchHistoryRow,
+    win_chrome,
 };
 
 use super::{AppCtx, servers, str_field};
@@ -62,7 +63,7 @@ pub fn tab_matches(tab_id: i32, query: &str) -> bool {
         4 => "网络 加速 代理 http socks5 多线程 预取 缓存 线程 预加载 预热 片头 cf cloudflare 优选 ip 测速 proxy prefetch preload",
         5 => "同步 账号 跨服 续播 回传 trakt bangumi 番组 观看 记录 历史 恢复 屏蔽 解除 sync history blocked",
         6 => "快捷键 键位 改键 鼠标 手势 冲突 shortcut hotkey mouse",
-        7 => "存储 数据 目录 缓存 清理 快捷方式 备份 导出 导入 口令 搬迁 更新 检查 镜像 诊断 版本 关于 演员 头像 兜底 评分 密钥 排行榜 storage cache backup update diagnostics about actor avatar nfo tmdb mdblist api key",
+        7 => "存储 数据 目录 缓存 清理 快捷方式 备份 导出 导入 口令 搬迁 更新 检查 镜像 诊断 版本 关于 演员 头像 兜底 评分 密钥 排行榜 白名单 服务器 范围 电报 storage cache backup update diagnostics about actor avatar nfo tmdb mdblist api key scope whitelist",
         _ => "",
     };
     q.split_whitespace().all(|tok| hay.contains(tok))
@@ -80,22 +81,6 @@ pub fn load_persisted_theme_preset(data_dir: &Path) -> String {
         Some("vidhub-light") => "vidhub-light".into(),
         _ => "hills-dark".into(),
     }
-}
-
-/// 读取持久化侧边导航栏折叠状态（记住上次收起/展开选择，默认展开）
-pub fn load_persisted_sidebar_collapsed(data_dir: &Path) -> bool {
-    let path = data_dir.join("ui_sidebar.txt");
-    matches!(
-        std::fs::read_to_string(path).ok().as_deref().map(str::trim),
-        Some("collapsed") | Some("1") | Some("true")
-    )
-}
-
-/// 持久化保存侧边导航栏折叠状态
-pub fn save_sidebar_collapsed(data_dir: &Path, collapsed: bool) {
-    let _ = std::fs::create_dir_all(data_dir);
-    let val = if collapsed { "collapsed" } else { "expanded" };
-    let _ = std::fs::write(data_dir.join("ui_sidebar.txt"), val);
 }
 
 /// 读取持久化主题明暗（兼容保留）
@@ -183,6 +168,7 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
     refresh_network_settings(&ctx);
     refresh_sync_and_history(&ctx);
     refresh_blocked_and_storage(&ctx);
+    refresh_api_server_scope(&ctx);
     refresh_update_and_about(&ctx, &ver);
 
     std::thread::spawn(move || {
@@ -2430,6 +2416,147 @@ pub fn save_metadata_api_keys(ctx: &AppCtx, tmdb_raw: String, mdblist_raw: Strin
                 } else {
                     ctx.toast("API Key 已保存并生效（重进详情页/排行榜即可刷新）", false);
                 }
+            }
+            Err(e) => ctx.toast(e.advice(), true),
+        }
+    });
+}
+
+fn norm_server_key(s: &str) -> String {
+    s.trim().trim_end_matches('/').to_string()
+}
+
+pub fn refresh_api_server_scope(ctx: &AppCtx) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let prefs = ctx.core.prefs_get_prefs(json!({})).unwrap_or(Value::Null);
+        let mode = if str_field(&prefs, "api_scope_mode") == "selected" {
+            "selected".to_string()
+        } else {
+            "all".to_string()
+        };
+        let allowed: HashSet<String> = prefs
+            .get("api_allowed_servers")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(norm_server_key)
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let accs = ctx
+            .core
+            .account_list_accounts(json!({}))
+            .unwrap_or(Value::Null);
+        let mut rows_raw: Vec<(String, String, bool, bool)> = Vec::new();
+        if let Some(arr) = accs.as_array() {
+            for a in arr {
+                if a.get("plugin").is_some_and(|v| !v.is_null()) {
+                    continue;
+                }
+                let kind = str_field(a, "source_kind").to_ascii_lowercase();
+                if !kind.is_empty() && kind != "emby" && kind != "uhd" {
+                    continue;
+                }
+                let srv = norm_server_key(&str_field(a, "server"));
+                if srv.is_empty() {
+                    continue;
+                }
+                let name = {
+                    let n = str_field(a, "name");
+                    if n.is_empty() { srv.clone() } else { n }
+                };
+                let active = a.get("active").and_then(Value::as_bool).unwrap_or(false);
+                let enabled = allowed.contains(&srv);
+                rows_raw.push((srv, name, enabled, active));
+            }
+        }
+        let enabled_cnt = rows_raw.iter().filter(|x| x.2).count();
+        let summary = if mode == "selected" {
+            if enabled_cnt == 0 {
+                "已暂停（未勾选任何服务器）".to_string()
+            } else {
+                format!("仅已选 {enabled_cnt} 台服务器")
+            }
+        } else {
+            "全部媒体服务器".to_string()
+        };
+
+        let ui_weak = ctx.ui.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let rows: Vec<PrefetchServerRow> = rows_raw
+                    .into_iter()
+                    .map(|(server, name, enabled, active)| PrefetchServerRow {
+                        server: SharedString::from(server),
+                        name: SharedString::from(name),
+                        enabled,
+                        active,
+                    })
+                    .collect();
+                ui.set_pref_api_scope_mode(mode.into());
+                ui.set_pref_api_servers(ModelRc::from(Rc::new(VecModel::from(rows))));
+                ui.set_pref_api_scope_summary(summary.into());
+            }
+        });
+    });
+}
+
+pub fn set_api_scope_mode(ctx: &AppCtx, mode_raw: String) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let mode = if mode_raw.trim() == "selected" { "selected" } else { "all" };
+        match ctx.core.prefs_set_prefs(json!({ "api_scope_mode": mode })) {
+            Ok(_) => {
+                super::clear_external_ratings_cache();
+                crate::core::metacache::clear_all();
+                ctx.clear_caches();
+                refresh_api_server_scope(&ctx);
+                if mode == "selected" {
+                    ctx.toast("已切换为白名单模式，请勾选允许调用 API 的服务器", false);
+                } else {
+                    ctx.toast("外部 API 已恢复对全部媒体服务器生效", false);
+                }
+            }
+            Err(e) => ctx.toast(e.advice(), true),
+        }
+    });
+}
+
+pub fn toggle_api_server(ctx: &AppCtx, server_raw: String, enabled: bool) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let target = norm_server_key(&server_raw);
+        if target.is_empty() {
+            return;
+        }
+        let prefs = ctx.core.prefs_get_prefs(json!({})).unwrap_or(Value::Null);
+        let mut list: Vec<String> = prefs
+            .get("api_allowed_servers")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(norm_server_key)
+                    .filter(|s| !s.is_empty() && s != &target)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if enabled {
+            list.push(target);
+        }
+        match ctx.core.prefs_set_prefs(json!({
+            "api_scope_mode": "selected",
+            "api_allowed_servers": list,
+        })) {
+            Ok(_) => {
+                super::clear_external_ratings_cache();
+                crate::core::metacache::clear_all();
+                ctx.clear_caches();
+                refresh_api_server_scope(&ctx);
             }
             Err(e) => ctx.toast(e.advice(), true),
         }

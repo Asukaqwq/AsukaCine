@@ -358,6 +358,42 @@ func (c *AppConfig) SessionOf(serverID string) (server, token, userID, deviceID 
 	return acc.ActiveLineURL(), acc.Token, acc.UserID, c.DeviceID, true
 }
 
+// CanonicalServer 将服务器主键、备用线路地址或 CF 优选本地反代地址还原为账号主键 Account.Server。
+// serverID 为空时返回当前活跃账号主键。
+func (c *AppConfig) CanonicalServer(serverID string) string {
+	if c == nil {
+		return ""
+	}
+	raw := strings.TrimRight(strings.TrimSpace(serverID), "/")
+	if raw == "" {
+		if a := c.ActiveAccount(); a != nil {
+			return a.Server
+		}
+		return ""
+	}
+	if a := c.Resolve(raw); a != nil {
+		return a.Server
+	}
+	for i := range c.AccountList {
+		if strings.TrimRight(c.AccountList[i].ActiveLineURL(), "/") == raw {
+			return c.AccountList[i].Server
+		}
+	}
+	return raw
+}
+
+// APIEnabledFor 判断当前或指定服务器是否允许调用 TMDB / MDBList 外部 API。
+func (c *AppConfig) APIEnabledFor(serverID string) bool {
+	if c == nil {
+		return true
+	}
+	p := c.PrefsOf()
+	if p.APIScopeMode != "selected" {
+		return true
+	}
+	return p.APIEnabledForServer(c.CanonicalServer(serverID))
+}
+
 // Upsert 按 server 去重写入(同服重登刷新 token),并设为活跃账号。
 //
 // ★ 重登**保留用户侧编辑**(名称 / 备注 / 图标 / 线路 / TLS 开关)——

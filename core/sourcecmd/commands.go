@@ -40,6 +40,10 @@ func RegisterCommands() {
 	bus.Register("source.watchdog", cmdWatchdog)
 	bus.Register("source.quarkQrStart", cmdQuarkQRStart)
 	bus.Register("source.quarkQrPoll", cmdQuarkQRPoll)
+	bus.Register("source.historySave", cmdHistorySave)
+	bus.Register("source.historyList", cmdHistoryList)
+	bus.Register("source.historyDelete", cmdHistoryDelete)
+	bus.Register("source.historyClear", cmdHistoryClear)
 }
 
 // registerBackends 登记已移植的后端。

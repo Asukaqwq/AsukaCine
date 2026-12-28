@@ -172,6 +172,7 @@ impl AppCtx {
     }
 
     pub fn clear_caches(&self) {
+        clear_external_ratings_cache();
         if let Ok(mut g) = self.home_loaded_server.write() {
             g.clear();
         }

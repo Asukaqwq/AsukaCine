@@ -595,6 +595,7 @@ fn open_internal(
             ui.set_detail_series_name("".into());
             ui.set_detail_episode_badge("".into());
             ui.set_detail_title("".into());
+            ui.set_detail_title_len(0);
             ui.set_detail_original_title("".into());
             ui.set_detail_tagline("".into());
             ui.set_detail_overview("".into());
@@ -989,7 +990,9 @@ fn open_internal(
                 ui.set_detail_item_id(eff_id_ui.into());
                 ui.set_detail_item_type(it_ui.into());
                 ui.set_detail_play_target_id(target_ui.into());
+                let title_len = title.chars().count() as i32;
                 ui.set_detail_title(title.into());
+                ui.set_detail_title_len(title_len);
                 ui.set_detail_original_title(original_title.into());
                 ui.set_detail_tagline(tagline.into());
                 ui.set_detail_year(year.into());

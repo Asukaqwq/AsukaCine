@@ -190,6 +190,30 @@ func RegisterCommands(version string) {
 		if apiKeysUpdated {
 			secrets.SetRuntimeAPIKeys(p.TMDBAPIKey, p.MDBListAPIKey)
 		}
+		if v, ok := a["api_scope_mode"].(string); ok {
+			mode := strings.ToLower(strings.TrimSpace(v))
+			if mode != "selected" {
+				mode = "all"
+			}
+			p.APIScopeMode = mode
+		}
+		if _, ok := a["api_allowed_servers"]; ok {
+			raw := strList(a, "api_allowed_servers")
+			seen := make(map[string]struct{}, len(raw))
+			out := make([]string, 0, len(raw))
+			for _, item := range raw {
+				norm := strings.TrimRight(strings.TrimSpace(item), "/")
+				if norm == "" {
+					continue
+				}
+				if _, dup := seen[norm]; dup {
+					continue
+				}
+				seen[norm] = struct{}{}
+				out = append(out, norm)
+			}
+			p.APIAllowedServers = out
+		}
 		return p, save(c, p)
 	})
 

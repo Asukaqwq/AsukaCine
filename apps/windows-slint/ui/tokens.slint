@@ -76,7 +76,7 @@ export global Theme {
     out property <duration> dur-slow:    360ms;
     out property <duration> dur-spring:  420ms;
 
-    out property <length> topbar-h:      46px;
+    out property <length> topbar-h:      52px;
     // Hills 模式下主内容容器已从顶栏底部(y=topbar-h)起铺，页内只需 0px 额外避让
     out property <length> page-top-pad:  is-hills ? 0px : topbar-h;
     out property <length> radius-xs:     6px;
@@ -542,4 +542,14 @@ export struct BrowseEntryData {
 export struct BrowseCrumbData {
     dir-id: string,
     label: string,
+}
+
+export struct BrowseHistoryItem {
+    server-id: string,
+    file-id: string,
+    name: string,
+    dir-path: string,
+    progress-text: string,
+    progress: float,
+    finished: bool,
 }

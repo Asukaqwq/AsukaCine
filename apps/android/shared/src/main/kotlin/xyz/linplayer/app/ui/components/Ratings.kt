@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,10 +60,12 @@ fun rememberExternalRatings(
     tmdbId: String?,
     imdbId: String?,
 ): List<ExternalRating> {
+    val session by app.session.collectAsState()
+    val srv = session?.server.orEmpty()
     val tid = tmdbId?.trim().orEmpty()
     val iid = imdbId?.trim().orEmpty()
-    val key = remember(mediaType, tid, iid) {
-        if (tid.isEmpty() && iid.isEmpty()) "" else "$mediaType|$tid|$iid"
+    val key = remember(srv, mediaType, tid, iid) {
+        if (tid.isEmpty() && iid.isEmpty()) "" else "$srv|$mediaType|$tid|$iid"
     }
     var list by remember(key) {
         mutableStateOf(if (key.isEmpty()) emptyList() else ratingMemCache[key].orEmpty())
@@ -79,6 +82,7 @@ fun rememberExternalRatings(
         val got = runCatching {
             val payload = JsonObject(buildMap {
                 put("media_type", JsonPrimitive(mediaType))
+                if (srv.isNotEmpty()) put("server", JsonPrimitive(srv))
                 if (tid.isNotEmpty()) put("tmdb_id", JsonPrimitive(tid))
                 if (iid.isNotEmpty()) put("imdb_id", JsonPrimitive(iid))
             })

@@ -291,6 +291,12 @@ type Prefs struct {
 	TMDBAPIKey    string `json:"tmdb_api_key"`
 	MDBListAPIKey string `json:"mdblist_api_key"`
 
+	// APIScopeMode 控制外部元数据/评分 API（TMDB 分集补全、MDBList 评分）的生效范围：
+	//   "" / "all"      = 对全部媒体服务器生效（默认，兼容历史配置）
+	//   "selected"      = 仅对 APIAllowedServers 白名单内的服务器生效（新接入电报服等自动隔离，零调用）
+	APIScopeMode      string   `json:"api_scope_mode"`
+	APIAllowedServers []string `json:"api_allowed_servers"`
+
 	// IconSourcesExtra 用户自己加的图标源,和编译期注入的那几条**并存**
 	// 【用户定 2026-09-12:「然后允许用户自己添加网络源」】。
 	//
@@ -703,6 +709,8 @@ func DefaultPrefs() Prefs {
 		PrefetchLines:           []string{},
 		CFPinnedLines:           map[string]string{},
 		HideCollectionServers:   []string{},
+		APIScopeMode:            "all",
+		APIAllowedServers:       []string{},
 		rest:                    map[string]json.RawMessage{},
 	}
 }
@@ -835,6 +843,12 @@ func (p Prefs) Clamped() Prefs {
 	if p.HideCollectionServers == nil {
 		p.HideCollectionServers = []string{}
 	}
+	if p.APIScopeMode != "selected" {
+		p.APIScopeMode = "all"
+	}
+	if p.APIAllowedServers == nil {
+		p.APIAllowedServers = []string{}
+	}
 	/* ★ 观看阈值。老配置里**没有这个键**,解出来是 0 ——
 	   而 0 的含义是「放第一帧就算看完」:每一集刚起播就被标已看完,
 	   续播位置全部作废。所以 0 必须回默认值,不能当成用户的选择。 */
@@ -923,6 +937,26 @@ func (p Prefs) WatchedAt(pos, runtime float64) bool {
 		return false
 	}
 	return pos/runtime*100 >= float64(p.WatchedThresholdPercent)
+}
+
+// APIEnabledForServer 判断 TMDB / MDBList 外部 API 是否允许对目标规范化服务器键发起调用。
+//
+// ★ 默认 "all"（对全部服务器生效）；切到 "selected" 后严格按白名单放行（即使白名单为空也返回 false，
+//   防止取消最后一个勾选时意外回退成全服开启并打爆电报服配额）。
+func (p Prefs) APIEnabledForServer(canonicalServer string) bool {
+	if p.APIScopeMode != "selected" {
+		return true
+	}
+	target := strings.TrimRight(strings.TrimSpace(canonicalServer), "/")
+	if target == "" {
+		return false
+	}
+	for _, s := range p.APIAllowedServers {
+		if strings.TrimRight(strings.TrimSpace(s), "/") == target {
+			return true
+		}
+	}
+	return false
 }
 
 // PrefetchEnabledFor 这台服务器开了多线程加载吗。

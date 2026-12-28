@@ -1,5 +1,5 @@
 import {
-    Theme, ShaderLevelData, NetworkLineRow, InterpLevelData, ShortcutRowData,
+    Theme, ShaderLevelData, PrefetchServerRow, NetworkLineRow, InterpLevelData, ShortcutRowData,
     DanmakuSourceRow, CfSpeedResultRow, WatchHistoryRow, BlockedItemRow
 } from "../tokens.slint";
 import {
@@ -845,6 +845,9 @@ export component SettingsPage inherits Rectangle {
     in-out property <string> actor-avatar-source: "";
     in-out property <string> tmdb-api-key: "";
     in-out property <string> mdblist-api-key: "";
+    in property <string> api-scope-mode: "all";
+    in property <[PrefetchServerRow]> api-servers;
+    in property <string> api-scope-summary: "全部媒体服务器";
     in property <string> update-channel: "stable";
     in property <bool> update-auto: false;
     in-out property <string> update-proxy: "";
@@ -931,6 +934,8 @@ export component SettingsPage inherits Rectangle {
     callback fix-desktop-shortcut();
     callback save-actor-avatar-source(string);
     callback save-metadata-api-keys(string, string);
+    callback set-api-scope-mode(string);
+    callback toggle-api-server(string, bool);
     callback save-update-settings(string, bool, string);
     callback check-update();
     callback download-install-update();
@@ -1270,11 +1275,12 @@ export component SettingsPage inherits Rectangle {
                             }
 
                             SettingsPanel {
-                                title: "视觉细节与提醒";
+                                title: "视觉细节";
 
                                 SettingRow {
                                     title: "详情页背景模糊 (" + root.detail-blur + "%)";
                                     subtitle: "调节详情页顶部剧照背景柔和度";
+                                    divider: false;
                                     HorizontalLayout {
                                         spacing: 10px;
                                         VerticalLayout {
@@ -1292,19 +1298,6 @@ export component SettingsPage inherits Rectangle {
                                             options: ["0%", "40%", "80%"];
                                             active-index: root.detail-blur <= 15 ? 0 : (root.detail-blur <= 60 ? 1 : 2);
                                             selected(i) => { root.set-detail-blur(i == 0 ? 0 : (i == 1 ? 40 : 80)); }
-                                        }
-                                    }
-                                }
-
-                                SettingRow {
-                                    title: "追剧日历开播提醒";
-                                    subtitle: "追更剧集有新集上线时发送系统通知";
-                                    divider: false;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        CinemaToggle {
-                                            checked: root.calendar-notify;
-                                            toggled(v) => { root.set-calendar-notify(v); }
                                         }
                                     }
                                 }
@@ -3892,6 +3885,50 @@ export component SettingsPage inherits Rectangle {
                                         btn-height: 34px;
                                         clicked => {
                                             root.save-metadata-api-keys(root.tmdb-api-key, root.mdblist-api-key);
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 1px;
+                                    background: Theme.border;
+                                }
+
+                                SettingRow {
+                                    title: "API 生效服务器 · " + root.api-scope-summary;
+                                    subtitle: root.api-scope-mode == "selected"
+                                        ? "仅对下方勾选的媒体服务器自动调用 TMDB 分集补全与 MDBList 评分（未勾选及新接入的电报服零请求）"
+                                        : "当前对全部媒体服务器生效；若接入电报服等大型共享服，建议切换为「仅选中服务器」避免消耗配额";
+                                    divider: root.api-scope-mode == "selected";
+                                    SegmentedControl {
+                                        width: 224px;
+                                        seg-height: 32px;
+                                        options: ["全部服务器", "仅选中服务器"];
+                                        active-index: root.api-scope-mode == "selected" ? 1 : 0;
+                                        selected(i) => {
+                                            root.set-api-scope-mode(i == 1 ? "selected" : "all");
+                                        }
+                                    }
+                                }
+
+                                if root.api-scope-mode == "selected" && root.api-servers.length == 0: Text {
+                                    text: "尚未添加 Emby / 极影视媒体服务器";
+                                    color: Theme.text-muted;
+                                    font-size: 13px;
+                                }
+
+                                if root.api-scope-mode == "selected": VerticalLayout {
+                                    spacing: 0px;
+                                    for srv[idx] in root.api-servers: SettingRow {
+                                        title: srv.active ? (srv.name + "  ·  当前使用") : srv.name;
+                                        subtitle: srv.enabled ? "已允许自动调用 TMDB / MDBList API" : "已屏蔽外部 API 调用（零请求）";
+                                        divider: idx + 1 < root.api-servers.length;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            CinemaToggle {
+                                                checked: srv.enabled;
+                                                toggled(v) => { root.toggle-api-server(srv.server, v); }
+                                            }
                                         }
                                     }
                                 }

@@ -46,6 +46,7 @@ import androidx.navigation.toRoute
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import xyz.linplayer.app.data.Account
 import xyz.linplayer.app.data.AppState
 import xyz.linplayer.app.data.LocalApp
 import xyz.linplayer.app.data.ToastKind
@@ -57,6 +58,7 @@ import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
 import xyz.linplayer.app.ui.Route
+import xyz.linplayer.app.ui.switchTab
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -75,8 +77,6 @@ import xyz.linplayer.app.ui.components.Dim2
 import xyz.linplayer.app.ui.components.Dim3
 import xyz.linplayer.app.ui.components.EmptyState
 import xyz.linplayer.app.ui.components.Hairline
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.width
 import xyz.linplayer.app.ui.components.LpButton
 import xyz.linplayer.app.ui.components.LpField
 import xyz.linplayer.app.ui.components.LpCell
@@ -149,24 +149,39 @@ fun SettingsPage(nav: NavController) {
                     )
                 }
                 item("server-card") {
-                    val srvName = session?.userName?.takeIf { it.isNotBlank() }?.let { "当前账号 · $it" } ?: "媒体服务器"
-                    val srvUrl = session?.server?.takeIf { it.isNotBlank() } ?: "点击管理或添加 Emby 服务器"
+                    val srvSub = session?.userName?.takeIf { it.isNotBlank() }
+                        ?.let { "当前账号 · $it" }
+                        ?: "点击管理服务器与数据源"
                     Panel(Modifier.padding(horizontal = Sp.x12)) {
                         LpCell(
-                            label = srvName,
-                            sub = srvUrl,
-                            icon = LpIcons.server,
-                            iconBg = androidx.compose.ui.graphics.Color(0xFF30D158),
-                            value = "切换",
-                        ) { nav.navigate(Route.Servers) }
+                            label = "AsukaCine",
+                            sub = srvSub,
+                            icon = LpIcons.sparkle,
+                            iconBg = c.acc,
+                            value = "服务器",
+                        ) { nav.switchTab(Route.Servers) }
                     }
                 }
-                item("g1") { GroupLabel("媒体与播放") }
-                item("p1") {
+                item("g0") { GroupLabel("通用与工具") }
+                item("p0") {
                     Panel(Modifier.padding(horizontal = Sp.x12)) {
                         TabletSettingsRow("外观与主题", LpIcons.image, androidx.compose.ui.graphics.Color(0xFFAF52DE), selectedGroup == "appearance") { openGroup("appearance") }
                         Hairline(indent = 52.dp)
-                        TabletSettingsRow("播放器", LpIcons.play, androidx.compose.ui.graphics.Color(0xFF0A84FF), selectedGroup == "player") { openGroup("player") }
+                        TabletSettingsRow("离线下载", LpIcons.download, androidx.compose.ui.graphics.Color(0xFF30D158), false) { nav.navigate(Route.Downloads) }
+                        Hairline(indent = 52.dp)
+                        TabletSettingsRow("观看历史", LpIcons.clock, androidx.compose.ui.graphics.Color(0xFF32ADE6), false) { nav.navigate(Route.History) }
+                        Hairline(indent = 52.dp)
+                        TabletSettingsRow("网盘与文件浏览", LpIcons.folder, androidx.compose.ui.graphics.Color(0xFFFF6B35), false) { nav.navigate(Route.Browse) }
+                        Hairline(indent = 52.dp)
+                        TabletSettingsRow("备份与还原", LpIcons.sync, androidx.compose.ui.graphics.Color(0xFF34C759), selectedGroup == "backup") { openGroup("backup") }
+                        Hairline(indent = 52.dp)
+                        TabletSettingsRow("Trakt / Bangumi 同步", LpIcons.version, androidx.compose.ui.graphics.Color(0xFFFF2D55), selectedGroup == "sync") { openGroup("sync") }
+                    }
+                }
+                item("g1") { GroupLabel("播放器") }
+                item("p1") {
+                    Panel(Modifier.padding(horizontal = Sp.x12)) {
+                        TabletSettingsRow("播放器与内核", LpIcons.play, androidx.compose.ui.graphics.Color(0xFF0A84FF), selectedGroup == "player") { openGroup("player") }
                         Hairline(indent = 52.dp)
                         TabletSettingsRow("字幕与音轨", LpIcons.sub, androidx.compose.ui.graphics.Color(0xFF5AC8FA), selectedGroup == "subaudio") { openGroup("subaudio") }
                         Hairline(indent = 52.dp)
@@ -177,31 +192,25 @@ fun SettingsPage(nav: NavController) {
                         TabletSettingsRow("截屏", LpIcons.camera, androidx.compose.ui.graphics.Color(0xFFFF9F0A), selectedGroup == "shot") { openGroup("shot") }
                     }
                 }
-                item("g2") { GroupLabel("网络与存储") }
+                item("g2") { GroupLabel("网络与外部 API") }
                 item("p2") {
                     Panel(Modifier.padding(horizontal = Sp.x12)) {
+                        TabletSettingsRow("TMDB / MDBList API", LpIcons.shield, androidx.compose.ui.graphics.Color(0xFFE63946), selectedGroup == "api") { openGroup("api") }
+                        Hairline(indent = 52.dp)
                         TabletSettingsRow("网络代理", LpIcons.line, androidx.compose.ui.graphics.Color(0xFF007AFF), selectedGroup == "proxy") { openGroup("proxy") }
                         Hairline(indent = 52.dp)
                         TabletSettingsRow("多线程与预加载", LpIcons.cloud, androidx.compose.ui.graphics.Color(0xFF30B0C7), selectedGroup == "prefetch") { openGroup("prefetch") }
                         Hairline(indent = 52.dp)
-                        TabletSettingsRow("存储与缓存", LpIcons.folder, androidx.compose.ui.graphics.Color(0xFFFF6B35), selectedGroup == "storage") { openGroup("storage") }
+                        TabletSettingsRow("跨服同步与偏好", LpIcons.sparkle, androidx.compose.ui.graphics.Color(0xFF64D2FF), selectedGroup == "crossserver") { openGroup("crossserver") }
                     }
                 }
-                item("g3") { GroupLabel("数据与账号") }
+                item("g3") { GroupLabel("存储与系统") }
                 item("p3") {
                     Panel(Modifier.padding(horizontal = Sp.x12)) {
-                        TabletSettingsRow("跨服同步与偏好", LpIcons.sparkle, androidx.compose.ui.graphics.Color(0xFF64D2FF), selectedGroup == "crossserver") { openGroup("crossserver") }
-                        Hairline(indent = 52.dp)
-                        TabletSettingsRow("备份与还原", LpIcons.sync, androidx.compose.ui.graphics.Color(0xFF34C759), selectedGroup == "backup") { openGroup("backup") }
-                        Hairline(indent = 52.dp)
-                        TabletSettingsRow("Trakt / Bangumi 账号", LpIcons.version, androidx.compose.ui.graphics.Color(0xFFFF2D55), selectedGroup == "sync") { openGroup("sync") }
+                        TabletSettingsRow("存储、缓存与头像源", LpIcons.folder, androidx.compose.ui.graphics.Color(0xFFFF6B35), selectedGroup == "storage") { openGroup("storage") }
                         Hairline(indent = 52.dp)
                         TabletSettingsRow("已屏蔽的内容", LpIcons.lock, androidx.compose.ui.graphics.Color(0xFFFF453A), selectedGroup == "blocked") { openGroup("blocked") }
-                    }
-                }
-                item("g4") { GroupLabel("系统") }
-                item("p4") {
-                    Panel(Modifier.padding(horizontal = Sp.x12)) {
+                        Hairline(indent = 52.dp)
                         TabletSettingsRow("更新设置", LpIcons.download, androidx.compose.ui.graphics.Color(0xFF30D158), selectedGroup == "update") { openGroup("update") }
                         Hairline(indent = 52.dp)
                         TabletSettingsRow("关于", LpIcons.info, androidx.compose.ui.graphics.Color(0xFF8E8E93), selectedGroup == "about") { openGroup("about") }
@@ -261,29 +270,60 @@ fun SettingsPage(nav: NavController) {
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                 )
             }
-            item("server-card") {
-                val srvName = session?.userName?.takeIf { it.isNotBlank() }?.let { "当前账号 · $it" } ?: "媒体服务器"
-                val srvUrl = session?.server?.takeIf { it.isNotBlank() } ?: "点击管理或添加 Emby 服务器"
+            item("brand-card") {
+                val srvInfo = session?.userName?.takeIf { it.isNotBlank() }
+                    ?.let { "当前账号 · $it" }
+                    ?: "点击管理服务器或查看关于"
                 Panel(Modifier.padding(horizontal = Sp.x16)) {
                     LpCell(
-                        label = srvName,
-                        sub = srvUrl,
-                        icon = LpIcons.server,
-                        iconBg = androidx.compose.ui.graphics.Color(0xFF30D158),
-                        value = "切换",
-                    ) { nav.navigate(Route.Servers) }
+                        label = "AsukaCine",
+                        sub = srvInfo,
+                        icon = LpIcons.sparkle,
+                        iconBg = c.acc,
+                        value = "关于",
+                    ) { nav.navigate(Route.SettingsSub("about")) }
                 }
             }
 
-            item("g1") { GroupLabel("媒体与播放") }
-            item("p1") {
+            item("g0") { GroupLabel("通用") }
+            item("p0") {
                 Panel(Modifier.padding(horizontal = Sp.x16)) {
+                    LpCell("离线下载", sub = "离线缓存任务与并发管理", icon = LpIcons.download,
+                        iconBg = androidx.compose.ui.graphics.Color(0xFF30D158)) {
+                        nav.navigate(Route.Downloads)
+                    }
+                    Hairline(indent = 60.dp)
+                    LpCell("观看历史", sub = "跨服与夸克网盘本地观影记录", icon = LpIcons.clock,
+                        iconBg = androidx.compose.ui.graphics.Color(0xFF32ADE6)) {
+                        nav.navigate(Route.History)
+                    }
+                    Hairline(indent = 60.dp)
+                    LpCell("网盘与文件浏览", sub = "夸克网盘直挂与本机文件夹", icon = LpIcons.folder,
+                        iconBg = androidx.compose.ui.graphics.Color(0xFFFF6B35)) {
+                        nav.navigate(Route.Browse)
+                    }
+                    Hairline(indent = 60.dp)
                     LpCell("外观与主题", sub = "深色 / 浅色、界面字体、主题与壁纸", icon = LpIcons.image,
                         iconBg = androidx.compose.ui.graphics.Color(0xFFAF52DE)) {
                         nav.navigate(Route.SettingsSub("appearance"))
                     }
                     Hairline(indent = 60.dp)
-                    LpCell("播放器", sub = "内核、熄屏后台播放、硬解、手势与跳过", icon = LpIcons.play,
+                    LpCell("备份与还原", sub = "导出账号、弹幕源与片头片尾标注", icon = LpIcons.sync,
+                        iconBg = androidx.compose.ui.graphics.Color(0xFF34C759)) {
+                        nav.navigate(Route.SettingsSub("backup"))
+                    }
+                    Hairline(indent = 60.dp)
+                    LpCell("Trakt / Bangumi 同步", sub = "观影进度与番剧打分自动同步", icon = LpIcons.version,
+                        iconBg = androidx.compose.ui.graphics.Color(0xFFFF2D55)) {
+                        nav.navigate(Route.SettingsSub("sync"))
+                    }
+                }
+            }
+
+            item("g1") { GroupLabel("播放器") }
+            item("p1") {
+                Panel(Modifier.padding(horizontal = Sp.x16)) {
+                    LpCell("播放器与内核", sub = "内核、熄屏后台播放、硬解、手势与跳过", icon = LpIcons.play,
                         iconBg = androidx.compose.ui.graphics.Color(0xFF0A84FF)) {
                         nav.navigate(Route.SettingsSub("player"))
                     }
@@ -310,9 +350,14 @@ fun SettingsPage(nav: NavController) {
                 }
             }
 
-            item("g2") { GroupLabel("网络与存储") }
+            item("g2") { GroupLabel("网络与外部 API") }
             item("p2") {
                 Panel(Modifier.padding(horizontal = Sp.x16)) {
+                    LpCell("TMDB / MDBList API", sub = "配置个人 API Key 与允许调用的服务器白名单", icon = LpIcons.shield,
+                        iconBg = androidx.compose.ui.graphics.Color(0xFFE63946)) {
+                        nav.navigate(Route.SettingsSub("api"))
+                    }
+                    Hairline(indent = 60.dp)
                     LpCell("网络代理", sub = "HTTP / SOCKS 代理与媒体流分流", icon = LpIcons.line,
                         iconBg = androidx.compose.ui.graphics.Color(0xFF007AFF)) {
                         nav.navigate(Route.SettingsSub("proxy"))
@@ -323,41 +368,26 @@ fun SettingsPage(nav: NavController) {
                         nav.navigate(Route.SettingsSub("prefetch"))
                     }
                     Hairline(indent = 60.dp)
-                    LpCell("存储与缓存", sub = "清理图片缓存、导出诊断日志", icon = LpIcons.folder,
-                        iconBg = androidx.compose.ui.graphics.Color(0xFFFF6B35)) {
-                        nav.navigate(Route.SettingsSub("storage"))
-                    }
-                }
-            }
-
-            item("g3") { GroupLabel("数据与账号") }
-            item("p3") {
-                Panel(Modifier.padding(horizontal = Sp.x16)) {
                     LpCell("跨服同步与偏好", sub = "跨服观影回传、通知与高级选项", icon = LpIcons.sparkle,
                         iconBg = androidx.compose.ui.graphics.Color(0xFF64D2FF)) {
                         nav.navigate(Route.SettingsSub("crossserver"))
                     }
-                    Hairline(indent = 60.dp)
-                    LpCell("备份与还原", sub = "导出账号、弹幕源与片头片尾标注", icon = LpIcons.sync,
-                        iconBg = androidx.compose.ui.graphics.Color(0xFF34C759)) {
-                        nav.navigate(Route.SettingsSub("backup"))
-                    }
-                    Hairline(indent = 60.dp)
-                    LpCell("Trakt / Bangumi 账号", icon = LpIcons.version,
-                        iconBg = androidx.compose.ui.graphics.Color(0xFFFF2D55)) {
-                        nav.navigate(Route.SettingsSub("sync"))
+                }
+            }
+
+            item("g3") { GroupLabel("存储与系统") }
+            item("p3") {
+                Panel(Modifier.padding(horizontal = Sp.x16)) {
+                    LpCell("存储、缓存与头像源", sub = "清理图片缓存、导出日志、演员头像兜底源", icon = LpIcons.folder,
+                        iconBg = androidx.compose.ui.graphics.Color(0xFFFF6B35)) {
+                        nav.navigate(Route.SettingsSub("storage"))
                     }
                     Hairline(indent = 60.dp)
                     LpCell("已屏蔽的内容", icon = LpIcons.lock,
                         iconBg = androidx.compose.ui.graphics.Color(0xFFFF453A)) {
                         nav.navigate(Route.SettingsSub("blocked"))
                     }
-                }
-            }
-
-            item("g4") { GroupLabel("系统") }
-            item("p4") {
-                Panel(Modifier.padding(horizontal = Sp.x16)) {
+                    Hairline(indent = 60.dp)
                     LpCell("更新设置", sub = "更新渠道、自动检查与 GitHub 代理", icon = LpIcons.download,
                         iconBg = androidx.compose.ui.graphics.Color(0xFF30D158)) {
                         nav.navigate(Route.SettingsSub("update"))
@@ -409,12 +439,13 @@ private fun TabletSettingsRow(
 }
 
 private fun settingsGroupTitle(group: String): String = when (group) {
-    "appearance" -> "外观与主题"; "player" -> "播放器"; "subaudio" -> "字幕与音轨"; "shot" -> "截屏"
+    "appearance" -> "外观与主题"; "player" -> "播放器与内核"; "subaudio" -> "字幕与音轨"; "shot" -> "截屏"
     "mpvconf" -> "mpv 配置"; "danmaku" -> "弹幕"
+    "api" -> "TMDB / MDBList API"
     "proxy" -> "网络代理"; "prefetch" -> "多线程与预加载"
     "crossserver" -> "跨服同步与偏好"; "backup" -> "备份与还原"
-    "blocked" -> "已屏蔽的内容"; "storage" -> "存储与缓存"
-    "sync" -> "Trakt / Bangumi 账号"
+    "blocked" -> "已屏蔽的内容"; "storage" -> "存储、缓存与头像源"
+    "sync" -> "Trakt / Bangumi 同步"
     "update" -> "更新设置"; else -> "关于"
 }
 
@@ -433,6 +464,7 @@ private fun SettingsGroupBody(group: String) {
         "shot" -> ShotPanel()
         "mpvconf" -> MpvConfPanel()
         "danmaku" -> DanmakuSettingsPanel()
+        "api" -> ApiKeysPanel()
         "proxy" -> NetworkProxyPanel()
         "prefetch" -> PrefetchPanel()
         "crossserver" -> CrossServerPanel()
@@ -1604,6 +1636,9 @@ private fun StoragePanel() {
     var editActorAvatar by remember { mutableStateOf(false) }
     var tmdbApiKey by remember { mutableStateOf("") }
     var mdblistApiKey by remember { mutableStateOf("") }
+    var apiScopeMode by remember { mutableStateOf("all") }
+    var apiAllowedServers by remember { mutableStateOf<List<String>>(emptyList()) }
+    var mediaServers by remember { mutableStateOf<List<Account>>(emptyList()) }
     var editApiKeys by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         // 同一面板里的多个请求**必须并发**:串行 await 会把后端本身的卡放大 N 倍
@@ -1617,6 +1652,16 @@ private fun StoragePanel() {
             actorAvatarSrc = prefs.str("actor_avatar_source").orEmpty()
             tmdbApiKey = prefs.str("tmdb_api_key").orEmpty()
             mdblistApiKey = prefs.str("mdblist_api_key").orEmpty()
+            apiScopeMode = if (prefs.str("api_scope_mode") == "selected") "selected" else "all"
+            apiAllowedServers = prefs.strList("api_allowed_servers").map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }
+        }
+        launch {
+            mediaServers = Account.list(runCatching { app.call("account.listAccounts") }.getOrNull())
+                .filter {
+                    it.plugin == null && it.kind.orEmpty().lowercase().let { k ->
+                        k.isEmpty() || k == "emby" || k == "uhd"
+                    }
+                }
         }
     }
     /* 导出日志。**必须让用户自己挑位置** —— 上一版写进应用私有目录然后弹一句
@@ -1681,14 +1726,15 @@ private fun StoragePanel() {
         )
         Hairline()
         val apiConfigured = (if (tmdbApiKey.isNotBlank()) 1 else 0) + (if (mdblistApiKey.isNotBlank()) 1 else 0)
+        val scopeBadge = if (apiScopeMode == "selected") "仅 ${apiAllowedServers.size} 台服" else "全部服"
         LpCell(
             "TMDB / MDBList API",
             value = when (apiConfigured) {
                 0 -> "未配置"
-                1 -> "部分已配置"
-                else -> "已全部配置"
+                1 -> "部分 · $scopeBadge"
+                else -> "已配 · $scopeBadge"
             },
-            sub = "自填个人 TMDB（影视榜/分集补全）与 MDBList（多源专业评分）Key，仅存于本机",
+            sub = "自填个人 TMDB / MDBList Key，并可指定仅对部分服务器生效（隔离电报服）",
             onClick = { editApiKeys = true },
         )
     }
@@ -1696,34 +1742,75 @@ private fun StoragePanel() {
     if (editApiKeys) {
         var tmdbDraft by remember(tmdbApiKey) { mutableStateOf(tmdbApiKey) }
         var mdbDraft by remember(mdblistApiKey) { mutableStateOf(mdblistApiKey) }
+        var modeDraft by remember(apiScopeMode) { mutableStateOf(apiScopeMode) }
+        var allowedDraft by remember(apiAllowedServers) { mutableStateOf(apiAllowedServers.toSet()) }
         LpDialog({ editApiKeys = false }, "第三方元数据与评分 API") {
-            LpField(tmdbDraft, { tmdbDraft = it }, "TMDB v3 API Key（留空关闭）", label = "TMDB API Key", password = true)
-            Spacer(Modifier.height(Sp.x10))
-            LpField(mdbDraft, { mdbDraft = it }, "MDBList API Key（留空关闭）", label = "MDBList API Key", password = true)
-            Spacer(Modifier.height(Sp.x8))
-            Dim3("仅保存在本机配置中，不随公开安装包内置分发。TMDB 用于影视排行榜与缺名分集补全；MDBList 用于 IMDb / Trakt / 烂番茄 / 爆米花 / TMDB / MAL 多源评分。")
+            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+                LpField(tmdbDraft, { tmdbDraft = it }, "TMDB v3 API Key（留空关闭）", label = "TMDB API Key", password = true)
+                Spacer(Modifier.height(Sp.x10))
+                LpField(mdbDraft, { mdbDraft = it }, "MDBList API Key（留空关闭）", label = "MDBList API Key", password = true)
+                Spacer(Modifier.height(Sp.x12))
+                Dim2("API 生效服务器范围", Modifier.padding(bottom = Sp.x6))
+                Row(horizontalArrangement = Arrangement.spacedBy(Sp.x8)) {
+                    ToneChip("全部服务器", on = modeDraft != "selected") { modeDraft = "all" }
+                    ToneChip("仅选中服务器", on = modeDraft == "selected") { modeDraft = "selected" }
+                }
+                Spacer(Modifier.height(Sp.x8))
+                if (modeDraft == "selected") {
+                    if (mediaServers.isEmpty()) {
+                        Dim3("尚未添加 Emby / 极影视媒体服务器。")
+                    } else {
+                        Panel {
+                            mediaServers.forEachIndexed { idx, srv ->
+                                val key = srv.server.trim().trimEnd('/')
+                                val on = key in allowedDraft
+                                if (idx > 0) Hairline()
+                                LpCell(
+                                    label = if (srv.isActive) "${srv.name} · 当前" else srv.name,
+                                    sub = if (on) "已允许自动调用 TMDB / MDBList" else "已屏蔽外部 API 调用（零请求）",
+                                    switch = on,
+                                    onSwitch = { checked ->
+                                        allowedDraft = if (checked) allowedDraft + key else allowedDraft - key
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(Sp.x8))
+                }
+                Dim3("仅保存在本机配置中，不随公开安装包分发。开启「仅选中服务器」后，未勾选及新接入的电报服不会产生 TMDB / MDBList 自动调用。")
+            }
             Spacer(Modifier.height(Sp.x16))
             Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
-                LpButton("清空", {
+                LpButton("清空密钥", {
                     tmdbDraft = ""
                     mdbDraft = ""
                 }, Modifier.weight(1f), BtnKind.Secondary)
                 LpButton("保存", {
                     val t = tmdbDraft.trim()
                     val m = mdbDraft.trim()
+                    val mode = if (modeDraft == "selected") "selected" else "all"
+                    val list = allowedDraft.toList()
                     scope.launch {
                         runCatching {
-                            app.call("prefs.setPrefs", args("tmdb_api_key" to t, "mdblist_api_key" to m))
+                            app.call(
+                                "prefs.setPrefs",
+                                args(
+                                    "tmdb_api_key" to t,
+                                    "mdblist_api_key" to m,
+                                    "api_scope_mode" to mode,
+                                    "api_allowed_servers" to jsonArrayOf(list),
+                                ),
+                            )
                         }.onSuccess {
                             tmdbApiKey = t
                             mdblistApiKey = m
+                            apiScopeMode = mode
+                            apiAllowedServers = list
                             editApiKeys = false
                             xyz.linplayer.app.ui.components.clearExternalRatingsCache()
                             xyz.linplayer.app.data.MetaCache.clearAll()
-                            app.toast(
-                                if (t.isEmpty() && m.isEmpty()) "已清空自定义 API Key" else "API Key 已保存并生效",
-                                ToastKind.Ok,
-                            )
+                            app.toast("API 配置已保存并生效", ToastKind.Ok)
                         }.onFailure { app.report(it) }
                     }
                 }, Modifier.weight(1f))
@@ -2137,6 +2224,149 @@ private fun SyncAccountsPanel() {
                                 .onFailure { app.report(it) }
                         }
                     })
+                }
+            }
+        }
+    }
+}
+
+/** 第三方元数据与专业评分 API Key + 生效服务器白名单独立设置页。 */
+@Composable
+private fun ApiKeysPanel() {
+    val app = LocalApp.current
+    val scope = rememberCoroutineScope()
+    var tmdbDraft by remember { mutableStateOf("") }
+    var mdbDraft by remember { mutableStateOf("") }
+    var scopeMode by remember { mutableStateOf("all") }
+    var allowedServers by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var mediaServers by remember { mutableStateOf<List<Account>>(emptyList()) }
+    var loaded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        launch {
+            val prefs = runCatching { app.call("prefs.getPrefs") }.getOrNull().obj()
+            tmdbDraft = prefs.str("tmdb_api_key").orEmpty()
+            mdbDraft = prefs.str("mdblist_api_key").orEmpty()
+            scopeMode = if (prefs.str("api_scope_mode") == "selected") "selected" else "all"
+            allowedServers = prefs.strList("api_allowed_servers")
+                .map { it.trim().trimEnd('/') }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            loaded = true
+        }
+        launch {
+            mediaServers = Account.list(runCatching { app.call("account.listAccounts") }.getOrNull())
+                .filter {
+                    it.plugin == null && it.kind.orEmpty().lowercase().let { k ->
+                        k.isEmpty() || k == "emby" || k == "uhd"
+                    }
+                }
+        }
+    }
+
+    fun persistScope(nextMode: String, nextAllowed: Set<String>, toastMsg: String? = null) {
+        scopeMode = nextMode
+        allowedServers = nextAllowed
+        scope.launch {
+            runCatching {
+                app.call(
+                    "prefs.setPrefs",
+                    args(
+                        "api_scope_mode" to nextMode,
+                        "api_allowed_servers" to jsonArrayOf(nextAllowed.toList()),
+                    ),
+                )
+            }.onSuccess {
+                xyz.linplayer.app.ui.components.clearExternalRatingsCache()
+                xyz.linplayer.app.data.MetaCache.clearAll()
+                if (!toastMsg.isNullOrBlank()) app.toast(toastMsg, ToastKind.Ok)
+            }.onFailure { app.report(it) }
+        }
+    }
+
+    Column(Modifier.padding(Sp.x16)) {
+        GroupLabel("API 密钥配置")
+        Panel {
+            Column(Modifier.padding(Sp.x16)) {
+                LpField(tmdbDraft, { tmdbDraft = it }, "TMDB v3 API Key（留空关闭）", label = "TMDB API Key", password = true)
+                Spacer(Modifier.height(Sp.x10))
+                LpField(mdbDraft, { mdbDraft = it }, "MDBList API Key（留空关闭）", label = "MDBList API Key", password = true)
+                Spacer(Modifier.height(Sp.x10))
+                Dim3("仅保存在本机配置中，不随公开安装包分发。TMDB 用于缺名分集补全与影视排行榜；MDBList 用于 IMDb / Trakt / 烂番茄 / 爆米花 / TMDB / MAL 多源专业评分。")
+                Spacer(Modifier.height(Sp.x16))
+                Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                    LpButton("清空密钥", {
+                        tmdbDraft = ""
+                        mdbDraft = ""
+                        scope.launch {
+                            runCatching {
+                                app.call("prefs.setPrefs", args("tmdb_api_key" to "", "mdblist_api_key" to ""))
+                            }.onSuccess {
+                                xyz.linplayer.app.ui.components.clearExternalRatingsCache()
+                                xyz.linplayer.app.data.MetaCache.clearAll()
+                                app.toast("已清空自定义 API Key", ToastKind.Ok)
+                            }.onFailure { app.report(it) }
+                        }
+                    }, Modifier.weight(1f), BtnKind.Secondary)
+                    LpButton("保存密钥", {
+                        val t = tmdbDraft.trim()
+                        val m = mdbDraft.trim()
+                        scope.launch {
+                            runCatching {
+                                app.call("prefs.setPrefs", args("tmdb_api_key" to t, "mdblist_api_key" to m))
+                            }.onSuccess {
+                                tmdbDraft = t
+                                mdbDraft = m
+                                xyz.linplayer.app.ui.components.clearExternalRatingsCache()
+                                xyz.linplayer.app.data.MetaCache.clearAll()
+                                app.toast("API Key 已保存并生效", ToastKind.Ok)
+                            }.onFailure { app.report(it) }
+                        }
+                    }, Modifier.weight(1f))
+                }
+            }
+        }
+
+        GroupLabel("API 生效服务器范围")
+        Panel {
+            Column(Modifier.padding(Sp.x16)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(Sp.x8)) {
+                    ToneChip("全部服务器", on = scopeMode != "selected") {
+                        persistScope("all", allowedServers, "外部 API 已对全部媒体服务器生效")
+                    }
+                    ToneChip("仅选中服务器", on = scopeMode == "selected") {
+                        persistScope("selected", allowedServers, "已切换为白名单模式，请勾选允许调用 API 的服务器")
+                    }
+                }
+                Spacer(Modifier.height(Sp.x8))
+                Dim3(
+                    if (scopeMode == "selected")
+                        "仅对下方勾选的媒体服务器自动发起 TMDB 分集补全与 MDBList 多源评分请求；未勾选及新接入的电报服将严格零请求。"
+                    else
+                        "当前对全部媒体服务器生效；若接入电报服等大型共享服务器，建议切换为「仅选中服务器」避免消耗个人 API 配额。"
+                )
+            }
+            if (scopeMode == "selected") {
+                Hairline()
+                if (!loaded) {
+                    LpCell("正在读取服务器列表…", arrow = false)
+                } else if (mediaServers.isEmpty()) {
+                    LpCell("尚未添加 Emby / 极影视媒体服务器", arrow = false)
+                } else {
+                    mediaServers.forEachIndexed { idx, srv ->
+                        val key = srv.server.trim().trimEnd('/')
+                        val enabled = key in allowedServers
+                        if (idx > 0) Hairline()
+                        LpCell(
+                            label = if (srv.isActive) "${srv.name} · 当前使用" else srv.name,
+                            sub = if (enabled) "已允许自动调用 TMDB / MDBList API" else "已屏蔽外部 API 调用（零请求）",
+                            switch = enabled,
+                            onSwitch = { checked ->
+                                val next = if (checked) allowedServers + key else allowedServers - key
+                                persistScope("selected", next)
+                            },
+                        )
+                    }
                 }
             }
         }

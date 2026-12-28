@@ -1,4 +1,4 @@
-import { Theme, BrowseEntryData, BrowseCrumbData } from "../tokens.slint";
+import { Theme, BrowseEntryData, BrowseCrumbData, BrowseHistoryItem } from "../tokens.slint";
 import {
     CinemaInput, AccentButton, GlassButton, SegmentedControl, CircleIconButton,
     SmoothScroll, ServerBrandIcon
@@ -16,6 +16,7 @@ export component BrowsePage inherits Rectangle {
     in property <bool> auth-error: false;
     in property <[BrowseCrumbData]> crumbs;
     in property <[BrowseEntryData]> entries;
+    in property <[BrowseHistoryItem]> history;
     in-out property <string> search-query: "";
     in property <string> active-search-query: "";
     in property <int> preferred-quality-idx: 0; // 0 = 原画直链优先, 1 = 云端转码优先
@@ -24,6 +25,9 @@ export component BrowsePage inherits Rectangle {
     callback jump-crumb(int);
     callback go-up();
     callback play-entry(string);
+    callback play-history(string);
+    callback delete-history(string);
+    callback clear-history();
     callback search-submit(string);
     callback clear-search();
     callback refresh();
@@ -149,6 +153,130 @@ export component BrowsePage inherits Rectangle {
                             size: 36px;
                             icon-size: 15px;
                             clicked => { root.refresh(); }
+                        }
+                    }
+                }
+            }
+
+            // ── 最近观看横条（根目录且有网盘播放记录时展示，一点即续播） ──
+            if root.history.length > 0 && root.crumbs.length <= 1 && root.active-search-query == "": VerticalLayout {
+                spacing: 10px;
+                alignment: start;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "最近观看";
+                            color: Theme.text;
+                            font-size: 15px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.history.length + " 条 · 点击直接续播";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    GlassButton {
+                        label: "清空记录";
+                        btn-height: 28px;
+                        clicked => { root.clear-history(); }
+                    }
+                }
+
+                Flickable {
+                    height: 92px;
+                    interactive: true;
+                    content-height: 92px;
+                    content-width: hist-row.preferred-width;
+
+                    hist-row := HorizontalLayout {
+                        height: 92px;
+                        spacing: 12px;
+                        alignment: start;
+
+                        for h in root.history: Rectangle {
+                            width: 248px;
+                            height: 88px;
+                            border-radius: 12px;
+                            background: h-ta.has-hover ? Theme.surface-hover : Theme.surface-card;
+                            border-width: 1px;
+                            border-color: h-ta.has-hover ? Theme.accent-border : Theme.border-subtle;
+                            clip: true;
+                            animate background { duration: Theme.dur-fast; }
+                            animate border-color { duration: Theme.dur-fast; }
+
+                            h-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.play-history(h.file-id); }
+                            }
+
+                            VerticalLayout {
+                                padding-left: 12px;
+                                padding-right: 10px;
+                                padding-top: 10px;
+                                padding-bottom: 10px;
+                                spacing: 4px;
+                                alignment: space-between;
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: space-between;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: h.name;
+                                        color: Theme.text;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle {
+                                        width: 22px;
+                                        height: 22px;
+                                        border-radius: 11px;
+                                        background: del-ta.has-hover ? Theme.surface-pill-h : transparent;
+                                        Image {
+                                            source: @image-url("../icons/close.svg");
+                                            width: 11px;
+                                            height: 11px;
+                                            x: 5.5px;
+                                            y: 5.5px;
+                                            colorize: Theme.text-muted;
+                                        }
+                                        del-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.delete-history(h.file-id); }
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: h.dir-path != "" ? (h.progress-text + "  ·  " + h.dir-path) : h.progress-text;
+                                    color: h.finished ? Theme.text-muted : Theme.accent;
+                                    font-size: 11.5px;
+                                    font-weight: 500;
+                                    overflow: elide;
+                                }
+
+                                Rectangle {
+                                    height: 3px;
+                                    border-radius: 1.5px;
+                                    background: Theme.dark ? #FFFFFF18 : #00000012;
+                                    Rectangle {
+                                        x: 0;
+                                        y: 0;
+                                        width: parent.width * clamp(h.progress, 0.0, 1.0);
+                                        height: 3px;
+                                        border-radius: 1.5px;
+                                        background: h.finished ? Theme.success : Theme.accent;
+                                    }
+                                }
+                            }
                         }
                     }
                 }

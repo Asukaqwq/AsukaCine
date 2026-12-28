@@ -674,7 +674,6 @@ internal fun CrossServerPanel() {
     }
 
     val rangeLabels = listOf("全部服务器" to "all", "仅初次" to "first", "仅最新" to "latest")
-    val calNotify = prefs?.let { if (it.containsKey("calendar_notify")) it.bool("calendar_notify") else true } ?: true
     val devMode = prefs.bool("dev_mode")
 
     fun saveGeneralPref(key: String, v: Boolean) {
@@ -714,15 +713,8 @@ internal fun CrossServerPanel() {
             }
         }
 
-        GroupLabel("通知与高级")
+        GroupLabel("高级")
         Panel(Modifier.padding(horizontal = Sp.x16)) {
-            LpCell(
-                "追剧日历开播提醒",
-                sub = "订阅剧集有新集开播时推送本地通知",
-                switch = calNotify,
-                onSwitch = { saveGeneralPref("calendar_notify", it) },
-            )
-            Hairline()
             LpCell(
                 "开发者模式",
                 sub = "开启扩展调试能力与详细诊断输出",

@@ -1,20 +1,30 @@
 package xyz.linplayer.app.ui.pages
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -32,15 +42,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,7 +72,7 @@ import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
 import xyz.linplayer.app.ui.Route
-import xyz.linplayer.app.ui.switchTab
+import xyz.linplayer.app.ui.components.LocalTabClearance
 import xyz.linplayer.app.ui.components.LongShotTarget
 import xyz.linplayer.app.ui.components.BtnKind
 import xyz.linplayer.app.ui.components.Body
@@ -72,12 +82,15 @@ import xyz.linplayer.app.ui.components.Hairline
 import xyz.linplayer.app.ui.components.LpButton
 import xyz.linplayer.app.ui.components.LpDialog
 import xyz.linplayer.app.ui.components.LpField
+import xyz.linplayer.app.ui.components.LpFloatingMenu
+import xyz.linplayer.app.ui.components.LpFloatingMenuDivider
+import xyz.linplayer.app.ui.components.LpFloatingMenuItem
 import xyz.linplayer.app.ui.components.LpIconButton
-import xyz.linplayer.app.ui.components.LpMenu
-import xyz.linplayer.app.ui.components.LpMenuItem
 import xyz.linplayer.app.ui.components.LpScaffold
+import xyz.linplayer.app.ui.components.MenuAnchor
 import xyz.linplayer.app.ui.components.Panel
-import xyz.linplayer.app.ui.components.rememberScrolled
+import xyz.linplayer.app.ui.components.pressable
+import xyz.linplayer.app.ui.theme.Dim
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.LpR as R
@@ -95,47 +108,45 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 
 /**
- * 服务器管理(U1.9b)· 底栏第三个 Tab。
+ * 服务器管理（底栏 Tab 2 · Hills 风格双列卡片网格 + 丰富快捷操作菜单）。
  *
- * ★ **点 = 切到这台,长按 = 操作菜单**【用户定 2026-09-06】。原来两者都弹菜单 ——
- *   于是这一页最高频的动作(换一台看)要两步,而最低频的(删)只要一步。
- * ★ 状态点 = 连通健康,不是「选中」(选中看「当前」角标)。
- *   `down`(探过确实不通)与 `unknown`(还没探过)**同色不同义** ——
- *   手机没有悬停,所以**直接把文字写在卡片上**。
- * ★ 服务器图标走 `account.icon`:它自己会依次试用户头像和几条官方静态图标地址。
+ * - 点按卡片直接切换当前服务器；点击卡片右下「⋮」或长按呼出分组操作菜单：
+ *   服务器线路 / 修改图标 / 编辑名称备注 / 允许聚合 / 允许调用外部 API / 媒体库统计 / 观看记录 / 播放选项 / 修改密码 / 删除。
  */
 @Composable
 fun ServersPage(nav: NavController) {
     val app = LocalApp.current
+    val c = Lp.colors
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
-    // 截长屏认的就是这个滚动容器(设置里开了才画按钮,见 LongShot)
     LongShotTarget(list)
 
     val haptic = LocalHapticFeedback.current
 
     var accounts by remember { mutableStateOf<List<Account>>(emptyList()) }
     var status by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var menuFor by remember { mutableStateOf<Account?>(null) }
+    var apiScopeMode by remember { mutableStateOf("all") }
+    var apiAllowedServers by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var menuForId by remember { mutableStateOf<String?>(null) }
     var editFor by remember { mutableStateOf<Account?>(null) }
     var iconFor by remember { mutableStateOf<Account?>(null) }
+    var statsFor by remember { mutableStateOf<Account?>(null) }
     var confirmDelete by remember { mutableStateOf<Account?>(null) }
     var hostFor by remember { mutableStateOf<Account?>(null) }
-    /* 用户手动开合过的订阅分组(true=开)。没记录的按默认走。
-       ☠ 记的是**用户的选择**,不是「当前该不该开」。原来只有一个「开着的」名单,
-       而「在用的源所在的组」被无条件当成开 —— 那一组的折叠按钮点了毫无反应
-       (用户 2026-09-21 报障,三个壳同一个写法,一起改)。 */
+    var topMoreOpen by remember { mutableStateOf(false) }
     val groupOpen = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     var reload by remember { mutableStateOf(0) }
     var switchingId by remember { mutableStateOf<String?>(null) }
 
+    fun normSrv(s: String): String = s.trim().trimEnd('/')
+
     LaunchedEffect(reload) {
         accounts = Account.list(runCatching { app.call("account.listAccounts") }.getOrNull())
-        /* 连通状态**异步**探测:未探时是「未检测」不是「不通」。
-           ☠ 这里原来挂的是 `onPartial`,而**整个核心层只有一处在发 partial**
-           (core/system),这条命令一次都不发 —— 回调永远不触发,那几个状态点
-           从上线起就是空的。而且它读的 `server_id` / `state` 也不存在:
-           真实字段是 server / ok / ms / error。同一类错(聚合页、搜索页)已经栽过两次。 */
+        launch {
+            val prefs = runCatching { app.call("prefs.getPrefs") }.getOrNull().obj()
+            apiScopeMode = if (prefs.str("api_scope_mode") == "selected") "selected" else "all"
+            apiAllowedServers = prefs.strList("api_allowed_servers").map(::normSrv).filter { it.isNotEmpty() }.toSet()
+        }
         launch {
             val probed = runCatching { app.call("account.probeAccounts") }.getOrNull().arr()
             status = status + probed.mapNotNull { e ->
@@ -172,77 +183,235 @@ fun ServersPage(nav: NavController) {
         }
     }
 
-    LpScaffold("服务器", onBack = { nav.popBackStack() }, scrolled = rememberScrolled(list), actions = {
-        LpIconButton(LpIcons.plus, "添加服务器") { nav.navigate(Route.AddServer) }
-        LpIconButton(LpIcons.settings, "设置") { nav.switchTab(Route.Settings) }
-    }) { pad ->
-        if (accounts.isEmpty()) {
-            EmptyState("还没有添加服务器", "添加一台 Emby 服务器就能开始看了。", LpIcons.server,
-                "添加服务器", onAction = { nav.navigate(Route.AddServer) })
-            return@LpScaffold
+    val toggleApiForServer: (Account) -> Unit = { a ->
+        val key = normSrv(a.server)
+        val currentlyAllowed = apiScopeMode != "selected" || key in apiAllowedServers
+        val mediaServerKeys = accounts
+            .filter {
+                it.plugin == null && it.kind.orEmpty().lowercase().let { k -> k.isEmpty() || k == "emby" || k == "uhd" }
+            }
+            .map { normSrv(it.server) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val nextAllowed = if (apiScopeMode != "selected") {
+            // 原为全开：首次关闭某台（例如电报服）时自动切入白名单并保留其余媒体服
+            mediaServerKeys - key
+        } else if (currentlyAllowed) {
+            apiAllowedServers - key
+        } else {
+            apiAllowedServers + key
         }
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(Modifier.widthIn(max = 800.dp).fillMaxSize(), list, contentPadding = pad) {
-            items(accounts.filter { it.plugin == null }, key = { it.id }) { a ->
-                Box {
-                    var at by remember(a.id) { mutableStateOf(IntOffset.Zero) }
-                    val inset = with(LocalDensity.current) {
-                        IntOffset(Sp.x16.roundToPx(), Sp.x6.roundToPx())
-                    }
-                    ServerCard(
-                        a, status[a.id], a.isActive,
-                        onTap = { if (!a.isActive) switchTo(a) },
-                        onLong = { p ->
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            at = IntOffset(p.x.toInt() + inset.x, p.y.toInt() + inset.y)
-                            menuFor = a
-                        },
-                    )
-                    /* ☠ 这里原来是 M3 的 `DropdownMenu` —— 方盘、平淡的 fade、
-                       和这一套玻璃面完全两回事(用户 2026-09-07 原话「太丑了」)。
-                       换成全站共用的 [LpMenu]:同一块玻璃,**从手指落点**长出来。 */
-                    LpMenu(menuFor?.id == a.id, { menuFor = null }, Alignment.TopStart, at) {
-                        if (!a.isActive) LpMenuItem("设为当前", { menuFor = null; switchTo(a) })
-                        LpMenuItem("编辑", { menuFor = null; editFor = a })
-                        LpMenuItem("编辑图标", { menuFor = null; iconFor = a })
-                        LpMenuItem("服务器线路",
-                            { menuFor = null; nav.navigate(Route.Lines(a.id, a.name)) })
-                        LpMenuItem(if (a.aggregate) "✓ 允许聚合" else "允许聚合", { menuFor = null; setAggregate(a) })
-                        LpMenuItem("删除", { menuFor = null; confirmDelete = a }, danger = true)
-                    }
+        scope.launch {
+            runCatching {
+                app.call(
+                    "prefs.setPrefs",
+                    args(
+                        "api_scope_mode" to "selected",
+                        "api_allowed_servers" to jsonArrayOf(nextAllowed.toList()),
+                    ),
+                )
+            }.onSuccess {
+                apiScopeMode = "selected"
+                apiAllowedServers = nextAllowed
+                xyz.linplayer.app.ui.components.clearExternalRatingsCache()
+                xyz.linplayer.app.data.MetaCache.clearAll()
+                app.toast(
+                    if (key in nextAllowed) "已允许「${a.name}」调用 TMDB / MDBList API"
+                    else "已屏蔽「${a.name}」的外部 API 调用（零请求）",
+                    ToastKind.Ok,
+                )
+            }.onFailure { app.report(it) }
+        }
+    }
+
+    val renderServerMenu: @Composable ColumnScope.(Account) -> Unit = { a ->
+        val isPlugin = a.plugin != null
+        val isFileBrowse = !isPlugin && a.kind.orEmpty().lowercase().let { k -> k == "quark" || k == "local" }
+        val isMediaSrv = !isPlugin && !isFileBrowse
+        val apiEnabled = apiScopeMode != "selected" || normSrv(a.server) in apiAllowedServers
+        if (isPlugin) {
+            val why = a.plugin.str("unavailable").orEmpty()
+            if (!a.isActive && why.isEmpty()) {
+                LpFloatingMenuItem(LpIcons.checkCircle, "设为当前数据源") { menuForId = null; switchTo(a) }
+            }
+            LpFloatingMenuItem(LpIcons.infinity, "允许聚合", if (a.aggregate) "开" else "关") {
+                menuForId = null; setAggregate(a)
+            }
+            LpFloatingMenuItem(LpIcons.line, "修改地址") { menuForId = null; hostFor = a }
+            LpFloatingMenuDivider()
+            LpFloatingMenuItem(LpIcons.trash, "删除", danger = true) { menuForId = null; confirmDelete = a }
+        } else {
+            if (!a.isActive) {
+                LpFloatingMenuItem(LpIcons.checkCircle, "设为当前服务器") { menuForId = null; switchTo(a) }
+            }
+            if (isMediaSrv) {
+                LpFloatingMenuItem(LpIcons.line, "服务器线路") {
+                    menuForId = null
+                    nav.navigate(Route.Lines(a.id, a.name))
                 }
             }
-            // 插件数据源:一个订阅一组,默认折叠;在用的那组**默认**展开(SPEC 8.7 D383),点过就听用户的
-            accounts.filter { it.plugin != null }.groupBy { it.plugin.str("group") ?: "" }.forEach { (group, rows) ->
-                val gname = rows.first().plugin.str("group_name")?.takeIf { it.isNotEmpty() } ?: rows.first().plugin.str("plugin_id") ?: ""
-                val open = groupOpen[group] ?: rows.any { it.isActive }
-                item("g:$group") {
-                    SourceGroupHeader(gname, rows.size, open, rows.first().plugin.str("plugin_id") ?: "", group,
-                        onToggle = { groupOpen[group] = !open }) { reload++ }
+            LpFloatingMenuItem(LpIcons.image, "修改图标") { menuForId = null; iconFor = a }
+            LpFloatingMenuItem(LpIcons.pencil, "修改备注") { menuForId = null; editFor = a }
+            if (isMediaSrv) {
+                LpFloatingMenuItem(LpIcons.infinity, "允许聚合", if (a.aggregate) "开" else "关") {
+                    menuForId = null; setAggregate(a)
                 }
-                if (open) items(rows, key = { it.id }) { a ->
-                    Box {
-                        val why = a.plugin.str("unavailable").orEmpty()
-                        ServerCard(a.copy(remark = if (why.isNotEmpty()) why else if (a.plugin.bool("last_failed")) "上次打开失败" else null),
-                            if (a.plugin.bool("last_failed")) "down" else null, a.isActive,
-                            onTap = { if (why.isNotEmpty()) app.toast(why) else if (!a.isActive) switchTo(a) },
-                            onLong = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menuFor = a })
-                        LpMenu(menuFor?.id == a.id, { menuFor = null }, Alignment.TopStart, IntOffset.Zero) {
-                            if (!a.isActive && why.isEmpty()) LpMenuItem("设为当前", { menuFor = null; switchTo(a) })
-                            LpMenuItem(if (a.aggregate) "✓ 允许聚合" else "允许聚合", { menuFor = null; setAggregate(a) })
-                            LpMenuItem("修改地址(host)", { menuFor = null; hostFor = a })
-                            LpMenuItem("删除这个源", { menuFor = null; confirmDelete = a }, danger = true)
+                LpFloatingMenuItem(
+                    LpIcons.shield,
+                    "外部 API",
+                    if (apiEnabled) "已允许" else "已屏蔽",
+                ) {
+                    menuForId = null; toggleApiForServer(a)
+                }
+                LpFloatingMenuDivider()
+                LpFloatingMenuItem(LpIcons.info, "媒体库统计") { menuForId = null; statsFor = a }
+                LpFloatingMenuItem(LpIcons.clock, "观看记录") { menuForId = null; nav.navigate(Route.History) }
+                LpFloatingMenuItem(LpIcons.sliders, "播放选项") {
+                    menuForId = null; nav.navigate(Route.SettingsSub("player"))
+                }
+                LpFloatingMenuDivider()
+                LpFloatingMenuItem(LpIcons.lock, "修改密码") { menuForId = null; editFor = a }
+                LpFloatingMenuItem(LpIcons.pencil, "编辑") { menuForId = null; editFor = a }
+            }
+            LpFloatingMenuDivider()
+            LpFloatingMenuItem(LpIcons.trash, "删除", danger = true) { menuForId = null; confirmDelete = a }
+        }
+    }
+
+    val screenW = LocalConfiguration.current.screenWidthDp
+    val hPad = if (screenW >= 840) 24.dp else Sp.x16
+    val gridCols = when {
+        screenW >= 960 -> 4
+        screenW >= 640 -> 3
+        else -> 2
+    }
+    val bottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
+        LocalTabClearance.current + Sp.x20
+
+    val primaryAccounts = accounts.filter { it.plugin == null }
+    val pluginAccounts = accounts.filter { it.plugin != null }
+
+    Column(Modifier.fillMaxSize().background(c.bg)) {
+        Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+
+        // Hills 风格顶部大标题 + 右上「+」与「⋮」
+        Row(
+            Modifier.fillMaxWidth().padding(start = hPad, end = Sp.x8, top = Sp.x12, bottom = Sp.x8),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "服务器",
+                Modifier.weight(1f),
+                color = c.fg,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            LpIconButton(LpIcons.plus, "添加服务器") { nav.navigate(Route.AddServer) }
+            Box {
+                LpIconButton(LpIcons.more, "更多选项") { topMoreOpen = true }
+                LpFloatingMenu(topMoreOpen, { topMoreOpen = false }, MenuAnchor.DropdownEnd) {
+                    LpFloatingMenuItem(LpIcons.refresh, "刷新连通状态") { topMoreOpen = false; reload++ }
+                    LpFloatingMenuItem(LpIcons.shield, "API 生效范围") { topMoreOpen = false; nav.navigate(Route.SettingsSub("api")) }
+                    LpFloatingMenuItem(LpIcons.clock, "本地观看历史") { topMoreOpen = false; nav.navigate(Route.History) }
+                }
+            }
+        }
+
+        if (accounts.isEmpty()) {
+            EmptyState(
+                "还没有添加服务器",
+                "点击右上角「+」添加 Emby、极影视或夸克网盘即可开始观影。",
+                LpIcons.serverPlay,
+                "添加服务器",
+                onAction = { nav.navigate(Route.AddServer) },
+            )
+        } else {
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth(),
+                state = list,
+                contentPadding = PaddingValues(top = Sp.x6, bottom = bottomPad),
+            ) {
+                // 双列 / 多列卡片网格（主媒体服务器与网盘）
+                if (primaryAccounts.isNotEmpty()) {
+                    items(primaryAccounts.chunked(gridCols)) { row ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = hPad, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            row.forEachIndexed { colIdx, a ->
+                                val isMediaSrv = a.kind.orEmpty().lowercase().let { k ->
+                                    k.isEmpty() || k == "emby" || k == "uhd"
+                                }
+                                val apiMuted = isMediaSrv && apiScopeMode == "selected" && normSrv(a.server) !in apiAllowedServers
+                                val menuAnchor = if (gridCols > 1 && colIdx == gridCols - 1) MenuAnchor.CardEnd else MenuAnchor.CardStart
+                                ServerGridCard(
+                                    a = a,
+                                    state = status[a.id],
+                                    active = a.isActive,
+                                    apiMuted = apiMuted,
+                                    menuOpen = menuForId == a.id,
+                                    menuAnchor = menuAnchor,
+                                    onDismissMenu = { menuForId = null },
+                                    menuContent = { renderServerMenu(a) },
+                                    modifier = Modifier.weight(1f),
+                                    onTap = {
+                                        if (!a.isActive) switchTo(a)
+                                        else {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            menuForId = a.id
+                                        }
+                                    },
+                                    onMenu = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        menuForId = a.id
+                                    },
+                                )
+                            }
+                            repeat(gridCols - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
+
+                // 插件数据源分组（折叠保留）
+                pluginAccounts.groupBy { it.plugin.str("group") ?: "" }.forEach { (group, rows) ->
+                    val gname = rows.first().plugin.str("group_name")?.takeIf { it.isNotEmpty() }
+                        ?: rows.first().plugin.str("plugin_id") ?: ""
+                    val open = groupOpen[group] ?: rows.any { it.isActive }
+                    item("g:$group") {
+                        SourceGroupHeader(gname, rows.size, open, rows.first().plugin.str("plugin_id") ?: "", group,
+                            onToggle = { groupOpen[group] = !open }) { reload++ }
+                    }
+                    if (open) items(rows, key = { it.id }) { a ->
+                        val why = a.plugin.str("unavailable").orEmpty()
+                        ServerCard(
+                            a.copy(remark = if (why.isNotEmpty()) why else if (a.plugin.bool("last_failed")) "上次打开失败" else null),
+                            if (a.plugin.bool("last_failed")) "down" else null,
+                            a.isActive,
+                            menuOpen = menuForId == a.id,
+                            onDismissMenu = { menuForId = null },
+                            menuContent = { renderServerMenu(a) },
+                            onTap = { if (why.isNotEmpty()) app.toast(why) else if (!a.isActive) switchTo(a) },
+                            onLong = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                menuForId = a.id
+                            },
+                        )
+                    }
+                }
+
+                item("hint") {
+                    Dim3(
+                        "点按卡片切换当前服务器，点击卡片右下「⋮」或长按管理线路、图标、API 白名单等选项。",
+                        Modifier.padding(horizontal = hPad, vertical = Sp.x16),
+                    )
+                }
             }
-            item("hint") {
-                Dim3("点一下切换服务器,长按弹出操作菜单。",
-                    Modifier.padding(horizontal = Sp.x26, vertical = Sp.x12))
-            }
-            item("tail") { Spacer(Modifier.height(Sp.x26)) }
         }
-        }
+    }
+
+    // 媒体库统计弹窗
+    statsFor?.let { a ->
+        ServerStatsDialog(a) { statsFor = null }
     }
 
     editFor?.let { a -> EditDialog(a, { editFor = null }) { reload++; app.notifyInvalidate("accounts") } }
@@ -264,7 +433,6 @@ fun ServersPage(nav: NavController) {
     }
     iconFor?.let { a -> IconDialog(a, { iconFor = null }) { iconCache.remove(a.id); reload++; app.notifyInvalidate("accounts") } }
 
-    // 不可逆的删除是**需要二次确认的三类之一**(UI_MOBILE.md §6.2)
     confirmDelete?.let { a ->
         LpDialog({ confirmDelete = null }, "删除「${a.name}」?") {
             Body("这台服务器的账号、备注、图标和线路都会一起删掉。已下载的文件不受影响。")
@@ -284,72 +452,223 @@ fun ServersPage(nav: NavController) {
     }
 }
 
-/**
- * 服务器图标。
- *
- * ★ `account.icon` 回的是 **data URI**,不是可以直接丢给 Coil 的 http 地址 ——
- *   所以这里自己 base64 解一次再解码成位图。
- * ★ 取不到是**常态**(没头像、没 touchicon、离线),回落成那颗琥珀图标,一个字都不报。
- * ★ 结果按 serverId 缓存在 composition 之外:这一页每次重组都发一次请求的话,
- *   探测和列表刷新会把它打成一串重复网络请求。
- */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ServerGridCard(
+    a: Account,
+    state: String?,
+    active: Boolean,
+    apiMuted: Boolean,
+    menuOpen: Boolean,
+    menuAnchor: MenuAnchor,
+    onDismissMenu: () -> Unit,
+    menuContent: @Composable ColumnScope.() -> Unit,
+    modifier: Modifier = Modifier,
+    onTap: () -> Unit,
+    onMenu: () -> Unit,
+) {
+    val c = Lp.colors
+    val icon = rememberServerIcon(a.id)
+    val shape = RoundedCornerShape(16.dp)
+    val borderColor = if (active) c.acc.copy(alpha = 0.70f) else c.line
+    val bgColor = if (active && !c.isDark) c.acc.copy(alpha = 0.06f) else c.s1
+    val subText: String = when {
+        active -> "当前使用"
+        !a.remark.isNullOrBlank() -> a.remark.orEmpty()
+        a.kind.equals("quark", ignoreCase = true) -> "夸克网盘"
+        a.kind.equals("local", ignoreCase = true) -> "本机文件夹"
+        !a.userName.isNullOrBlank() -> a.userName.orEmpty()
+        else -> "点击切换"
+    }
 
+    Box(modifier) {
+        Column(
+            Modifier.fillMaxWidth()
+                .height(106.dp)
+                .clip(shape)
+                .background(bgColor)
+                .border(if (active) 1.2.dp else Dim.hairline, borderColor, shape)
+                .combinedClickable(onClick = onTap, onLongClick = onMenu)
+                .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 6.dp)) {
+                    Text(
+                        a.name,
+                        color = c.fg,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (apiMuted) {
+                        Text(
+                            "API 已屏蔽",
+                            color = c.fg3,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                }
+                Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                    if (icon != null) Image(icon, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    else ServerBrandBadge(a, Modifier.size(28.dp))
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.size(7.dp)
+                        .clip(RoundedCornerShape(R.pill))
+                        .background(
+                            when (state) {
+                                "ok", "up" -> c.ok
+                                "down" -> c.bad
+                                else -> if (active) c.acc else c.line2
+                            }
+                        )
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    subText,
+                    Modifier.weight(1f),
+                    color = if (active) c.acc else c.fg3,
+                    fontSize = 12.sp,
+                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Box(
+                    Modifier.size(28.dp)
+                        .clip(RoundedCornerShape(R.pill))
+                        .pressable(onMenu),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(LpIcons.more, "服务器选项", Modifier.size(16.dp), tint = c.fg3)
+                }
+            }
+        }
+        LpFloatingMenu(
+            open = menuOpen,
+            onDismiss = onDismissMenu,
+            anchor = menuAnchor,
+            content = menuContent,
+        )
+    }
+}
+
+@Composable
+private fun ServerStatsDialog(a: Account, onClose: () -> Unit) {
+    val app = LocalApp.current
+    val c = Lp.colors
+    var loading by remember(a.id) { mutableStateOf(true) }
+    var err by remember(a.id) { mutableStateOf<String?>(null) }
+    var movie by remember(a.id) { mutableStateOf(0L) }
+    var series by remember(a.id) { mutableStateOf(0L) }
+    var episode by remember(a.id) { mutableStateOf(0L) }
+
+    LaunchedEffect(a.id) {
+        loading = true
+        err = null
+        runCatching { app.call("emby.counts", args("server_id" to a.id)) }
+            .onSuccess { v ->
+                val o = v.obj()
+                movie = o.long("movie") ?: 0L
+                series = o.long("series") ?: 0L
+                episode = o.long("episode") ?: 0L
+            }
+            .onFailure { err = it.message ?: "无法获取媒体库统计" }
+        loading = false
+    }
+
+    LpDialog(onClose, "${a.name} · 媒体库统计") {
+        when {
+            loading -> Dim2("正在读取服务器统计…")
+            err != null -> Dim2("读取失败：$err")
+            else -> Row(
+                Modifier.fillMaxWidth().padding(vertical = Sp.x8),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                listOf("电影" to movie, "剧集" to series, "分集" to episode).forEach { (lbl, cnt) ->
+                    Column(
+                        Modifier.weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.s2)
+                            .padding(vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text("$cnt", color = c.fg, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(2.dp))
+                        Text(lbl, color = c.fg3, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(Sp.x12))
+        LpButton("关闭", onClose, Modifier.fillMaxWidth(), BtnKind.Secondary)
+    }
+}
 
 @Composable
 private fun ServerCard(
     a: Account,
     state: String?,
     active: Boolean,
+    menuOpen: Boolean = false,
+    onDismissMenu: () -> Unit = {},
+    menuContent: @Composable ColumnScope.() -> Unit = {},
     onTap: () -> Unit,
-    /** 长按。参数是**手指落点**(卡片自己的坐标系,像素),菜单要从那里长出来。 */
     onLong: (androidx.compose.ui.geometry.Offset) -> Unit,
 ) {
     val c = Lp.colors
     val icon = rememberServerIcon(a.id)
     val latestTap by rememberUpdatedState(onTap)
     val latestLong by rememberUpdatedState(onLong)
-    // ★ 服务器卡**不要太透**【用户定 2026-09-06】—— 玻璃调实一点,别让底下的东西透上来
-    Panel(Modifier.padding(horizontal = Sp.x16, vertical = Sp.x6), solid = 1.4f) {
-        Row(
-            /* ☠ 手势挂在**这一层**而不是外面那个 Box:坐标要和卡片对齐,
-               菜单才会从手指底下长出来(用户 2026-09-07:「不是我手指点哪里
-               就从哪里出现的」)。这一层比外层 Box 少了 Panel 的那圈外边距,
-               所以调用方要把它补回去 —— 补偿量在 [CardInset]。 */
-            Modifier.fillMaxWidth()
-                .pointerInput(a.id) {
-                    detectTapGestures(onTap = { latestTap() }, onLongPress = { latestLong(it) })
-                }
-                .padding(Sp.x16),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            /* ☠ **图标底下不许垫底色**【用户定 2026-09-07】。服务器图标基本都是
-               带透明通道的 PNG,垫一块琥珀色进去等于给每台服务器套一个不是它的方框;
-               而且 `Crop` 会把非方形的图标切掉两边。透明底 + `Fit`,原样显示。 */
-            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                if (icon != null) Image(icon, null, Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Fit)
-                else ServerBrandBadge(a, Modifier.size(30.dp))
-            }
-            Spacer(Modifier.padding(horizontal = Sp.x6))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Body(a.name, maxLines = 1)
-                    if (active) {
-                        Spacer(Modifier.padding(horizontal = Sp.x4))
-                        Text("当前", Modifier.clip(RoundedCornerShape(R.sm))
-                            .background(c.accDim).padding(horizontal = 6.dp, vertical = 1.dp),
-                            color = c.acc, fontSize = 10.sp)
+    Box(Modifier.fillMaxWidth()) {
+        Panel(Modifier.padding(horizontal = Sp.x16, vertical = Sp.x6), solid = 1.4f) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .pointerInput(a.id) {
+                        detectTapGestures(onTap = { latestTap() }, onLongPress = { latestLong(it) })
                     }
+                    .padding(Sp.x16),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                    if (icon != null) Image(icon, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    else ServerBrandBadge(a, Modifier.size(30.dp))
                 }
-                /* ★ 副行只写**备注**【用户定 2026-09-07】。原来这里写的是连通状态,
-                   而「未检测」是探测还没回来的中间态 —— 它说的是我们自己的进度,
-                   不是用户想知道的事。状态由右边那颗点表示,够了。 */
-                a.remark?.takeIf { it.isNotBlank() }?.let { Dim3(it, Modifier.padding(top = Sp.x2)) }
+                Spacer(Modifier.padding(horizontal = Sp.x6))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Body(a.name, maxLines = 1)
+                        if (active) {
+                            Spacer(Modifier.padding(horizontal = Sp.x4))
+                            Text("当前", Modifier.clip(RoundedCornerShape(R.sm))
+                                .background(c.accDim).padding(horizontal = 6.dp, vertical = 1.dp),
+                                color = c.acc, fontSize = 10.sp)
+                        }
+                    }
+                    a.remark?.takeIf { it.isNotBlank() }?.let { Dim3(it, Modifier.padding(top = Sp.x2)) }
+                }
+                Box(Modifier.size(8.dp).clip(RoundedCornerShape(R.pill)).background(
+                    when (state) { "ok", "up" -> c.ok; "down" -> c.bad; else -> c.line2 }
+                ))
             }
-            Box(Modifier.size(8.dp).clip(RoundedCornerShape(R.pill)).background(
-                when (state) { "ok", "up" -> c.ok; "down" -> c.bad; else -> c.line2 }
-            ))
         }
+        LpFloatingMenu(
+            open = menuOpen,
+            onDismiss = onDismissMenu,
+            anchor = MenuAnchor.CardStart,
+            content = menuContent,
+        )
     }
 }
 
@@ -735,8 +1054,8 @@ private fun SourceGroupHeader(name: String, count: Int, open: Boolean, pluginId:
             .padding(horizontal = Sp.x26, vertical = Sp.x12), verticalAlignment = Alignment.CenterVertically) {
             Body("${if (open) "▾" else "▸"}  $name($count)", Modifier.weight(1f), maxLines = 1)
         }
-        LpMenu(menu, { menu = false }, Alignment.TopStart, IntOffset.Zero) {
-            LpMenuItem("检测这一组的源", {
+        LpFloatingMenu(menu, { menu = false }, MenuAnchor.CardStart) {
+            LpFloatingMenuItem(LpIcons.refresh, "检测这一组的源") {
                 menu = false
                 scope.launch {
                     app.toast("正在检测…")
@@ -747,17 +1066,18 @@ private fun SourceGroupHeader(name: String, count: Int, open: Boolean, pluginId:
                         changed()
                     }.onFailure { app.report(it) }
                 }
-            })
+            }
             pluginMenus.forEach { m ->
-                LpMenuItem(m.str("title") ?: "", {
+                LpFloatingMenuItem(LpIcons.sliders, m.str("title") ?: "") {
                     menu = false
                     scope.launch {
                         runCatching { app.call("source.runCommand", j("plugin_id" to pluginId, "command" to m.str("command"), "args" to mapOf("group" to group))) }
                             .onSuccess { app.toast("完成"); changed() }.onFailure { app.report(it) }
                     }
-                })
+                }
             }
-            LpMenuItem("删除整个订阅", { menu = false; askDelete = true }, danger = true)
+            LpFloatingMenuDivider()
+            LpFloatingMenuItem(LpIcons.trash, "删除整个订阅", danger = true) { menu = false; askDelete = true }
         }
     }
     if (askDelete) LpDialog({ askDelete = false }, "删除「$name」?") {
