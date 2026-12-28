@@ -1,7 +1,7 @@
 # 自用云端发布工作流（仅手动触发，不随普通 push 消耗免费额度）
 #
 # - Android：复用本仓库 Releases 中最新（或指定 tag）的 libmpv-android-* 产物，校验 SHA256 与 LPI_ECO，
-#   注入 TMDB/MDBList 凭据与本机同指纹签名 Keystore，打出可直接覆盖安装的 arm64-v8a Release APK。
+#   默认采用无内置个人 API 凭据的洁净构建（运行时由用户在设置中自配），仅按需注入签名 Keystore。
 # - Windows：拉取完整版 libmpv-2.dll，跑精简核心与 Rust 单测，打包绿色版 zip。
 # - 跳过上游全量契约门禁（check-bindings.sh / .NET / Node），避免误拦自用定制改动。
 name: Custom Release
@@ -157,8 +157,6 @@ jobs:
       - name: Build liblpcore.so (arm64-v8a)
         env:
           LP_VERSION: ${{ needs.prepare.outputs.version }}
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          MDBLIST_API_KEY: ${{ secrets.MDBLIST_API_KEY }}
           DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
           DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
           LP_SYNC_PROXY_BASE: ${{ secrets.LP_SYNC_PROXY_BASE }}
@@ -281,8 +279,6 @@ jobs:
         shell: bash
         env:
           LP_VERSION: ${{ needs.prepare.outputs.version }}
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          MDBLIST_API_KEY: ${{ secrets.MDBLIST_API_KEY }}
           DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
           DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
           LP_SYNC_PROXY_BASE: ${{ secrets.LP_SYNC_PROXY_BASE }}
