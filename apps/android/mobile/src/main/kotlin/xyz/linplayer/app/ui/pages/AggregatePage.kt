@@ -1,6 +1,11 @@
 package xyz.linplayer.app.ui.pages
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -51,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -151,6 +157,12 @@ fun AggregatePage(nav: NavController) {
     // 悬浮操作菜单状态（锚定在具体卡片或按钮上，无全屏压暗弹窗）
     var showFilterMenu by remember { mutableStateOf(false) }
     var openMenuKey by remember { mutableStateOf<String?>(null) }
+
+    // 单服「查看全部继续观看」多选批量移除态（同时支持 Emby 与夸克网盘）
+    var selectMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var batchBusy by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
 
     var reload by remember { mutableIntStateOf(0) }
     var srcHistTick by remember { mutableIntStateOf(0) }
@@ -289,10 +301,142 @@ fun AggregatePage(nav: NavController) {
         }
     }
 
-    BackHandler(enabled = expandedResume != null || expandedFav != null || expandedSourceHistServer != null) {
-        expandedResume = null
-        expandedFav = null
-        expandedSourceHistServer = null
+    LaunchedEffect(expandedResume?.serverId, expandedSourceHistServer?.first) {
+        selectMode = false
+        selectedIds = emptySet()
+    }
+
+    BackHandler(enabled = selectMode || expandedResume != null || expandedFav != null || expandedSourceHistServer != null) {
+        if (selectMode) {
+            selectMode = false
+            selectedIds = emptySet()
+        } else {
+            expandedResume = null
+            expandedFav = null
+            expandedSourceHistServer = null
+        }
+    }
+
+    val toggleSelected: (String) -> Unit = { id ->
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+    }
+
+    val runBatchEmby: (Boolean) -> Unit = { markPlayed ->
+        val target = expandedResume
+        val ids = selectedIds.toList()
+        if (target != null && ids.isNotEmpty() && !batchBusy) {
+            batchBusy = true
+            scope.launch {
+                val okIds = mutableSetOf<String>()
+                var failCount = 0
+                try {
+                    ids.chunked(4).forEach { chunk ->
+                        val results = coroutineScope {
+                            chunk.map { id ->
+                                async {
+                                    val r = runCatching {
+                                        if (markPlayed) {
+                                            app.call(
+                                                "emby.setPlayed",
+                                                args("server_id" to target.serverId, "item_id" to id, "played" to true),
+                                            )
+                                        } else {
+                                            app.call(
+                                                "emby.hideResume",
+                                                args("server_id" to target.serverId, "item_id" to id, "hide" to true),
+                                            )
+                                        }
+                                    }
+                                    id to r.isSuccess
+                                }
+                            }.awaitAll()
+                        }
+                        results.forEach { (id, ok) ->
+                            if (ok) okIds += id else failCount++
+                        }
+                    }
+                    if (okIds.isNotEmpty()) {
+                        groups = groups.map { g ->
+                            if (g.serverId == target.serverId) g.copy(resume = g.resume.filterNot { x -> x.id in okIds })
+                            else g
+                        }
+                        expandedResumeItems = expandedResumeItems.filterNot { x -> x.id in okIds }
+                        app.notifyInvalidate("library")
+                    }
+                    selectMode = false
+                    selectedIds = emptySet()
+                    val verb = if (markPlayed) "标记已播放" else "移除"
+                    val msg = when {
+                        okIds.isEmpty() -> "操作失败，请稍后重试"
+                        failCount == 0 -> "已${verb} ${okIds.size} 条继续观看记录"
+                        else -> "已${verb} ${okIds.size} 条，${failCount} 条失败"
+                    }
+                    app.toast(msg, if (okIds.isNotEmpty() && failCount == 0) ToastKind.Ok else ToastKind.Error)
+                } finally {
+                    batchBusy = false
+                }
+            }
+        }
+    }
+
+    val runBatchSource: (Boolean) -> Unit = { markPlayed ->
+        val target = expandedSourceHistServer
+        val ids = selectedIds.toList()
+        if (target != null && ids.isNotEmpty() && !batchBusy) {
+            val sid = target.first
+            batchBusy = true
+            scope.launch {
+                val okIds = mutableSetOf<String>()
+                var failCount = 0
+                try {
+                    ids.chunked(4).forEach { chunk ->
+                        val results = coroutineScope {
+                            chunk.map { fid ->
+                                async {
+                                    val r = runCatching {
+                                        if (markPlayed) {
+                                            app.call(
+                                                "source.historySave",
+                                                args("server_id" to sid, "file_id" to fid, "finished" to true),
+                                            )
+                                        } else {
+                                            app.call(
+                                                "source.historyDelete",
+                                                args("server_id" to sid, "file_id" to fid),
+                                            )
+                                        }
+                                    }
+                                    fid to r.isSuccess
+                                }
+                            }.awaitAll()
+                        }
+                        results.forEach { (fid, ok) ->
+                            if (ok) {
+                                okIds += fid
+                                SourceProgressStore.saveProgress(ctx, "quark:$fid", 0.0, 0.0, finished = true)
+                            } else {
+                                failCount++
+                            }
+                        }
+                    }
+                    if (okIds.isNotEmpty()) {
+                        sourceHistory = sourceHistory.filterNot { x -> x.serverId == sid && x.fileId in okIds }
+                    }
+                    selectMode = false
+                    selectedIds = emptySet()
+                    val verb = if (markPlayed) "标记已播放" else "删除"
+                    val msg = when {
+                        okIds.isEmpty() -> "操作失败，请稍后重试"
+                        failCount == 0 -> "已${verb} ${okIds.size} 条网盘记录"
+                        else -> "已${verb} ${okIds.size} 条，${failCount} 条失败"
+                    }
+                    app.toast(msg, if (okIds.isNotEmpty() && failCount == 0) ToastKind.Ok else ToastKind.Error)
+                } finally {
+                    batchBusy = false
+                }
+            }
+        }
     }
 
     val ensureServerThen: (String, Boolean, () -> Unit) -> Unit = { serverId, alreadyActive, after ->
@@ -336,6 +480,13 @@ fun AggregatePage(nav: NavController) {
         }
         LpFloatingMenuDivider()
         if (target.fromResume) {
+            if (expandedResume?.serverId == target.serverId) {
+                LpFloatingMenuItem(LpIcons.checkCircle, "多选批量移除") {
+                    openMenuKey = null
+                    selectMode = true
+                    selectedIds = setOf(it2.id)
+                }
+            }
             LpFloatingMenuItem(LpIcons.minusCircle, "从继续观看中移除") {
                 openMenuKey = null
                 scope.launch {
@@ -465,6 +616,13 @@ fun AggregatePage(nav: NavController) {
             }
         }
         LpFloatingMenuDivider()
+        if (expandedSourceHistServer?.first == sh.serverId) {
+            LpFloatingMenuItem(LpIcons.checkCircle, "多选批量删除") {
+                openMenuKey = null
+                selectMode = true
+                selectedIds = setOf(sh.fileId)
+            }
+        }
         LpFloatingMenuItem(LpIcons.trash, "删除此播放记录", danger = true) {
             openMenuKey = null
             scope.launch {
@@ -505,29 +663,82 @@ fun AggregatePage(nav: NavController) {
         ?: expandedFav?.let { "${it.serverName} · 收藏" }
         ?: expandedSourceHistServer?.let { "${it.second} · 继续观看" }
 
-    Column(Modifier.fillMaxSize().background(c.bg)) {
+    val selectableIds: List<String> = when {
+        expandedResume != null -> expandedResumeItems.map { it.id }
+        expandedSourceHistServer != null -> {
+            val sid = expandedSourceHistServer!!.first
+            sourceHistory.filter { it.serverId == sid }.map { it.fileId }
+        }
+        else -> emptyList()
+    }
+    val canMultiSelect = (expandedResume != null || expandedSourceHistServer != null) && selectableIds.isNotEmpty()
+    val allSelected = canMultiSelect && selectableIds.all { it in selectedIds }
+    val expandedBottomPad = bottomPad + if (selectMode) 82.dp else 0.dp
+
+    Box(Modifier.fillMaxSize().background(c.bg)) {
+    Column(Modifier.fillMaxSize()) {
         Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
 
         if (activeExpandTitle != null) {
-            // 「查看全部」单服全量视图顶栏
+            // 「查看全部」单服全量视图顶栏（支持继续观看多选批量移除 / 全选）
             Row(
                 Modifier.fillMaxWidth().padding(start = Sp.x8, end = Sp.x12, top = Sp.x8, bottom = Sp.x8),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                LpIconButton(LpIcons.back, "返回聚合总览") {
-                    expandedResume = null
-                    expandedFav = null
-                    expandedSourceHistServer = null
+                if (selectMode) {
+                    LpIconButton(LpIcons.close, "退出多选") {
+                        selectMode = false
+                        selectedIds = emptySet()
+                    }
+                    Text(
+                        if (selectedIds.isEmpty()) "选择要移除的记录" else "已选 ${selectedIds.size} 项",
+                        Modifier.weight(1f).padding(start = Sp.x4),
+                        color = c.fg,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    ToneChip(
+                        if (allSelected) "取消全选" else "全选",
+                        on = allSelected,
+                    ) {
+                        selectedIds = if (allSelected) emptySet() else selectableIds.toSet()
+                    }
+                } else {
+                    LpIconButton(LpIcons.back, "返回聚合总览") {
+                        expandedResume = null
+                        expandedFav = null
+                        expandedSourceHistServer = null
+                    }
+                    Text(
+                        activeExpandTitle,
+                        Modifier.weight(1f).padding(start = Sp.x4),
+                        color = c.fg,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (canMultiSelect) {
+                        Row(
+                            Modifier.clip(RoundedCornerShape(R.pill))
+                                .background(c.s1)
+                                .border(Dim.hairline, c.line, RoundedCornerShape(R.pill))
+                                .pressable({
+                                    openMenuKey = null
+                                    selectMode = true
+                                    selectedIds = emptySet()
+                                })
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(LpIcons.checkCircle, null, Modifier.size(14.dp), tint = c.fg2)
+                            Spacer(Modifier.width(4.dp))
+                            Text("多选", color = c.fg, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
                 }
-                Text(
-                    activeExpandTitle,
-                    Modifier.weight(1f).padding(start = Sp.x4),
-                    color = c.fg,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         } else {
             // Hills 风格顶部大标题 + 右侧搜索与筛选入口
@@ -604,12 +815,12 @@ fun AggregatePage(nav: NavController) {
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             when {
-                // ── 展开态：某台服务器的全部继续观看（2–4 列网格） ──
+                // ── 展开态：某台服务器的全部继续观看（2–4 列网格，支持多选批量移除） ──
                 expandedResume != null -> {
                     val g = expandedResume!!
                     LazyColumn(
                         Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = hPad, end = hPad, top = Sp.x8, bottom = bottomPad),
+                        contentPadding = PaddingValues(start = hPad, end = hPad, top = Sp.x8, bottom = expandedBottomPad),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         if (expandedResumeLoading && expandedResumeItems.isEmpty()) {
@@ -637,12 +848,20 @@ fun AggregatePage(nav: NavController) {
                                         AggResumeCard(
                                             item = it2,
                                             imageUrl = aggThumbUrl(app, g.imageBase, it2),
-                                            menuOpen = openMenuKey == mKey,
+                                            menuOpen = !selectMode && openMenuKey == mKey,
                                             onDismissMenu = { openMenuKey = null },
                                             menuContent = { renderEmbyMenu(target) },
+                                            selectable = selectMode,
+                                            selected = it2.id in selectedIds,
                                             modifier = Modifier.weight(1f),
-                                            onClick = { openDetail(g.serverId, g.active, it2) },
-                                            onMenu = { openMenuKey = mKey },
+                                            onClick = {
+                                                if (selectMode) toggleSelected(it2.id)
+                                                else openDetail(g.serverId, g.active, it2)
+                                            },
+                                            onMenu = {
+                                                if (selectMode) toggleSelected(it2.id)
+                                                else openMenuKey = mKey
+                                            },
                                         )
                                     }
                                     repeat(resumeGridCols - row.size) { Spacer(Modifier.weight(1f)) }
@@ -698,13 +917,13 @@ fun AggregatePage(nav: NavController) {
                     }
                 }
 
-                // ── 展开态：夸克/网盘源的全部继续观看 ──
+                // ── 展开态：夸克/网盘源的全部继续观看（支持多选批量删除） ──
                 expandedSourceHistServer != null -> {
                     val (sid, sname) = expandedSourceHistServer!!
                     val listForSrv = sourceHistory.filter { it.serverId == sid }
                     LazyColumn(
                         Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = hPad, end = hPad, top = Sp.x8, bottom = bottomPad),
+                        contentPadding = PaddingValues(start = hPad, end = hPad, top = Sp.x8, bottom = expandedBottomPad),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (listForSrv.isEmpty()) {
@@ -721,12 +940,20 @@ fun AggregatePage(nav: NavController) {
                                         val mKey = "exp-src:${sh.serverId}:${sh.fileId}"
                                         AggSourceHistoryCard(
                                             item = sh,
-                                            menuOpen = openMenuKey == mKey,
+                                            menuOpen = !selectMode && openMenuKey == mKey,
                                             onDismissMenu = { openMenuKey = null },
                                             menuContent = { renderSourceMenu(sh) },
+                                            selectable = selectMode,
+                                            selected = sh.fileId in selectedIds,
                                             modifier = Modifier.weight(1f),
-                                            onClick = { launchSourceHistoryItem(ctx, nav, sh) },
-                                            onMenu = { openMenuKey = mKey },
+                                            onClick = {
+                                                if (selectMode) toggleSelected(sh.fileId)
+                                                else launchSourceHistoryItem(ctx, nav, sh)
+                                            },
+                                            onMenu = {
+                                                if (selectMode) toggleSelected(sh.fileId)
+                                                else openMenuKey = mKey
+                                            },
                                         )
                                     }
                                     repeat(resumeGridCols - row.size) { Spacer(Modifier.weight(1f)) }
@@ -1106,6 +1333,96 @@ fun AggregatePage(nav: NavController) {
         }
     }
 
+    // ── 多选底部轻悬浮操作条（无暗幕，悬浮在底栏上方，支持一键批量移除 / 标记已播） ──
+    val barBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
+        LocalTabClearance.current + Sp.x8
+    AnimatedVisibility(
+        visible = selectMode && (expandedResume != null || expandedSourceHistServer != null),
+        enter = fadeIn() + slideInVertically { it / 2 },
+        exit = fadeOut() + slideOutVertically { it / 2 },
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(start = hPad, end = hPad, bottom = barBottomPad),
+    ) {
+        val count = selectedIds.size
+        val enabled = count > 0 && !batchBusy
+        val isSourceMode = expandedSourceHistServer != null
+        val barShape = RoundedCornerShape(18.dp)
+        val barBg = if (c.isDark) Color(0xF223252C) else Color(0xF7FFFFFF)
+        Row(
+            Modifier.fillMaxWidth()
+                .shadow(16.dp, barShape, ambientColor = Color.Black.copy(alpha = 0.22f), spotColor = Color.Black.copy(alpha = 0.24f))
+                .clip(barShape)
+                .background(barBg)
+                .border(Dim.hairline, c.line2, barShape)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                Modifier.weight(1f)
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (enabled) c.s2 else c.s2.copy(alpha = 0.55f))
+                    .then(
+                        if (enabled) Modifier.pressable({
+                            if (isSourceMode) runBatchSource(true) else runBatchEmby(true)
+                        }) else Modifier
+                    ),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    LpIcons.checkCircle,
+                    null,
+                    Modifier.size(16.dp),
+                    tint = if (enabled) c.fg else c.fg3,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (batchBusy) "处理中…" else "标为已播",
+                    color = if (enabled) c.fg else c.fg3,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+
+            Row(
+                Modifier.weight(1.25f)
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (enabled) c.bad else c.s2.copy(alpha = 0.55f))
+                    .then(
+                        if (enabled) Modifier.pressable({
+                            if (isSourceMode) runBatchSource(false) else runBatchEmby(false)
+                        }) else Modifier
+                    ),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    if (isSourceMode) LpIcons.trash else LpIcons.minusCircle,
+                    null,
+                    Modifier.size(16.dp),
+                    tint = if (enabled) Color.White else c.fg3,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    when {
+                        batchBusy -> "处理中…"
+                        count > 0 -> (if (isSourceMode) "删除记录" else "移除记录") + " ($count)"
+                        else -> if (isSourceMode) "删除记录" else "移除记录"
+                    },
+                    color = if (enabled) Color.White else c.fg3,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1115,6 +1432,8 @@ private fun AggSourceHistoryCard(
     menuOpen: Boolean,
     onDismissMenu: () -> Unit,
     menuContent: @Composable ColumnScope.() -> Unit,
+    selectable: Boolean = false,
+    selected: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onMenu: () -> Unit,
@@ -1122,17 +1441,23 @@ private fun AggSourceHistoryCard(
     val c = Lp.colors
     val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(12.dp)
+    val cardBg = if (selectable && selected) c.acc.copy(alpha = if (c.isDark) 0.14f else 0.08f) else c.s1
+    val cardBorder = if (selectable && selected) c.acc else c.line
     Box(modifier) {
         Column(
             Modifier.fillMaxWidth()
                 .clip(shape)
-                .background(c.s1)
-                .border(Dim.hairline, c.line, shape)
+                .background(cardBg)
+                .border(if (selectable && selected) 1.5.dp else Dim.hairline, cardBorder, shape)
                 .combinedClickable(
                     onClick = onClick,
                     onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onMenu()
+                        if (!selectable) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onMenu()
+                        } else {
+                            onClick()
+                        }
                     },
                 )
                 .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1156,13 +1481,27 @@ private fun AggSourceHistoryCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Box(
-                    Modifier.size(24.dp)
-                        .clip(RoundedCornerShape(R.pill))
-                        .pressable(onMenu),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(LpIcons.more, "更多操作", Modifier.size(14.dp), tint = c.fg3)
+                if (selectable) {
+                    Box(
+                        Modifier.size(22.dp)
+                            .clip(RoundedCornerShape(R.pill))
+                            .background(if (selected) c.acc else Color.Transparent)
+                            .border(1.5.dp, if (selected) c.acc else c.line2, RoundedCornerShape(R.pill)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (selected) {
+                            Icon(LpIcons.check, null, Modifier.size(13.dp), tint = Color.White)
+                        }
+                    }
+                } else {
+                    Box(
+                        Modifier.size(24.dp)
+                            .clip(RoundedCornerShape(R.pill))
+                            .pressable(onMenu),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(LpIcons.more, "更多操作", Modifier.size(14.dp), tint = c.fg3)
+                    }
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -1396,6 +1735,8 @@ private fun AggResumeCard(
     menuOpen: Boolean,
     onDismissMenu: () -> Unit,
     menuContent: @Composable ColumnScope.() -> Unit,
+    selectable: Boolean = false,
+    selected: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onMenu: () -> Unit,
@@ -1418,8 +1759,12 @@ private fun AggResumeCard(
             Modifier.fillMaxWidth().combinedClickable(
                 onClick = onClick,
                 onLongClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onMenu()
+                    if (!selectable) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onMenu()
+                    } else {
+                        onClick()
+                    }
                 },
             ),
         ) {
@@ -1427,9 +1772,16 @@ private fun AggResumeCard(
                 Modifier.fillMaxWidth()
                     .aspectRatio(16f / 9f)
                     .clip(shape)
-                    .background(c.s1),
+                    .background(c.s1)
+                    .then(
+                        if (selectable && selected) Modifier.border(2.dp, c.acc, shape)
+                        else Modifier
+                    ),
             ) {
                 NetImage(imageUrl, item.cardTitle, Modifier.fillMaxSize(), corner = 12.dp)
+                if (selectable && selected) {
+                    Box(Modifier.fillMaxSize().background(c.acc.copy(alpha = 0.16f)))
+                }
                 // 底部微暗过渡用于衬托进度条
                 Box(
                     Modifier.fillMaxWidth()
@@ -1437,17 +1789,37 @@ private fun AggResumeCard(
                         .align(Alignment.BottomCenter)
                         .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)))),
                 )
-                // 右上角轻巧子菜单触发键（支持点按与长按双入口）
-                Box(
-                    Modifier.align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(R.pill))
-                        .background(Color(0x70141519))
-                        .pressable(onMenu),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(LpIcons.more, "更多操作", Modifier.size(14.dp), tint = Color.White)
+                // 右上角：多选态展示圆点勾选框，常规态展示轻巧子菜单触发键
+                if (selectable) {
+                    Box(
+                        Modifier.align(Alignment.TopEnd)
+                            .padding(7.dp)
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(R.pill))
+                            .background(if (selected) c.acc else Color(0x78141519))
+                            .border(
+                                1.5.dp,
+                                if (selected) c.acc else Color.White.copy(alpha = 0.80f),
+                                RoundedCornerShape(R.pill),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (selected) {
+                            Icon(LpIcons.check, null, Modifier.size(14.dp), tint = Color.White)
+                        }
+                    }
+                } else {
+                    Box(
+                        Modifier.align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(R.pill))
+                            .background(Color(0x70141519))
+                            .pressable(onMenu),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(LpIcons.more, "更多操作", Modifier.size(14.dp), tint = Color.White)
+                    }
                 }
                 if (item.progress > 0f) {
                     Box(
