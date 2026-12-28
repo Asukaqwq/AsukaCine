@@ -312,11 +312,11 @@ fun GlassIcon(
     m: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    // 统一平直哑光轻雾圆钮：无顶反光弧、无厚投影，与切换服务器胶囊和全站按钮完全同材质
+    // 统一平直哑光轻雾圆钮：深色态用半透炭雾保证高亮剧照上图标清晰，浅色态保持轻柔磨砂白
     val c = Lp.colors
     val shape = RoundedCornerShape(R.pill)
-    val bg = if (c.isDark) Color.White.copy(alpha = .15f) else Color.White.copy(alpha = .86f)
-    val borderColor = if (c.isDark) Color.White.copy(alpha = .18f) else Color(0x141C1C1E)
+    val bg = if (c.isDark) Color(0x66141519) else Color.White.copy(alpha = .86f)
+    val borderColor = if (c.isDark) Color.White.copy(alpha = .22f) else Color(0x141C1C1E)
     val iconTint = if (c.isDark) Color.White else c.fg
     Box(
         m.size(38.dp)

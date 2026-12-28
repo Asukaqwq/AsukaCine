@@ -11,12 +11,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -37,10 +40,18 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,7 +76,6 @@ import xyz.linplayer.app.ui.components.Dim2
 import xyz.linplayer.app.ui.components.Dim3
 import xyz.linplayer.app.ui.components.EmptyState
 import xyz.linplayer.app.ui.components.GlassIcon
-import xyz.linplayer.app.ui.components.Kicker
 import xyz.linplayer.app.ui.components.LpButton
 import xyz.linplayer.app.ui.components.LpDialog
 import xyz.linplayer.app.ui.components.LpImmersive
@@ -75,9 +85,7 @@ import xyz.linplayer.app.ui.components.OptRow
 import xyz.linplayer.app.ui.components.Skeleton
 import xyz.linplayer.app.ui.components.ToneChip
 import xyz.linplayer.app.ui.components.bleed
-import xyz.linplayer.app.ui.components.dissolve
-import xyz.linplayer.app.ui.components.toneScene
-import xyz.linplayer.app.ui.theme.Dim
+import xyz.linplayer.app.ui.components.isTabletLandscape
 import xyz.linplayer.app.ui.theme.LpIcons
 import xyz.linplayer.app.ui.theme.Lp
 import xyz.linplayer.app.ui.theme.Sp
@@ -298,13 +306,15 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
         }
     }
 
-    // 库头那张图和整页的底色都取自**这个库里最新的一部**（绘制阶段读取主色，零整页重组）
+    // 库头剧照与整页底色统一取自该库首部影片的 Backdrop（无剧照自动回退 Primary；绘制阶段读取主色，零整页重组）
     val face = items.firstOrNull()
-    val toneState = xyz.linplayer.app.ui.theme.rememberToneState(
-        app.imageUrl(face?.id, "Primary", 120),
-        c.acc.copy(alpha = .9f),
-    )
+    val appIsDark = c.isDark
     val baseBg = c.bg
+    val toneState = xyz.linplayer.app.ui.theme.rememberToneState(
+        url = face?.let { app.itemImageUrl(it, "Backdrop", 180) },
+        fallback = if (appIsDark) Color(0xFF1A1A1E) else Color(0xFFE5E6EB),
+        fallbackUrl = face?.let { app.itemImageUrl(it, "Primary", 180) },
+    )
 
     LpImmersive(bar = {
         GlassIcon(LpIcons.back, "返回") { nav.popBackStack() }
@@ -316,7 +326,27 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
             isRefreshing = refreshing,
             onRefresh = { refreshing = true; reloadTick++ },
             modifier = Modifier.fillMaxSize().drawBehind {
-                drawRect(toneScene(toneState.value, baseBg, depth = 0.62f))
+                val tone = toneState.value
+                val topToneBg = androidx.compose.ui.graphics.lerp(baseBg, tone, if (appIsDark) 0.54f else 0.28f)
+                val midToneBg = androidx.compose.ui.graphics.lerp(baseBg, tone, if (appIsDark) 0.28f else 0.13f)
+                val botToneBg = androidx.compose.ui.graphics.lerp(baseBg, tone, if (appIsDark) 0.10f else 0.04f)
+                drawRect(
+                    Brush.verticalGradient(
+                        0.00f to topToneBg,
+                        0.46f to midToneBg,
+                        1.00f to botToneBg,
+                    )
+                )
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            tone.copy(alpha = if (appIsDark) 0.20f else 0.11f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width * 0.65f, size.height * 0.12f),
+                        radius = size.maxDimension * 0.62f,
+                    )
+                )
             },
         ) {
             BlockBox(
@@ -346,7 +376,7 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
                     // ★ 库头要**铺到屏幕两边**,所以得钻出网格的水平内边距
                     item("head", span = { GridItemSpan(maxLineSpan) }) {
                         Box(Modifier.bleed(hPad)) {
-                            LibraryHead(app, route.title, face, total, grid, toneState, baseBg, hPad)
+                            LibraryHead(app, route.title, face, total, grid, hPad)
                         }
                     }
                     item("chips", span = { GridItemSpan(maxLineSpan) }) {
@@ -423,11 +453,12 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
 }
 
 /**
- * 库头(草稿 02)。
+ * 库头：与首页/详情页保持同一套 Infuse 无界舞台手法。
  *
- * ★ 图从 y=0 铺起,下沿溶进取色底 —— 和详情页同一套手法。
- * ★ 三级标题:眉标「媒体库」→ 库名 31sp → 统计一行。
- * ★ 往下滚时整块图上移淡出(M3 的折叠大标题,但折的是**一整块图**不是一行字)。
+ * ★ 平板横屏：右置自然 16:9 高清剧照 + 左/底双向 DstIn 羽化融进封面主色画布，
+ *   彻底杜绝超宽扁条放大裁切，同时让左上返回键与左侧标题落在干净的取色底上。
+ * ★ 手机竖屏：顶部自然 16:9 宽画幅 + TopCenter 对齐 + 底部 DstIn 羽化，
+ *   标题落于底部过渡区并配深浅双主题高对比度字色，确保图文两不打架、清晰易读。
  */
 @Composable
 private fun LibraryHead(
@@ -436,60 +467,200 @@ private fun LibraryHead(
     face: Item?,
     total: Long?,
     grid: androidx.compose.foundation.lazy.grid.LazyGridState,
-    toneState: androidx.compose.runtime.State<Color>,
-    baseBg: Color,
     hPad: androidx.compose.ui.unit.Dp = Sp.x16,
 ) {
     val c = Lp.colors
-    // 为顶部状态栏 + 悬浮返回按钮留足安全高度，避免平板上「媒体库」眉标与返回按钮重叠
-    val topClear = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp
-    val h = maxOf(Dim.coverLib, topClear + 108.dp)
-    Box(Modifier.fillMaxWidth().height(h)) {
-        Box(
-            Modifier.fillMaxSize()
-                .graphicsLayer {
-                    val off = if (grid.firstVisibleItemIndex == 0)
-                        grid.firstVisibleItemScrollOffset.toFloat() else h.toPx()
-                    translationY = off * 0.40f
-                    alpha = (1f - off / (h.toPx() * 0.9f)).coerceIn(0f, 1f)
+    val isDark = c.isDark
+    val cfg = androidx.compose.ui.platform.LocalConfiguration.current
+    val wide = isTabletLandscape()
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val topClear = statusTop + 62.dp
+
+    val stageH = maxOf((cfg.screenHeightDp * 0.42f).dp.coerceIn(280.dp, 360.dp), topClear + 150.dp)
+    val wideBackdropW = minOf(cfg.screenWidthDp.dp * 0.72f, stageH * 1.82f)
+    val phoneBgH = (cfg.screenWidthDp * 0.62f).dp.coerceIn(236.dp, 290.dp)
+    val phoneTitleTop = maxOf(phoneBgH * 0.72f, topClear + 48.dp)
+
+    val backdropUrl = face?.let { app.itemImageUrl(it, "Backdrop", if (wide) 1600 else 1280) }
+    val headFg = if (isDark) Color.White else c.fg
+    val headSub = if (isDark) Color.White.copy(alpha = 0.84f) else c.fg2
+    val textShadow = if (isDark) Shadow(Color.Black.copy(alpha = 0.48f), Offset(0f, 1.5f), 6f) else null
+
+    Box(
+        if (wide) Modifier.fillMaxWidth().height(stageH)
+        else Modifier.fillMaxWidth()
+    ) {
+        if (wide) {
+            // 平板横屏：右置自然 16:9 高清剧照舞台，左缘与底缘双向 DstIn 羽化，完整展示原画构图
+            Box(Modifier.matchParentSize().clipToBounds()) {
+                Box(
+                    Modifier.align(Alignment.TopEnd)
+                        .width(wideBackdropW)
+                        .fillMaxHeight()
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithCache {
+                            val hMask = Brush.horizontalGradient(
+                                0.00f to Color.Transparent,
+                                0.10f to Color.Black.copy(alpha = 0.18f),
+                                0.28f to Color.Black.copy(alpha = 0.80f),
+                                0.46f to Color.Black,
+                                1.00f to Color.Black,
+                            )
+                            val vMask = if (isDark) {
+                                Brush.verticalGradient(
+                                    0.00f to Color.Black.copy(alpha = 0.82f),
+                                    0.14f to Color.Black,
+                                    0.62f to Color.Black,
+                                    0.86f to Color.Black.copy(alpha = 0.24f),
+                                    0.97f to Color.Transparent,
+                                    1.00f to Color.Transparent,
+                                )
+                            } else {
+                                Brush.verticalGradient(
+                                    0.00f to Color.Black.copy(alpha = 0.68f),
+                                    0.14f to Color.Black,
+                                    0.60f to Color.Black.copy(alpha = 0.94f),
+                                    0.84f to Color.Black.copy(alpha = 0.22f),
+                                    0.97f to Color.Transparent,
+                                    1.00f to Color.Transparent,
+                                )
+                            }
+                            onDrawWithContent {
+                                drawContent()
+                                drawRect(brush = hMask, blendMode = BlendMode.DstIn)
+                                drawRect(brush = vMask, blendMode = BlendMode.DstIn)
+                            }
+                        },
+                ) {
+                    NetImage(
+                        backdropUrl,
+                        null,
+                        Modifier.fillMaxSize().graphicsLayer {
+                            val off = if (grid.firstVisibleItemIndex == 0)
+                                grid.firstVisibleItemScrollOffset.toFloat() else size.height
+                            translationY = off * 0.26f
+                            alpha = (1f - off / (size.height.coerceAtLeast(1f) * 1.15f)).coerceIn(0f, 1f)
+                        },
+                        corner = 0.dp,
+                        scale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
+                    )
                 }
-        ) {
-            NetImage(app.imageUrl(face?.id, "Backdrop", 1080), null, Modifier.fillMaxSize(), 0.dp)
+            }
+        } else {
+            // 手机竖屏：顶部自然宽画幅展现 16:9 剧照主体（TopCenter 对齐 + 底部 DstIn 柔化溶入背景）
             Box(
-                Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(
-                        0.00f to Color.Black.copy(alpha = .50f),
-                        0.34f to Color.Transparent,
-                        1.00f to Color.Black.copy(alpha = .45f),
-                    )
-                )
-            )
-        }
-        // 使用绘制阶段渐变叠层替代 Offscreen+DstIn dissolve，避免每帧离屏渲染开销
-        Box(
-            Modifier.fillMaxSize().drawBehind {
-                val edge = androidx.compose.ui.graphics.lerp(baseBg, toneState.value, 0.11f)
-                drawRect(
-                    Brush.verticalGradient(
-                        0.52f to Color.Transparent,
-                        0.99f to edge,
-                    )
+                Modifier.align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(phoneBgH)
+                    .clipToBounds()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithCache {
+                        val vMask = if (isDark) {
+                            Brush.verticalGradient(
+                                0.00f to Color.Black.copy(alpha = 0.72f),
+                                0.16f to Color.Black,
+                                0.54f to Color.Black,
+                                0.80f to Color.Black.copy(alpha = 0.26f),
+                                0.97f to Color.Transparent,
+                                1.00f to Color.Transparent,
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                0.00f to Color.Black.copy(alpha = 0.54f),
+                                0.16f to Color.Black.copy(alpha = 0.94f),
+                                0.52f to Color.Black.copy(alpha = 0.92f),
+                                0.78f to Color.Black.copy(alpha = 0.24f),
+                                0.97f to Color.Transparent,
+                                1.00f to Color.Transparent,
+                            )
+                        }
+                        onDrawWithContent {
+                            drawContent()
+                            drawRect(brush = vMask, blendMode = BlendMode.DstIn)
+                        }
+                    },
+            ) {
+                NetImage(
+                    backdropUrl,
+                    null,
+                    Modifier.fillMaxSize().graphicsLayer {
+                        val off = if (grid.firstVisibleItemIndex == 0)
+                            grid.firstVisibleItemScrollOffset.toFloat() else size.height
+                        translationY = off * 0.28f
+                        alpha = (1f - off / (size.height.coerceAtLeast(1f) * 1.15f)).coerceIn(0f, 1f)
+                    },
+                    corner = 0.dp,
+                    scale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
                 )
             }
-        )
+            // 深色模式下在手机剧照顶部与标题过渡区各补一层极轻护目暗幕，防止高亮天空/白墙吞掉顶栏或标题
+            if (isDark) {
+                Box(
+                    Modifier.align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(phoneBgH)
+                        .background(
+                            Brush.verticalGradient(
+                                0.00f to Color.Black.copy(alpha = 0.34f),
+                                0.28f to Color.Transparent,
+                                0.62f to Color.Transparent,
+                                0.88f to Color.Black.copy(alpha = 0.26f),
+                                1.00f to Color.Transparent,
+                            )
+                        )
+                )
+            }
+        }
+
         Column(
-            Modifier.align(Alignment.BottomStart)
-                .padding(start = hPad, end = hPad, top = topClear, bottom = Sp.x12)
+            if (wide) {
+                Modifier.align(Alignment.BottomStart)
+                    .widthIn(max = 540.dp)
+                    .padding(start = hPad, end = hPad, top = topClear, bottom = Sp.x12)
+            } else {
+                Modifier.fillMaxWidth()
+                    .padding(start = hPad, end = hPad, top = phoneTitleTop, bottom = Sp.x8)
+            }
         ) {
-            Kicker("媒体库", color = c.fg2)
+            Text(
+                "媒体库",
+                color = headSub,
+                style = TextStyle(
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.6.sp,
+                    shadow = textShadow,
+                ),
+                maxLines = 1,
+            )
             Spacer(Modifier.height(Sp.x4))
-            Text(title, color = c.fg, fontSize = 31.sp, fontWeight = FontWeight.Bold,
-                lineHeight = 34.sp, maxLines = 2)
+            Text(
+                title,
+                color = headFg,
+                style = TextStyle(
+                    fontSize = if (wide) 34.sp else 30.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = if (wide) 38.sp else 34.sp,
+                    shadow = textShadow,
+                ),
+                maxLines = 2,
+            )
             // ☠ 只写服务端真给了的数。**「已看 132 / 未看 286」算不出来就不写** ——
             //    拿已加载那一页去算,翻页之后数字会自己变,那是界面在撒谎
             if (total != null) {
                 Spacer(Modifier.height(Sp.x6))
-                Text("$total 部", color = c.fg.copy(alpha = .72f), fontSize = 12.sp)
+                Text(
+                    "$total 部",
+                    color = headSub,
+                    style = TextStyle(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        shadow = textShadow,
+                    ),
+                    maxLines = 1,
+                )
             }
         }
     }
@@ -507,7 +678,7 @@ private fun FilterBar(
 ) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-            .padding(top = Sp.x12, bottom = Sp.x4),
+            .padding(top = Sp.x6, bottom = Sp.x4),
         horizontalArrangement = Arrangement.spacedBy(Sp.x8),
     ) {
         ToneChip(sort, on = false, onClick = onOpen)
@@ -529,9 +700,10 @@ private fun GridSkeleton(pad: PaddingValues) {
     val hPad = if (screenW >= 840) 24.dp else Sp.x16
     val gridGapX = if (screenW >= 840) 14.dp else Sp.x10
     val gridGapY = if (screenW >= 840) 16.dp else Sp.x12
+    val topPad = if (isTabletLandscape()) 320.dp else 260.dp
     LazyVerticalGrid(
         GridCells.Fixed(cols), Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = hPad, end = hPad, top = Dim.coverLib,
+        contentPadding = PaddingValues(start = hPad, end = hPad, top = topPad,
             bottom = pad.calculateBottomPadding()),
         horizontalArrangement = Arrangement.spacedBy(gridGapX),
         verticalArrangement = Arrangement.spacedBy(gridGapY),
