@@ -39,6 +39,7 @@ import (
 	"linplayer/core/paths"
 	"linplayer/core/player"
 	"linplayer/core/plugin"
+	"linplayer/core/secrets"
 	"linplayer/core/system"
 )
 
@@ -222,10 +223,11 @@ func lp_init(configJSON *C.char) (ret C.int32_t) {
 			//   那会在下一次保存时把用户的账号全覆盖掉(见 core/config 包注释)
 			bus.Logf("error", "配置加载失败(不会退回空配置): %v", err)
 		}
-		// ★ 配置加载完之后把图片白名单与自定义演员头像源同步一遍 —— 冷启动时账号和配置早就在盘上了,
-		//   不同步的话一张封面或兜底头像都没有,而命令全都正常(最难查的那种)。
+		// ★ 配置加载完之后把图片白名单、自定义演员头像源与用户自定义 API Key 同步一遍
 		account.SyncImageAllowlist()
-		localserve.SetActorAvatarSourceDefault(config.Current().PrefsOf().ActorAvatarSource)
+		bootPrefs := config.Current().PrefsOf()
+		localserve.SetActorAvatarSourceDefault(bootPrefs.ActorAvatarSource)
+		secrets.SetRuntimeAPIKeys(bootPrefs.TMDBAPIKey, bootPrefs.MDBListAPIKey)
 
 		/* ★ 插件宿主排在 config.Load 之后:数据源是账号表里的行,startup 插件一加载就可能读写它们。
 		   Wire 要在 Start 之前:startup 插件加载时就要拿到数据源回调。 */

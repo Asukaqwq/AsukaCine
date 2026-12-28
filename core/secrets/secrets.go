@@ -17,20 +17,22 @@ import (
 	"crypto/cipher"
 	"encoding/base64"
 	"strings"
+	"sync"
 )
 
-// 这三个由 `-ldflags -X linplayer/core/secrets.xxx=...` 在链接期灌进来。
-// 不注入时是空串 —— 那是**合法状态**(本地构建),对应的功能应当明说「此构建没有凭据」,
-// 而不是装作没数据。
+// 这几个由 `-ldflags -X linplayer/core/secrets.xxx=...` 在链接期可选灌进来（公开构建不注入）。
+// 不注入时是空串 —— 那是**合法状态**，用户可在设置中自行填写个人 TMDB / MDBList API Key。
 var (
 	dandanAppID     string
 	dandanSecretEnc string
 	tmdbKeyEnc      string
 	mdblistKeyEnc   string
-)
 
-// 内置默认 TMDB 混淆载荷(AES-256-CBC/PKCS7,可由编译期 -ldflags tmdbKeyEnc 覆盖)。
-const builtinTMDBPayload = "fInZR+J2ZcyJVhEB/SdjAp/jGtjy+YIZlfh0x9x/LwL7unuqNaTMIITCt9JMLc39"
+	runtimeMu      sync.RWMutex
+	userTMDBKey    string
+	userMDBListKey string
+	changeHooks    []func()
+)
 
 // obfKey 与 core/cmd/sealsecrets 的同名常量必须逐字节一致。
 // 字面量里的 tmdb-ranking 是历史名字,改它 = CI 里的密文全部解不开。
@@ -114,20 +116,57 @@ func DandanCreds() (string, string, bool) {
 // DandanConfigured 这个构建带没带弹弹Play 凭据。
 func DandanConfigured() bool { _, _, ok := DandanCreds(); return ok }
 
-// TMDBKey TMDB 密钥(密文注入或内置混淆载荷,排行榜影视榜用)。空 = 未配置。
-func TMDBKey() string {
-	if v := decrypt(tmdbKeyEnc); v != "" {
-		return v
+// RegisterAPIKeysChangedHook 注册 API Key 变更回调（用于失效外部评分/TMDB 负缓存，避免循环依赖）。
+func RegisterAPIKeysChangedHook(fn func()) {
+	if fn == nil {
+		return
 	}
-	return decrypt(builtinTMDBPayload)
+	runtimeMu.Lock()
+	changeHooks = append(changeHooks, fn)
+	runtimeMu.Unlock()
 }
 
-// TMDBConfigured 这个构建带没带 TMDB 密钥。判据是**解得出明文**:密文非空但解不开时
-// 说「配了」,请求就会带着空 key 出去,拿回一句看不懂的鉴权失败。
+// SetRuntimeAPIKeys 更新用户在设置中配置的 TMDB / MDBList API Key（优先级高于编译期可选注入）。
+func SetRuntimeAPIKeys(tmdbKey, mdblistKey string) {
+	t := strings.TrimSpace(tmdbKey)
+	m := strings.TrimSpace(mdblistKey)
+	runtimeMu.Lock()
+	changed := userTMDBKey != t || userMDBListKey != m
+	userTMDBKey = t
+	userMDBListKey = m
+	hooks := append([]func(){}, changeHooks...)
+	runtimeMu.Unlock()
+	if changed {
+		for _, fn := range hooks {
+			fn()
+		}
+	}
+}
+
+// TMDBKey 返回当前生效的 TMDB API Key：用户设置优先，其次可选编译期注入；源码不硬编码任何密钥。
+func TMDBKey() string {
+	runtimeMu.RLock()
+	u := userTMDBKey
+	runtimeMu.RUnlock()
+	if u != "" {
+		return u
+	}
+	return decrypt(tmdbKeyEnc)
+}
+
+// TMDBConfigured 当前是否已配置可用 TMDB 密钥。
 func TMDBConfigured() bool { return TMDBKey() != "" }
 
-// MDBListKey MDBList 多源评分密钥(编译期密文注入)。空 = 未配置。
-func MDBListKey() string { return decrypt(mdblistKeyEnc) }
+// MDBListKey 返回当前生效的 MDBList API Key：用户设置优先，其次可选编译期注入。
+func MDBListKey() string {
+	runtimeMu.RLock()
+	u := userMDBListKey
+	runtimeMu.RUnlock()
+	if u != "" {
+		return u
+	}
+	return decrypt(mdblistKeyEnc)
+}
 
-// MDBListConfigured 这个构建带没带 MDBList 密钥。
+// MDBListConfigured 当前是否已配置可用 MDBList 密钥。
 func MDBListConfigured() bool { return MDBListKey() != "" }

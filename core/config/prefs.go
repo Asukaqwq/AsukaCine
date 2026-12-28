@@ -286,6 +286,11 @@ type Prefs struct {
 	// 仅在 Emby/极影视缺少 PrimaryImageTag 或主图返回 404/空图时回退使用。
 	ActorAvatarSource string `json:"actor_avatar_source"`
 
+	// TMDBAPIKey / MDBListAPIKey 用户自行在设置中填写的第三方元数据 API Key（保存在本地配置，不入构建包）。
+	// 留空时回退至可选编译期凭据（公开构建默认不内置任何个人 Key）。
+	TMDBAPIKey    string `json:"tmdb_api_key"`
+	MDBListAPIKey string `json:"mdblist_api_key"`
+
 	// IconSourcesExtra 用户自己加的图标源,和编译期注入的那几条**并存**
 	// 【用户定 2026-09-12:「然后允许用户自己添加网络源」】。
 	//

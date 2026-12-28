@@ -632,6 +632,8 @@ export component MainWindow inherits Window {
     in-out property <string> pref-system-cache-size: "0 KB";
     in-out property <string> pref-shortcut-status: "";
     in-out property <string> pref-actor-avatar-source: "";
+    in-out property <string> pref-tmdb-api-key: "";
+    in-out property <string> pref-mdblist-api-key: "";
 
     in-out property <string> pref-update-channel: "stable";
     in-out property <bool> pref-update-auto: true;
@@ -951,6 +953,7 @@ export component MainWindow inherits Window {
     callback open-data-dir();
     callback fix-desktop-shortcut();
     callback save-actor-avatar-source(string);
+    callback save-metadata-api-keys(string, string);
     callback save-update-settings(string, bool, string);
     callback check-update();
     callback download-install-update();
@@ -1725,6 +1728,8 @@ export component MainWindow inherits Window {
                 system-cache-size: root.pref-system-cache-size;
                 shortcut-status: root.pref-shortcut-status;
                 actor-avatar-source <=> root.pref-actor-avatar-source;
+                tmdb-api-key <=> root.pref-tmdb-api-key;
+                mdblist-api-key <=> root.pref-mdblist-api-key;
                 update-channel: root.pref-update-channel;
                 update-auto: root.pref-update-auto;
                 update-proxy <=> root.pref-update-proxy;
@@ -1798,6 +1803,7 @@ export component MainWindow inherits Window {
                 open-data-dir => { root.open-data-dir(); }
                 fix-desktop-shortcut => { root.fix-desktop-shortcut(); }
                 save-actor-avatar-source(v) => { root.save-actor-avatar-source(v); }
+                save-metadata-api-keys(t, m) => { root.save-metadata-api-keys(t, m); }
                 save-update-settings(c, a, p) => { root.save-update-settings(c, a, p); }
                 check-update => { root.check-update(); }
                 download-install-update => { root.download-install-update(); }

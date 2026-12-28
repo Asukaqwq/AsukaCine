@@ -62,7 +62,7 @@ pub fn tab_matches(tab_id: i32, query: &str) -> bool {
         4 => "网络 加速 代理 http socks5 多线程 预取 缓存 线程 预加载 预热 片头 cf cloudflare 优选 ip 测速 proxy prefetch preload",
         5 => "同步 账号 跨服 续播 回传 trakt bangumi 番组 观看 记录 历史 恢复 屏蔽 解除 sync history blocked",
         6 => "快捷键 键位 改键 鼠标 手势 冲突 shortcut hotkey mouse",
-        7 => "存储 数据 目录 缓存 清理 快捷方式 备份 导出 导入 口令 搬迁 更新 检查 镜像 诊断 版本 关于 演员 头像 兜底 storage cache backup update diagnostics about actor avatar nfo",
+        7 => "存储 数据 目录 缓存 清理 快捷方式 备份 导出 导入 口令 搬迁 更新 检查 镜像 诊断 版本 关于 演员 头像 兜底 评分 密钥 排行榜 storage cache backup update diagnostics about actor avatar nfo tmdb mdblist api key",
         _ => "",
     };
     q.split_whitespace().all(|tok| hay.contains(tok))
@@ -209,6 +209,8 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
         let audio_rx = str_field(&prefs, "audio_regex");
         let sub_rx = str_field(&prefs, "sub_regex");
         let actor_avatar_source = str_field(&prefs, "actor_avatar_source");
+        let tmdb_api_key = str_field(&prefs, "tmdb_api_key");
+        let mdblist_api_key = str_field(&prefs, "mdblist_api_key");
 
         // 播放器偏好 + 快捷键表
         let pb = ctx
@@ -417,6 +419,8 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
                 ui.set_pref_detail_blur(detail_blur);
                 ui.set_pref_calendar_notify(calendar_notify);
                 ui.set_pref_actor_avatar_source(actor_avatar_source.into());
+                ui.set_pref_tmdb_api_key(tmdb_api_key.into());
+                ui.set_pref_mdblist_api_key(mdblist_api_key.into());
 
                 ui.set_pref_hwdec_mode(hwdec.into());
                 ui.set_pref_video_renderer(video_renderer.into());
@@ -2399,6 +2403,39 @@ pub fn save_actor_avatar_source(ctx: &AppCtx, raw: String) {
     });
 }
 
+pub fn save_metadata_api_keys(ctx: &AppCtx, tmdb_raw: String, mdblist_raw: String) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let tmdb = tmdb_raw.trim().to_string();
+        let mdblist = mdblist_raw.trim().to_string();
+        match ctx.core.prefs_set_prefs(json!({
+            "tmdb_api_key": tmdb,
+            "mdblist_api_key": mdblist,
+        })) {
+            Ok(_) => {
+                super::clear_external_ratings_cache();
+                crate::core::metacache::clear_all();
+                ctx.clear_caches();
+                let ui_weak = ctx.ui.clone();
+                let t_ui = tmdb.clone();
+                let m_ui = mdblist.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_pref_tmdb_api_key(t_ui.into());
+                        ui.set_pref_mdblist_api_key(m_ui.into());
+                    }
+                });
+                if tmdb.is_empty() && mdblist.is_empty() {
+                    ctx.toast("已清空自定义 TMDB / MDBList API Key", false);
+                } else {
+                    ctx.toast("API Key 已保存并生效（重进详情页/排行榜即可刷新）", false);
+                }
+            }
+            Err(e) => ctx.toast(e.advice(), true),
+        }
+    });
+}
+
 // ── 12. 更新 · 备份搬迁 · 诊断反馈 · 关于 ──────────────────────────────
 pub fn refresh_update_and_about(ctx: &AppCtx, _ver: &str) {
     let ctx = ctx.clone();
@@ -2454,10 +2491,18 @@ pub fn check_update(ctx: &AppCtx) {
     std::thread::spawn(move || match ctx.core.system_check_update(json!({})) {
         Ok(v) => {
             let has = v.get("has_update").and_then(Value::as_bool).unwrap_or(false);
-            let latest = str_field(&v, "latest_version");
-            let notes = str_field(&v, "notes");
+            let upd = v.get("update");
+            let latest = upd.map(|u| str_field(u, "version")).unwrap_or_default();
+            let notes = upd.map(|u| str_field(u, "notes")).unwrap_or_default();
+            let has_asset = upd
+                .map(|u| !str_field(u, "asset_url").is_empty())
+                .unwrap_or(false);
             let msg = if has {
-                format!("发现新版本 v{latest}（可点击下方下载更新）")
+                if has_asset {
+                    format!("发现新版本 v{latest}（点击下方下载安装即可自动升级）")
+                } else {
+                    format!("发现新版本 v{latest}（暂无本平台直链，请前往 GitHub Release 下载）")
+                }
             } else {
                 "当前已是最新版本".into()
             };
@@ -2465,7 +2510,7 @@ pub fn check_update(ctx: &AppCtx) {
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.set_update_available_badge(has);
-                    ui.set_pref_update_has_new(has);
+                    ui.set_pref_update_has_new(has && has_asset);
                     ui.set_pref_update_status(msg.into());
                     ui.set_pref_update_notes(notes.into());
                 }
@@ -2488,34 +2533,58 @@ pub fn download_and_install_update(ctx: &AppCtx) {
     std::thread::spawn(move || match ctx.core.system_download_update(json!({})) {
         Ok(_) => {
             ctx.toast("开始后台下载更新包，可继续使用软件", false);
-            for _ in 0..300 {
+            for _ in 0..600 {
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 let Ok(p) = ctx.core.system_update_progress(json!({})) else {
                     break;
                 };
-                let state = str_field(&p, "state");
-                let pct = p.get("percent").and_then(Value::as_f64).unwrap_or(0.0);
-                let msg = match state.as_str() {
-                    "downloading" => format!("正在下载更新包… {pct:.0}%"),
-                    "ready" | "downloaded" => "更新包已下载完毕，正在准备安装...".into(),
-                    "error" => format!("更新下载失败：{}", str_field(&p, "error")),
-                    _ => state.clone(),
-                };
-                let ui_weak = ctx.ui.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_weak.upgrade() {
-                        ui.set_pref_update_status(msg.into());
+                let phase = str_field(&p, "phase");
+                let got = p.get("downloaded").and_then(Value::as_u64).unwrap_or(0);
+                let total = p.get("total").and_then(Value::as_u64).unwrap_or(0);
+                let msg = match phase.as_str() {
+                    "downloading" => {
+                        if total > 0 {
+                            let pct = (got as f64 / total as f64) * 100.0;
+                            format!(
+                                "正在下载更新包… {pct:.0}% ({} / {})",
+                                fmt_bytes(got),
+                                fmt_bytes(total)
+                            )
+                        } else {
+                            format!("正在下载更新包… {}", fmt_bytes(got))
+                        }
                     }
-                });
-                if state == "ready" || state == "downloaded" {
-                    if let Err(e) = ctx.core.system_install_update(json!({})) {
-                        ctx.toast(e.advice(), true);
-                    } else {
-                        ctx.toast("更新已准备就绪，重启软件即可完成升级", false);
+                    "ready" => "更新包已下载完毕，正在准备替换升级...".into(),
+                    "failed" => format!("更新下载失败：{}", str_field(&p, "error")),
+                    _ => String::new(),
+                };
+                if !msg.is_empty() {
+                    let ui_weak = ctx.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_weak.upgrade() {
+                            ui.set_pref_update_status(msg.into());
+                        }
+                    });
+                }
+                if phase == "ready" {
+                    match ctx.core.system_install_update(json!({})) {
+                        Ok(res) => {
+                            let action = str_field(&res, "action");
+                            if action == "restart" {
+                                ctx.toast("更新已就位，程序即将退出并自动替换重启…", false);
+                                std::thread::sleep(std::time::Duration::from_millis(650));
+                                let _ = slint::invoke_from_event_loop(|| {
+                                    let _ = slint::quit_event_loop();
+                                });
+                            } else {
+                                ctx.toast("更新已准备就绪，重启软件即可完成升级", false);
+                            }
+                        }
+                        Err(e) => ctx.toast(e.advice(), true),
                     }
                     break;
                 }
-                if state == "error" || state == "cancelled" || state == "idle" {
+                if phase == "failed" || phase == "idle" {
                     break;
                 }
             }
@@ -3177,6 +3246,7 @@ mod tests {
         assert!(tab_matches(5, "Trakt"));
         assert!(tab_matches(6, "快捷键"));
         assert!(tab_matches(7, "备份"));
+        assert!(tab_matches(7, "TMDB MDBList"));
     }
 
     #[test]

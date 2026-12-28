@@ -1602,6 +1602,9 @@ private fun StoragePanel() {
     var size by remember { mutableStateOf<String?>(null) }
     var actorAvatarSrc by remember { mutableStateOf("") }
     var editActorAvatar by remember { mutableStateOf(false) }
+    var tmdbApiKey by remember { mutableStateOf("") }
+    var mdblistApiKey by remember { mutableStateOf("") }
+    var editApiKeys by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         // 同一面板里的多个请求**必须并发**:串行 await 会把后端本身的卡放大 N 倍
         launch { paths = runCatching { app.call("system.dataPaths") }.getOrNull().obj().str("root") }
@@ -1610,8 +1613,10 @@ private fun StoragePanel() {
                 .long("bytes")?.let { "%.1f MB".format(it / 1024.0 / 1024.0) }
         }
         launch {
-            actorAvatarSrc = runCatching { app.call("prefs.getPrefs") }.getOrNull().obj()
-                .str("actor_avatar_source").orEmpty()
+            val prefs = runCatching { app.call("prefs.getPrefs") }.getOrNull().obj()
+            actorAvatarSrc = prefs.str("actor_avatar_source").orEmpty()
+            tmdbApiKey = prefs.str("tmdb_api_key").orEmpty()
+            mdblistApiKey = prefs.str("mdblist_api_key").orEmpty()
         }
     }
     /* 导出日志。**必须让用户自己挑位置** —— 上一版写进应用私有目录然后弹一句
@@ -1674,6 +1679,56 @@ private fun StoragePanel() {
             sub = actorAvatarSrc.ifBlank { "支持填多个地址（如局域网 + Tailscale），自动故障切换并本地持久化缓存" },
             onClick = { editActorAvatar = true },
         )
+        Hairline()
+        val apiConfigured = (if (tmdbApiKey.isNotBlank()) 1 else 0) + (if (mdblistApiKey.isNotBlank()) 1 else 0)
+        LpCell(
+            "TMDB / MDBList API",
+            value = when (apiConfigured) {
+                0 -> "未配置"
+                1 -> "部分已配置"
+                else -> "已全部配置"
+            },
+            sub = "自填个人 TMDB（影视榜/分集补全）与 MDBList（多源专业评分）Key，仅存于本机",
+            onClick = { editApiKeys = true },
+        )
+    }
+
+    if (editApiKeys) {
+        var tmdbDraft by remember(tmdbApiKey) { mutableStateOf(tmdbApiKey) }
+        var mdbDraft by remember(mdblistApiKey) { mutableStateOf(mdblistApiKey) }
+        LpDialog({ editApiKeys = false }, "第三方元数据与评分 API") {
+            LpField(tmdbDraft, { tmdbDraft = it }, "TMDB v3 API Key（留空关闭）", label = "TMDB API Key", password = true)
+            Spacer(Modifier.height(Sp.x10))
+            LpField(mdbDraft, { mdbDraft = it }, "MDBList API Key（留空关闭）", label = "MDBList API Key", password = true)
+            Spacer(Modifier.height(Sp.x8))
+            Dim3("仅保存在本机配置中，不随公开安装包内置分发。TMDB 用于影视排行榜与缺名分集补全；MDBList 用于 IMDb / Trakt / 烂番茄 / 爆米花 / TMDB / MAL 多源评分。")
+            Spacer(Modifier.height(Sp.x16))
+            Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                LpButton("清空", {
+                    tmdbDraft = ""
+                    mdbDraft = ""
+                }, Modifier.weight(1f), BtnKind.Secondary)
+                LpButton("保存", {
+                    val t = tmdbDraft.trim()
+                    val m = mdbDraft.trim()
+                    scope.launch {
+                        runCatching {
+                            app.call("prefs.setPrefs", args("tmdb_api_key" to t, "mdblist_api_key" to m))
+                        }.onSuccess {
+                            tmdbApiKey = t
+                            mdblistApiKey = m
+                            editApiKeys = false
+                            xyz.linplayer.app.ui.components.clearExternalRatingsCache()
+                            xyz.linplayer.app.data.MetaCache.clearAll()
+                            app.toast(
+                                if (t.isEmpty() && m.isEmpty()) "已清空自定义 API Key" else "API Key 已保存并生效",
+                                ToastKind.Ok,
+                            )
+                        }.onFailure { app.report(it) }
+                    }
+                }, Modifier.weight(1f))
+            }
+        }
     }
 
     if (editActorAvatar) {
@@ -1729,13 +1784,11 @@ private fun AboutPanel() {
     // 点一下直接开下载是不对的:手机上多半是流量,而且用户没看见这一版改了什么
     var offer by remember { mutableStateOf<JsonObject?>(null) }
 
-    suspend fun check(): JsonObject? {
+    LaunchedEffect(Unit) {
         val r = runCatching { app.call("system.checkUpdate") }.getOrNull().obj()
         checked = true
         newest = if (r.bool("has_update")) r?.get("update").obj() else null
-        return newest
     }
-    LaunchedEffect(Unit) { check() }
 
     Panel(Modifier.padding(Sp.x16)) {
         LpCell("版本", value = caps.version, arrow = false)
@@ -1746,9 +1799,15 @@ private fun AboutPanel() {
             sub = newest?.let { "点一下就下载并安装" },
             onClick = {
                 scope.launch {
-                    val u = check()
-                    // 版本号报全(带 -buildN):下次又弹更新时用户才有东西可以对照
-                    if (u == null) app.toast("已经是最新版本(${caps.version})") else offer = u
+                    val res = runCatching { app.call("system.checkUpdate") }
+                    checked = true
+                    res.onFailure { app.report(it) }
+                        .onSuccess { raw ->
+                            val r = raw.obj()
+                            val u = if (r.bool("has_update")) r?.get("update").obj() else null
+                            newest = u
+                            if (u == null) app.toast("已经是最新版本(${caps.version})") else offer = u
+                        }
                 }
             },
         )

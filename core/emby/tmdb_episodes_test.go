@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"linplayer/core/paths"
+	"linplayer/core/secrets"
 )
 
 func TestIsPlaceholderEpisodeName(t *testing.T) {
@@ -67,6 +68,8 @@ func TestMapToTMDBSeasonEpisode_AbsoluteFallback(t *testing.T) {
 func TestSeasonEpisodes_EmbyPriorityAndTMDBFallback(t *testing.T) {
 	paths.SetRoot(t.TempDir())
 	resetTMDBEpisodeCacheForTest()
+	secrets.SetRuntimeAPIKeys("test-tmdb-key", "")
+	defer secrets.SetRuntimeAPIKeys("", "")
 
 	var tmdbHits atomic.Int32
 	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

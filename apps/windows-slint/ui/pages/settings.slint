@@ -843,6 +843,8 @@ export component SettingsPage inherits Rectangle {
     in property <string> system-cache-size: "0 KB";
     in property <string> shortcut-status: "";
     in-out property <string> actor-avatar-source: "";
+    in-out property <string> tmdb-api-key: "";
+    in-out property <string> mdblist-api-key: "";
     in property <string> update-channel: "stable";
     in property <bool> update-auto: false;
     in-out property <string> update-proxy: "";
@@ -928,6 +930,7 @@ export component SettingsPage inherits Rectangle {
     callback open-data-dir();
     callback fix-desktop-shortcut();
     callback save-actor-avatar-source(string);
+    callback save-metadata-api-keys(string, string);
     callback save-update-settings(string, bool, string);
     callback check-update();
     callback download-install-update();
@@ -3820,6 +3823,76 @@ export component SettingsPage inherits Rectangle {
                                     clicked => {
                                         root.actor-avatar-source = "";
                                         root.save-actor-avatar-source("");
+                                    }
+                                }
+                            }
+                        }
+
+                        // 第三方元数据与专业评分 API Key（用户自填，仅保存于本机配置）
+                        SettingsPanel {
+                            title: "第三方元数据与评分 API";
+                            description: "可选填入你自己的 TMDB v3 与 MDBList API Key（仅存本机配置，不随程序打包）。TMDB 用于影视排行榜与缺名分集补全；MDBList 用于 IMDb / Trakt / 烂番茄 / 爆米花 / TMDB / MAL 多源专业评分。";
+                            badge: (root.tmdb-api-key != "" && root.mdblist-api-key != "")
+                                ? "已全部配置"
+                                : ((root.tmdb-api-key != "" || root.mdblist-api-key != "") ? "部分已配置" : "未配置");
+
+                            VerticalLayout {
+                                spacing: 10px;
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text {
+                                        width: 112px;
+                                        text: "TMDB API Key";
+                                        color: Theme.text-secondary;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                    CinemaInput {
+                                        text <=> root.tmdb-api-key;
+                                        placeholder: "TMDB v3 API Key（留空关闭）";
+                                        password: true;
+                                        horizontal-stretch: 1;
+                                        input-height: 36px;
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text {
+                                        width: 112px;
+                                        text: "MDBList API Key";
+                                        color: Theme.text-secondary;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                    CinemaInput {
+                                        text <=> root.mdblist-api-key;
+                                        placeholder: "MDBList API Key（留空关闭）";
+                                        password: true;
+                                        horizontal-stretch: 1;
+                                        input-height: 36px;
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    alignment: end;
+                                    if root.tmdb-api-key != "" || root.mdblist-api-key != "": SettingActionBtn {
+                                        label: "清空";
+                                        btn-height: 34px;
+                                        clicked => {
+                                            root.tmdb-api-key = "";
+                                            root.mdblist-api-key = "";
+                                            root.save-metadata-api-keys("", "");
+                                        }
+                                    }
+                                    SettingActionBtn {
+                                        label: "保存 API 配置";
+                                        primary: true;
+                                        btn-height: 34px;
+                                        clicked => {
+                                            root.save-metadata-api-keys(root.tmdb-api-key, root.mdblist-api-key);
+                                        }
                                     }
                                 }
                             }

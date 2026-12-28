@@ -42,6 +42,11 @@ import xyz.linplayer.app.data.ExternalRating
 
 private val ratingMemCache = LruCache<String, List<ExternalRating>>(128)
 
+/** 清空内存多源评分缓存（修改 MDBList API Key 后调用，重进详情页即可立即拉取）。 */
+fun clearExternalRatingsCache() {
+    ratingMemCache.evictAll()
+}
+
 /**
  * 异步加载某部影视条目的多源专业评分（IMDb / Trakt / 烂番茄 / 爆米花 / TMDB / MAL）。
  *

@@ -37,10 +37,24 @@ var (
 	mdblistAPIBase = "https://api.mdblist.com"
 	mdblistKeyFn   = secrets.MDBListKey
 
-	mdblistMu       sync.Mutex
-	mdblistMem      = map[string]mdblistCacheEntry{}
-	mdblistInFlight = map[string]chan struct{}{}
+	mdblistMu           sync.Mutex
+	mdblistMem          = map[string]mdblistCacheEntry{}
+	mdblistInFlight     = map[string]chan struct{}{}
+	mdblistKeyChangedAt int64
 )
+
+func init() {
+	secrets.RegisterAPIKeysChangedHook(func() {
+		mdblistMu.Lock()
+		mdblistKeyChangedAt = time.Now().Unix()
+		for k, e := range mdblistMem {
+			if e.Empty {
+				delete(mdblistMem, k)
+			}
+		}
+		mdblistMu.Unlock()
+	})
+}
 
 func putMDBListMemLocked(cacheKey string, e mdblistCacheEntry) {
 	if len(mdblistMem) >= mdblistMemMax {
@@ -92,12 +106,13 @@ func mdblistDiskPath(cacheKey string) string {
 func readMDBListCache(cacheKey string) ([]ExternalRating, bool) {
 	now := time.Now().Unix()
 	mdblistMu.Lock()
+	changedAt := mdblistKeyChangedAt
 	if e, ok := mdblistMem[cacheKey]; ok {
 		ttl := mdblistCacheTTL
 		if e.Empty {
 			ttl = mdblistNegativeTTL
 		}
-		if now-e.FetchedAt < int64(ttl.Seconds()) {
+		if (!e.Empty || e.FetchedAt >= changedAt) && now-e.FetchedAt < int64(ttl.Seconds()) {
 			out := append([]ExternalRating(nil), e.Ratings...)
 			mdblistMu.Unlock()
 			return out, true
@@ -115,6 +130,9 @@ func readMDBListCache(cacheKey string) ([]ExternalRating, bool) {
 	}
 	var e mdblistCacheEntry
 	if json.Unmarshal(b, &e) != nil || e.FetchedAt <= 0 {
+		return nil, false
+	}
+	if e.Empty && e.FetchedAt < changedAt {
 		return nil, false
 	}
 	ttl := mdblistCacheTTL

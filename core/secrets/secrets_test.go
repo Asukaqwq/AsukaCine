@@ -99,10 +99,61 @@ func TestUnpad填充必须逐字节校验(t *testing.T) {
 
 // ★ 没注入凭据是**合法状态**,不是错误。上层要据此明说「此构建没有凭据」。
 func TestNoCreds是合法状态(t *testing.T) {
+	SetRuntimeAPIKeys("", "")
 	if dandanAppID == "" && DandanConfigured() {
 		t.Fatal("没有 AppId 却说凭据齐备")
 	}
 	if id, sec, ok := DandanCreds(); ok && (id == "" || sec == "") {
 		t.Fatal("说凭据齐备,却给了空的")
+	}
+	if tmdbKeyEnc == "" && TMDBKey() != "" {
+		t.Fatalf("未注入且未设置用户 Key 时 TMDBKey 必须为空（不得硬编码密钥），实得 %q", TMDBKey())
+	}
+	if mdblistKeyEnc == "" && MDBListKey() != "" {
+		t.Fatalf("未注入且未设置用户 Key 时 MDBListKey 必须为空，实得 %q", MDBListKey())
+	}
+}
+
+func TestRuntimeAPIKeysOverrideAndHook(t *testing.T) {
+	oldTMDB, oldMDB := tmdbKeyEnc, mdblistKeyEnc
+	tmdbKeyEnc = seal(t, "build-tmdb")
+	mdblistKeyEnc = seal(t, "build-mdb")
+	SetRuntimeAPIKeys("", "")
+	defer func() {
+		tmdbKeyEnc, mdblistKeyEnc = oldTMDB, oldMDB
+		SetRuntimeAPIKeys("", "")
+	}()
+
+	if got := TMDBKey(); got != "build-tmdb" {
+		t.Fatalf("fallback TMDBKey = %q, want build-tmdb", got)
+	}
+	if got := MDBListKey(); got != "build-mdb" {
+		t.Fatalf("fallback MDBListKey = %q, want build-mdb", got)
+	}
+
+	hookHits := 0
+	RegisterAPIKeysChangedHook(func() { hookHits++ })
+
+	SetRuntimeAPIKeys("  user-tmdb  ", " user-mdb ")
+	if got := TMDBKey(); got != "user-tmdb" {
+		t.Fatalf("user TMDBKey = %q, want user-tmdb", got)
+	}
+	if got := MDBListKey(); got != "user-mdb" {
+		t.Fatalf("user MDBListKey = %q, want user-mdb", got)
+	}
+	if hookHits != 1 {
+		t.Fatalf("expected 1 hook fire on key change, got %d", hookHits)
+	}
+
+	// 同值不重复触发回调
+	SetRuntimeAPIKeys("user-tmdb", "user-mdb")
+	if hookHits != 1 {
+		t.Fatalf("unchanged keys should not refire hook, got %d", hookHits)
+	}
+
+	// 清空后恢复可选编译期兜底
+	SetRuntimeAPIKeys("", "")
+	if got := TMDBKey(); got != "build-tmdb" || MDBListKey() != "build-mdb" {
+		t.Fatalf("clearing user keys did not restore fallback: %q / %q", TMDBKey(), MDBListKey())
 	}
 }

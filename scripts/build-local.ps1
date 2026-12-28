@@ -29,6 +29,8 @@ param(
 
     [switch]$SkipTests,
 
+    [switch]$Public,
+
     [string]$DeployWinDir = ""
 )
 
@@ -99,9 +101,16 @@ function Import-LocalSecrets {
 }
 
 function Warn-SecretsIfMissing {
+    if ($Public) {
+        foreach ($k in @("TMDB_API_KEY", "MDBLIST_API_KEY", "DANDANPLAY_APP_ID", "DANDANPLAY_APP_SECRET")) {
+            [Environment]::SetEnvironmentVariable($k, $null, "Process")
+        }
+        Write-Host "已启用 -Public 无凭据构建模式（跳过 secrets.local.env，发行包不内置任何个人 API Key）" -ForegroundColor Yellow
+        return
+    }
     Import-LocalSecrets
     if ([string]::IsNullOrWhiteSpace($env:TMDB_API_KEY)) {
-        Write-Warning "当前未设置 `$env:TMDB_API_KEY，核心层将以无 TMDB 凭据模式编译。如需注入，请先在当前终端设置 `$env:TMDB_API_KEY 后再运行。"
+        Write-Warning "当前未设置 `$env:TMDB_API_KEY，核心层将以无 TMDB 凭据模式编译（可在设置中手动填写个人 API Key）。"
     }
 }
 

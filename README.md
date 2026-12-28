@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v1.1.5-E63946?style=flat" alt="Version">
+  <img src="https://img.shields.io/badge/Version-v1.1.6-E63946?style=flat" alt="Version">
   <img src="https://img.shields.io/badge/Windows-x64%20Native-0078D4?style=flat" alt="Windows">
   <img src="https://img.shields.io/badge/Android-arm64--v8a-3DDC84?style=flat" alt="Android">
   <img src="https://img.shields.io/badge/Telemetry-Zero-16A34A?style=flat" alt="Zero Telemetry">
@@ -82,11 +82,11 @@ AsukaCine
 
 ### 本地一键构建（Windows PowerShell）
 
-项目默认读取根目录未入库的 `secrets.local.env`（按需配置 `TMDB_API_KEY`、`MDBLIST_API_KEY`）：
+TMDB 与 MDBList 等第三方元数据/评分 API Key 可直接在应用「设置」中由用户自行填写并保存在本机，发行包默认不硬编码个人密钥；如需构建零内置凭据的纯净发布包，附加 `-Public` 参数即可（未带 `-Public` 时本地开发构建会按需读取未入库的 `secrets.local.env`）：
 
 ```powershell
-# 全量构建 Windows（lpcore.dll + AsukaCine.exe）与 Android（liblpcore.so + Release APK）
-powershell -ExecutionPolicy Bypass -File .\scripts\build-local.ps1 -Target all
+# 全量构建无内置凭据的纯净双端发布包（Windows + Android）
+powershell -ExecutionPolicy Bypass -File .\scripts\build-local.ps1 -Target all -Public
 
 # 仅构建 Windows 界面并运行 Rust 单元测试
 powershell -ExecutionPolicy Bypass -File .\scripts\build-local.ps1 -Target win-ui

@@ -19,6 +19,7 @@ import (
 	"linplayer/core/bus"
 	"linplayer/core/config"
 	"linplayer/core/net/localserve"
+	"linplayer/core/secrets"
 	"linplayer/core/system"
 )
 
@@ -176,6 +177,18 @@ func RegisterCommands(version string) {
 			}
 			p.ActorAvatarSource = trimmed
 			localserve.SetActorAvatarSourceDefault(trimmed)
+		}
+		apiKeysUpdated := false
+		if v, ok := a["tmdb_api_key"].(string); ok {
+			p.TMDBAPIKey = strings.TrimSpace(v)
+			apiKeysUpdated = true
+		}
+		if v, ok := a["mdblist_api_key"].(string); ok {
+			p.MDBListAPIKey = strings.TrimSpace(v)
+			apiKeysUpdated = true
+		}
+		if apiKeysUpdated {
+			secrets.SetRuntimeAPIKeys(p.TMDBAPIKey, p.MDBListAPIKey)
 		}
 		return p, save(c, p)
 	})

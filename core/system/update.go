@@ -157,7 +157,7 @@ func assetKeywordSets() [][]string { return assetKeywordSetsFor(runtime.GOOS, ru
 func assetKeywordSetsFor(goos, goarch string) [][]string {
 	switch goos {
 	case "windows":
-		// 优先匹配新版原生壳压缩包(LinPlayer-Windows-Native-v*.zip)，回退兼容旧命名。
+		// 优先匹配原生壳压缩包(AsukaCine-Windows-Native-v*.zip)，回退兼容旧命名。
 		return [][]string{{"windows", "native", ".zip"}, {"windows", ".zip"}}
 	case "android":
 		if goarch == "arm" {
@@ -354,10 +354,16 @@ func prettifyNotes(body string) string {
 func registerUpdateCommands() {
 	registerInstallCommands()
 	bus.Register("system.checkUpdate", func(ctx context.Context, seq int64, a map[string]any) (any, error) {
-		// 自编译定制版：禁用全部在线更新检查与提示，始终返回已是最新。
+		ch := config.Current().PrefsOf().UpdateChannel
+		info, err := CheckUpdate(ctx, ch, Version)
+		if err != nil {
+			return nil, bus.NewErr(bus.ENetwork, "%v", err)
+		}
 		return CheckResult{
-			HasUpdate: false, Current: Version, Update: nil,
-			CanSelfUpdate: false,
+			HasUpdate:     info != nil,
+			Current:       Version,
+			Update:        info,
+			CanSelfUpdate: CanSelfUpdate(),
 		}, nil
 	})
 }

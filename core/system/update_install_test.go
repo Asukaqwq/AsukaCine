@@ -161,6 +161,28 @@ func TestPickAsset安卓认的是APK(t *testing.T) {
 	if pickAsset([]string{"SHA256SUMS"}, [][]string{{".apk"}}) != -1 {
 		t.Fatal("挑不到时没返回 -1")
 	}
+
+	// 验证 AsukaCine 实际双端 Release 资产命名与 Windows 解包就位
+	asukaAssets := []string{
+		"SHA256SUMS.txt",
+		"AsukaCine-Android-arm64-v8a-v1.1.5.apk",
+		"AsukaCine-Windows-Native-v1.1.5.zip",
+	}
+	if i := pickAsset(asukaAssets, assetKeywordSetsFor("windows", "amd64")); i != 2 {
+		t.Fatalf("Windows 应挑中 AsukaCine-Windows-Native-v1.1.5.zip，实得 %d", i)
+	}
+	if i := pickAsset(asukaAssets, assetKeywordSetsFor("android", "arm64")); i != 1 {
+		t.Fatalf("Android arm64 应挑中 AsukaCine-Android-arm64-v8a-v1.1.5.apk，实得 %d", i)
+	}
+	z := makeZip(t, "AsukaCine/AsukaCine.exe", "AsukaCine/lpcore.dll", "AsukaCine/libmpv-2.dll")
+	dest := filepath.Join(t.TempDir(), "staged-asuka")
+	root, err := stageZip(z, dest, "AsukaCine.exe")
+	if err != nil {
+		t.Fatalf("AsukaCine zip stageZip failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "lpcore.dll")); err != nil {
+		t.Fatalf("AsukaCine staged root missing lpcore.dll: %v", err)
+	}
 }
 
 // ---------------------------------------------------------------- 整条下载链路

@@ -828,6 +828,12 @@ fn ratings_mem_cache() -> &'static RwLock<HashMap<String, Vec<ExternalRatingDto>
     CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
+pub fn clear_external_ratings_cache() {
+    if let Ok(mut g) = ratings_mem_cache().write() {
+        g.clear();
+    }
+}
+
 fn ratings_cache_key(media_type: &str, tmdb_id: &str, imdb_id: &str) -> String {
     let tid = tmdb_id.trim();
     let iid = imdb_id.trim();

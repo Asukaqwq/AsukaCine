@@ -72,6 +72,23 @@ var (
 	tmdbInFlight  = map[string]chan struct{}{}
 )
 
+func init() {
+	secrets.RegisterAPIKeysChangedHook(func() {
+		tmdbEpMu.Lock()
+		for k, e := range tmdbSeriesMem {
+			if e.failed {
+				delete(tmdbSeriesMem, k)
+			}
+		}
+		for k, e := range tmdbSeasonMem {
+			if e.failed {
+				delete(tmdbSeasonMem, k)
+			}
+		}
+		tmdbEpMu.Unlock()
+	})
+}
+
 func putTMDBMemLocked[T any](m map[string]tmdbCacheEntry[T], key string, entry tmdbCacheEntry[T]) {
 	if len(m) >= tmdbMemMax {
 		for k := range m {
