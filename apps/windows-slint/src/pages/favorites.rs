@@ -1,4 +1,6 @@
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use linplayer_core::LinPlayerCommands;
@@ -9,13 +11,14 @@ use crate::core::images::{self, Priority, Scope};
 use crate::core::metacache;
 use crate::win_chrome;
 use crate::{
-    AggregateOverviewCard, CalendarDayTabData, CalendarEntryData, CalendarTimelineGroup,
-    MediaItemData, RankingCategoryData,
+    AggregateOverviewCard, BrowseHistoryItem, CalendarDayTabData, CalendarEntryData,
+    CalendarTimelineGroup, MediaItemData, RankingCategoryData,
 };
 
+use super::player::{PlayerController, SourceSiblingSpec};
 use super::{
-    AppCtx, build_prefilled_model, json_array_to_media_items, patch_model_poster_scoped, servers,
-    split_prefilled_posters, str_field, to_slint_model,
+    AppCtx, browse, build_prefilled_model, home, json_array_to_media_items,
+    patch_model_poster_scoped, servers, split_prefilled_posters, str_field, to_slint_model,
 };
 
 const FAV_LIST_FRESH: Duration = Duration::from_secs(120);
@@ -1267,7 +1270,71 @@ pub fn toggle_calendar_only_mine(ctx: &AppCtx, only_mine: bool) {
     load_calendar_with_mine(ctx, only_mine);
 }
 
-/// 跨服聚合视界(UI_PC.md §7.18): emby.aggregateOverview 逐台服务器统计 + 继续观看。
+#[derive(Clone)]
+struct AggSourceHistoryRecord {
+    server_id: String,
+    file_id: String,
+    name: String,
+    dir_path: String,
+    pos_secs: f64,
+    dur_secs: f64,
+    finished: bool,
+    raw: Value,
+}
+
+static AGG_SOURCE_CACHE: OnceLock<RwLock<Vec<AggSourceHistoryRecord>>> = OnceLock::new();
+
+fn agg_source_cache() -> &'static RwLock<Vec<AggSourceHistoryRecord>> {
+    AGG_SOURCE_CACHE.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+fn format_hms_agg(secs: f64) -> String {
+    let s = secs.max(0.0).round() as u64;
+    let h = s / 3600;
+    let m = (s % 3600) / 60;
+    let sec = s % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{sec:02}")
+    } else {
+        format!("{m:02}:{sec:02}")
+    }
+}
+
+fn build_source_history_slint(items: &[AggSourceHistoryRecord]) -> ModelRc<BrowseHistoryItem> {
+    let rows: Vec<BrowseHistoryItem> = items
+        .iter()
+        .map(|h| {
+            let progress = if h.finished {
+                1.0f32
+            } else if h.dur_secs > 0.0 && h.pos_secs > 0.0 {
+                (h.pos_secs / h.dur_secs).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            let progress_text = if h.finished {
+                "已看完".to_string()
+            } else if h.pos_secs > 5.0 && h.dur_secs > 0.0 {
+                format!("{} / {}", format_hms_agg(h.pos_secs), format_hms_agg(h.dur_secs))
+            } else if h.pos_secs > 5.0 {
+                format!("上次看到 {}", format_hms_agg(h.pos_secs))
+            } else {
+                "刚刚播放".to_string()
+            };
+            BrowseHistoryItem {
+                server_id: SharedString::from(h.server_id.as_str()),
+                file_id: SharedString::from(h.file_id.as_str()),
+                name: SharedString::from(h.name.as_str()),
+                dir_path: SharedString::from(h.dir_path.as_str()),
+                progress_text: SharedString::from(progress_text),
+                progress,
+                finished: h.finished,
+            }
+        })
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(rows)))
+}
+
+/// 跨服聚合视界(UI_PC.md §7.18): 汇总多台 Emby 服务器统计与继续观看 + 夸克/本机网盘继续观看。
 pub fn load_aggregate(ctx: &AppCtx) {
     images::begin_scope(Scope::Favorites);
     let ctx = ctx.clone();
@@ -1275,38 +1342,119 @@ pub fn load_aggregate(ctx: &AppCtx) {
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
             ui.set_favorites_loading(true);
+            ui.set_aggregate_select_server_id("".into());
+            ui.set_aggregate_batch_busy(false);
         }
     });
 
     std::thread::spawn(move || {
+        let mut all_source_hist: Vec<AggSourceHistoryRecord> = Vec::new();
+        let mut src_by_server: HashMap<String, Vec<AggSourceHistoryRecord>> = HashMap::new();
+        if let Ok(sv) = ctx
+            .core
+            .call("source.historyList", json!({ "include_finished": false, "limit": 60 }))
+        {
+            if let Some(arr) = sv.as_array() {
+                for it in arr {
+                    let sid = str_field(it, "server_id");
+                    let fid = str_field(it, "file_id");
+                    if sid.is_empty() || fid.is_empty() {
+                        continue;
+                    }
+                    let name = {
+                        let n = str_field(it, "name");
+                        if n.is_empty() { fid.clone() } else { n }
+                    };
+                    let rec = AggSourceHistoryRecord {
+                        server_id: sid.clone(),
+                        file_id: fid,
+                        name,
+                        dir_path: str_field(it, "dir_path"),
+                        pos_secs: it.get("pos_secs").and_then(Value::as_f64).unwrap_or(0.0),
+                        dur_secs: it.get("dur_secs").and_then(Value::as_f64).unwrap_or(0.0),
+                        finished: it.get("finished").and_then(Value::as_bool).unwrap_or(false),
+                        raw: it.get("raw").cloned().unwrap_or(Value::Null),
+                    };
+                    all_source_hist.push(rec.clone());
+                    src_by_server.entry(sid).or_default().push(rec);
+                }
+            }
+        }
+        if let Ok(mut g) = agg_source_cache().write() {
+            *g = all_source_hist;
+        }
+
         let mut cards = Vec::new();
         let mut all_urls: Vec<(usize, Vec<(usize, String)>)> = Vec::new();
         if let Ok(v) = ctx.core.emby_aggregate_overview(json!({})) {
             if let Some(arr) = v.as_array() {
                 for ov in arr {
                     let server_id = str_field(ov, "server_id");
+                    let server_url = {
+                        let u = str_field(ov, "server_url");
+                        if u.is_empty() { server_id.clone() } else { u }
+                    };
                     let server_name = str_field(ov, "server_name");
+                    let is_file_browse = ov
+                        .get("is_file_browse")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let source_kind = str_field(ov, "source_kind");
                     let active = ov.get("active").and_then(Value::as_bool).unwrap_or(false);
                     let error_text = ov
                         .get("error")
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    let counts = ov.get("counts");
-                    let counts_text = resolve_aggregate_counts_text(
-                        &server_id,
-                        counts,
-                        !error_text.is_empty(),
-                    );
-                    let resume_val = ov.get("resume").cloned().unwrap_or(Value::Null);
-                    let (resume_items, urls) =
-                        json_array_to_media_items(&resume_val, &server_id, true);
-                    let (prefilled, missing) = split_prefilled_posters(resume_items, urls, 320);
-                    let c_idx = cards.len();
-                    if !missing.is_empty() {
-                        all_urls.push((c_idx, missing));
+
+                    if is_file_browse {
+                        let hist = src_by_server.remove(&server_id).unwrap_or_default();
+                        let kind_label = if source_kind.eq_ignore_ascii_case("quark") {
+                            "夸克网盘"
+                        } else {
+                            "本机文件夹"
+                        };
+                        let counts_text = if hist.is_empty() {
+                            kind_label.to_string()
+                        } else {
+                            format!("{kind_label} · {} 条继续观看", hist.len())
+                        };
+                        cards.push((
+                            server_id,
+                            server_name,
+                            true,
+                            active,
+                            counts_text,
+                            error_text,
+                            Vec::new(),
+                            hist,
+                        ));
+                    } else {
+                        let counts = ov.get("counts");
+                        let counts_text = resolve_aggregate_counts_text(
+                            &server_id,
+                            counts,
+                            !error_text.is_empty(),
+                        );
+                        let resume_val = ov.get("resume").cloned().unwrap_or(Value::Null);
+                        let (resume_items, urls) =
+                            json_array_to_media_items(&resume_val, &server_url, true);
+                        let (prefilled, missing) = split_prefilled_posters(resume_items, urls, 320);
+                        let c_idx = cards.len();
+                        if !missing.is_empty() {
+                            all_urls.push((c_idx, missing));
+                        }
+                        cards.push((
+                            server_id,
+                            server_name,
+                            false,
+                            active,
+                            counts_text,
+                            error_text,
+                            prefilled,
+                            Vec::new(),
+                        ));
                     }
-                    cards.push((server_id, server_name, active, counts_text, error_text, prefilled));
                 }
             }
         }
@@ -1316,13 +1464,22 @@ pub fn load_aggregate(ctx: &AppCtx) {
             if let Some(ui) = ui_weak.upgrade() {
                 let rows: Vec<AggregateOverviewCard> = cards
                     .into_iter()
-                    .map(|(sid, sname, active, counts, err, prefilled)| AggregateOverviewCard {
-                        server_id: SharedString::from(sid),
-                        server_name: SharedString::from(sname),
-                        active,
-                        counts_text: SharedString::from(counts),
-                        error_text: SharedString::from(err),
-                        resume_items: build_prefilled_model(prefilled),
+                    .map(|(sid, sname, is_file_browse, active, counts, err, prefilled, hist)| {
+                        let resume_sel = vec![false; prefilled.len()];
+                        let src_sel = vec![false; hist.len()];
+                        AggregateOverviewCard {
+                            server_id: SharedString::from(sid),
+                            server_name: SharedString::from(sname),
+                            is_file_browse,
+                            active,
+                            counts_text: SharedString::from(counts),
+                            error_text: SharedString::from(err),
+                            resume_items: build_prefilled_model(prefilled),
+                            resume_selected: ModelRc::from(Rc::new(VecModel::from(resume_sel))),
+                            source_history: build_source_history_slint(&hist),
+                            source_selected: ModelRc::from(Rc::new(VecModel::from(src_sel))),
+                            selected_count: 0,
+                        }
                     })
                     .collect();
                 ui.set_aggregate_cards(ModelRc::from(Rc::new(VecModel::from(rows))));
@@ -1344,26 +1501,27 @@ pub fn load_aggregate(ctx: &AppCtx) {
                 urls,
                 320,
                 move |i_idx, dec| {
-                let ui_w = ui_w.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_w.upgrade() {
-                        let model = ui.get_aggregate_cards();
-                        if let Some(card) = model.row_data(c_idx) {
-                            if let Some(vm) = card
-                                .resume_items
-                                .as_any()
-                                .downcast_ref::<VecModel<MediaItemData>>()
-                            {
-                                if let Some(mut row) = vm.row_data(i_idx) {
-                                    row.poster = dec.to_slint();
-                                    row.has_poster = true;
-                                    vm.set_row_data(i_idx, row);
+                    let ui_w = ui_w.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_w.upgrade() {
+                            let model = ui.get_aggregate_cards();
+                            if let Some(card) = model.row_data(c_idx) {
+                                if let Some(vm) = card
+                                    .resume_items
+                                    .as_any()
+                                    .downcast_ref::<VecModel<MediaItemData>>()
+                                {
+                                    if let Some(mut row) = vm.row_data(i_idx) {
+                                        row.poster = dec.to_slint();
+                                        row.has_poster = true;
+                                        vm.set_row_data(i_idx, row);
+                                    }
                                 }
                             }
                         }
-                    }
-                });
-            });
+                    });
+                },
+            );
         }
     });
 }
@@ -1379,6 +1537,485 @@ pub fn open_aggregate_resume_item(ctx: &AppCtx, server_id: String, item_id: Stri
         match servers::switch_active_server_sync(&ctx, &server_id) {
             Ok(()) => super::detail::open(&ctx, item_id, "aggregate"),
             Err(err) => ctx.toast(&format!("切换服务器失败：{err}"), true),
+        }
+    });
+}
+
+pub fn play_aggregate_resume_item(
+    ctx: &AppCtx,
+    pc: &Arc<PlayerController>,
+    server_id: String,
+    item_id: String,
+) {
+    let cur = ctx.current_session().map(|s| s.server).unwrap_or_default();
+    if cur == server_id || server_id.is_empty() {
+        pc.play_item(ctx, item_id);
+        return;
+    }
+    let ctx = ctx.clone();
+    let pc = Arc::clone(pc);
+    std::thread::spawn(move || match servers::switch_active_server_sync(&ctx, &server_id) {
+        Ok(()) => pc.play_item(&ctx, item_id),
+        Err(err) => ctx.toast(&format!("切换服务器失败：{err}"), true),
+    });
+}
+
+pub fn play_aggregate_source_history(
+    ctx: &AppCtx,
+    pc: &Arc<PlayerController>,
+    server_id: String,
+    file_id: String,
+) {
+    let rec = agg_source_cache().read().ok().and_then(|g| {
+        g.iter()
+            .find(|x| x.server_id == server_id && x.file_id == file_id)
+            .cloned()
+    });
+    let Some(item) = rec else {
+        ctx.toast("记录已失效，请刷新聚合页", true);
+        return;
+    };
+    let resume_pos = if item.finished { 0.0 } else { item.pos_secs };
+    ctx.save_local_progress(&format!("quark:{}", item.file_id), resume_pos);
+    let quality_id = browse::preferred_quality_id_for_ctx(ctx);
+    let sib = SourceSiblingSpec {
+        id: item.file_id.clone(),
+        name: item.name.clone(),
+        size_text: String::new(),
+        raw: item.raw.clone(),
+    };
+    pc.play_source_entry_with_dir(
+        ctx,
+        item.server_id,
+        item.file_id,
+        item.name,
+        item.raw,
+        item.dir_path,
+        quality_id,
+        vec![sib],
+    );
+}
+
+pub fn toggle_aggregate_select(ctx: &AppCtx, server_id: String, item_id: String) {
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(ui) = ui_weak.upgrade() else {
+            return;
+        };
+        let cards_model = ui.get_aggregate_cards();
+        let Some(cards_vm) = cards_model
+            .as_any()
+            .downcast_ref::<VecModel<AggregateOverviewCard>>()
+        else {
+            return;
+        };
+        for c_idx in 0..cards_vm.row_count() {
+            let Some(mut card) = cards_vm.row_data(c_idx) else {
+                continue;
+            };
+            if card.server_id.as_str() != server_id {
+                continue;
+            }
+            if card.is_file_browse {
+                if let Some(sel_vm) = card.source_selected.as_any().downcast_ref::<VecModel<bool>>() {
+                    let mut count = 0;
+                    for i in 0..card.source_history.row_count() {
+                        let cur = sel_vm.row_data(i).unwrap_or(false);
+                        let next = if card
+                            .source_history
+                            .row_data(i)
+                            .is_some_and(|x| x.file_id.as_str() == item_id)
+                        {
+                            !cur
+                        } else {
+                            cur
+                        };
+                        if next != cur {
+                            sel_vm.set_row_data(i, next);
+                        }
+                        if next {
+                            count += 1;
+                        }
+                    }
+                    card.selected_count = count;
+                    cards_vm.set_row_data(c_idx, card);
+                }
+            } else if let Some(sel_vm) = card.resume_selected.as_any().downcast_ref::<VecModel<bool>>() {
+                let mut count = 0;
+                for i in 0..card.resume_items.row_count() {
+                    let cur = sel_vm.row_data(i).unwrap_or(false);
+                    let next = if card
+                        .resume_items
+                        .row_data(i)
+                        .is_some_and(|x| x.id.as_str() == item_id)
+                    {
+                        !cur
+                    } else {
+                        cur
+                    };
+                    if next != cur {
+                        sel_vm.set_row_data(i, next);
+                    }
+                    if next {
+                        count += 1;
+                    }
+                }
+                card.selected_count = count;
+                cards_vm.set_row_data(c_idx, card);
+            }
+            break;
+        }
+    });
+}
+
+pub fn enter_aggregate_select_with(ctx: &AppCtx, server_id: String, item_id: String) {
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(ui) = ui_weak.upgrade() else {
+            return;
+        };
+        ui.set_aggregate_select_server_id(SharedString::from(server_id.as_str()));
+        let cards_model = ui.get_aggregate_cards();
+        let Some(cards_vm) = cards_model
+            .as_any()
+            .downcast_ref::<VecModel<AggregateOverviewCard>>()
+        else {
+            return;
+        };
+        for c_idx in 0..cards_vm.row_count() {
+            let Some(mut card) = cards_vm.row_data(c_idx) else {
+                continue;
+            };
+            let is_target_srv = card.server_id.as_str() == server_id;
+            if card.is_file_browse {
+                if let Some(sel_vm) = card.source_selected.as_any().downcast_ref::<VecModel<bool>>() {
+                    let mut count = 0;
+                    for i in 0..sel_vm.row_count() {
+                        let pick = is_target_srv
+                            && card
+                                .source_history
+                                .row_data(i)
+                                .is_some_and(|x| x.file_id.as_str() == item_id);
+                        sel_vm.set_row_data(i, pick);
+                        if pick {
+                            count += 1;
+                        }
+                    }
+                    card.selected_count = count;
+                    cards_vm.set_row_data(c_idx, card);
+                }
+            } else if let Some(sel_vm) = card.resume_selected.as_any().downcast_ref::<VecModel<bool>>() {
+                let mut count = 0;
+                for i in 0..sel_vm.row_count() {
+                    let pick = is_target_srv
+                        && card
+                            .resume_items
+                            .row_data(i)
+                            .is_some_and(|x| x.id.as_str() == item_id);
+                    sel_vm.set_row_data(i, pick);
+                    if pick {
+                        count += 1;
+                    }
+                }
+                card.selected_count = count;
+                cards_vm.set_row_data(c_idx, card);
+            }
+        }
+    });
+}
+
+pub fn select_all_aggregate(ctx: &AppCtx, server_id: String, select_all: bool) {
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(ui) = ui_weak.upgrade() else {
+            return;
+        };
+        let cards_model = ui.get_aggregate_cards();
+        let Some(cards_vm) = cards_model
+            .as_any()
+            .downcast_ref::<VecModel<AggregateOverviewCard>>()
+        else {
+            return;
+        };
+        for c_idx in 0..cards_vm.row_count() {
+            let Some(mut card) = cards_vm.row_data(c_idx) else {
+                continue;
+            };
+            if card.server_id.as_str() != server_id {
+                continue;
+            }
+            if card.is_file_browse {
+                if let Some(sel_vm) = card.source_selected.as_any().downcast_ref::<VecModel<bool>>() {
+                    for i in 0..sel_vm.row_count() {
+                        sel_vm.set_row_data(i, select_all);
+                    }
+                    card.selected_count = if select_all { sel_vm.row_count() as i32 } else { 0 };
+                    cards_vm.set_row_data(c_idx, card);
+                }
+            } else if let Some(sel_vm) = card.resume_selected.as_any().downcast_ref::<VecModel<bool>>() {
+                for i in 0..sel_vm.row_count() {
+                    sel_vm.set_row_data(i, select_all);
+                }
+                card.selected_count = if select_all { sel_vm.row_count() as i32 } else { 0 };
+                cards_vm.set_row_data(c_idx, card);
+            }
+            break;
+        }
+    });
+}
+
+fn remove_aggregate_items_in_place(
+    ctx: &AppCtx,
+    server_id: String,
+    is_file_browse: bool,
+    removed_ids: HashSet<String>,
+    exit_select_mode: bool,
+) {
+    if is_file_browse {
+        if let Ok(mut g) = agg_source_cache().write() {
+            g.retain(|x| !(x.server_id == server_id && removed_ids.contains(&x.file_id)));
+        }
+    }
+    let ui_weak = ctx.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(ui) = ui_weak.upgrade() else {
+            return;
+        };
+        if exit_select_mode {
+            ui.set_aggregate_select_server_id("".into());
+            ui.set_aggregate_batch_busy(false);
+        }
+        let cards_model = ui.get_aggregate_cards();
+        let Some(cards_vm) = cards_model
+            .as_any()
+            .downcast_ref::<VecModel<AggregateOverviewCard>>()
+        else {
+            return;
+        };
+        for c_idx in 0..cards_vm.row_count() {
+            let Some(mut card) = cards_vm.row_data(c_idx) else {
+                continue;
+            };
+            if card.server_id.as_str() != server_id {
+                continue;
+            }
+            if is_file_browse {
+                let mut kept = Vec::new();
+                for i in 0..card.source_history.row_count() {
+                    if let Some(row) = card.source_history.row_data(i) {
+                        if !removed_ids.contains(row.file_id.as_str()) {
+                            kept.push(row);
+                        }
+                    }
+                }
+                let sel = vec![false; kept.len()];
+                card.counts_text = SharedString::from(if kept.is_empty() {
+                    "夸克网盘".to_string()
+                } else {
+                    format!("夸克网盘 · {} 条继续观看", kept.len())
+                });
+                card.source_history = ModelRc::from(Rc::new(VecModel::from(kept)));
+                card.source_selected = ModelRc::from(Rc::new(VecModel::from(sel)));
+                card.selected_count = 0;
+                cards_vm.set_row_data(c_idx, card);
+            } else {
+                let mut kept = Vec::new();
+                for i in 0..card.resume_items.row_count() {
+                    if let Some(row) = card.resume_items.row_data(i) {
+                        if !removed_ids.contains(row.id.as_str()) {
+                            kept.push(row);
+                        }
+                    }
+                }
+                let sel = vec![false; kept.len()];
+                card.resume_items = ModelRc::from(Rc::new(VecModel::from(kept)));
+                card.resume_selected = ModelRc::from(Rc::new(VecModel::from(sel)));
+                card.selected_count = 0;
+                cards_vm.set_row_data(c_idx, card);
+            }
+            break;
+        }
+    });
+}
+
+fn sync_active_views_after_agg_remove(ctx: &AppCtx, server_id: &str, is_file_browse: bool) {
+    if is_file_browse {
+        browse::refresh_after_playback(ctx);
+    } else if ctx
+        .current_session()
+        .is_some_and(|s| s.server == server_id)
+    {
+        home::refresh_resume_only(ctx);
+    }
+}
+
+pub fn run_aggregate_batch_action(ctx: &AppCtx, server_id: String, action: String) {
+    let Some(ui) = ctx.ui.upgrade() else {
+        return;
+    };
+    if ui.get_aggregate_batch_busy() {
+        return;
+    }
+    let cards_model = ui.get_aggregate_cards();
+    let mut is_file_browse = false;
+    let mut picked_ids: Vec<String> = Vec::new();
+    for c_idx in 0..cards_model.row_count() {
+        let Some(card) = cards_model.row_data(c_idx) else {
+            continue;
+        };
+        if card.server_id.as_str() != server_id {
+            continue;
+        }
+        is_file_browse = card.is_file_browse;
+        if is_file_browse {
+            for i in 0..card.source_history.row_count() {
+                if card.source_selected.row_data(i).unwrap_or(false) {
+                    if let Some(row) = card.source_history.row_data(i) {
+                        picked_ids.push(row.file_id.to_string());
+                    }
+                }
+            }
+        } else {
+            for i in 0..card.resume_items.row_count() {
+                if card.resume_selected.row_data(i).unwrap_or(false) {
+                    if let Some(row) = card.resume_items.row_data(i) {
+                        picked_ids.push(row.id.to_string());
+                    }
+                }
+            }
+        }
+        break;
+    }
+    if picked_ids.is_empty() {
+        return;
+    }
+
+    ui.set_aggregate_batch_busy(true);
+    let ctx_bg = ctx.clone();
+    let mark_played = action == "mark_played";
+    std::thread::spawn(move || {
+        let mut ok_ids: HashSet<String> = HashSet::new();
+        let mut fail_count = 0usize;
+        for id in &picked_ids {
+            let res = if is_file_browse {
+                if mark_played {
+                    ctx_bg.core.call(
+                        "source.historySave",
+                        json!({ "server_id": server_id, "file_id": id, "finished": true }),
+                    )
+                } else {
+                    ctx_bg.core.call(
+                        "source.historyDelete",
+                        json!({ "server_id": server_id, "file_id": id }),
+                    )
+                }
+            } else if mark_played {
+                ctx_bg.core.call(
+                    "emby.setPlayed",
+                    json!({ "server_id": server_id, "item_id": id, "played": true }),
+                )
+            } else {
+                ctx_bg.core.call(
+                    "emby.hideResume",
+                    json!({ "server_id": server_id, "item_id": id, "hide": true }),
+                )
+            };
+            if res.is_ok() {
+                ok_ids.insert(id.clone());
+                if is_file_browse {
+                    ctx_bg.save_local_progress(&format!("quark:{id}"), 0.0);
+                }
+            } else {
+                fail_count += 1;
+            }
+        }
+
+        let ok_count = ok_ids.len();
+        remove_aggregate_items_in_place(&ctx_bg, server_id.clone(), is_file_browse, ok_ids, true);
+        if ok_count > 0 {
+            sync_active_views_after_agg_remove(&ctx_bg, &server_id, is_file_browse);
+        }
+        let kind_word = if is_file_browse { "网盘记录" } else { "继续观看记录" };
+        let verb = if mark_played {
+            "标记已播放"
+        } else if is_file_browse {
+            "删除"
+        } else {
+            "移除"
+        };
+        if ok_count == 0 {
+            ctx_bg.toast("批量操作失败，请稍后重试", true);
+        } else if fail_count == 0 {
+            ctx_bg.toast(format!("已{verb} {ok_count} 条{kind_word}"), false);
+        } else {
+            ctx_bg.toast(
+                format!("已{verb} {ok_count} 条{kind_word}，{fail_count} 条失败"),
+                true,
+            );
+        }
+    });
+}
+
+pub fn run_aggregate_single_action(
+    ctx: &AppCtx,
+    server_id: String,
+    item_id: String,
+    is_file_browse: bool,
+    action: &str,
+) {
+    let ctx_bg = ctx.clone();
+    let act = action.to_string();
+    std::thread::spawn(move || {
+        let res = if is_file_browse {
+            match act.as_str() {
+                "mark_played" => ctx_bg.core.call(
+                    "source.historySave",
+                    json!({ "server_id": server_id, "file_id": item_id, "finished": true }),
+                ),
+                _ => ctx_bg.core.call(
+                    "source.historyDelete",
+                    json!({ "server_id": server_id, "file_id": item_id }),
+                ),
+            }
+        } else {
+            match act.as_str() {
+                "mark_played" => ctx_bg.core.call(
+                    "emby.setPlayed",
+                    json!({ "server_id": server_id, "item_id": item_id, "played": true }),
+                ),
+                "fav" => ctx_bg.core.call(
+                    "emby.setFavorite",
+                    json!({ "server_id": server_id, "item_id": item_id, "fav": true }),
+                ),
+                _ => ctx_bg.core.call(
+                    "emby.hideResume",
+                    json!({ "server_id": server_id, "item_id": item_id, "hide": true }),
+                ),
+            }
+        };
+        match res {
+            Ok(_) => {
+                if act == "fav" {
+                    ctx_bg.invalidate_favorites_cache();
+                    ctx_bg.toast("已添加到收藏", false);
+                    return;
+                }
+                if is_file_browse {
+                    ctx_bg.save_local_progress(&format!("quark:{item_id}"), 0.0);
+                }
+                let mut set = HashSet::new();
+                set.insert(item_id);
+                remove_aggregate_items_in_place(&ctx_bg, server_id.clone(), is_file_browse, set, false);
+                sync_active_views_after_agg_remove(&ctx_bg, &server_id, is_file_browse);
+                let msg = match (is_file_browse, act.as_str()) {
+                    (true, "mark_played") => "已标记为已播放",
+                    (true, _) => "已删除该网盘观看记录",
+                    (false, "mark_played") => "已标记为已播放",
+                    (false, _) => "已从继续观看中移除",
+                };
+                ctx_bg.toast(msg, false);
+            }
+            Err(e) => ctx_bg.toast(e.advice(), true),
         }
     });
 }

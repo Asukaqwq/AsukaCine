@@ -30,7 +30,8 @@ use crate::{
 #[derive(Clone, Default)]
 pub struct ContextTarget {
     #[allow(dead_code)]
-    pub kind: String, // "media" | "resume" | "library"
+    pub kind: String, // "media" | "resume" | "library" | "agg_resume" | "agg_source"
+    pub server_id: String,
     pub id: String,
     pub title: String,
     #[allow(dead_code)]
@@ -474,6 +475,7 @@ impl AppCtx {
         if let Ok(mut t) = self.context_target.write() {
             *t = ContextTarget {
                 kind: kind.to_string(),
+                server_id: String::new(),
                 id,
                 title: title.clone(),
                 blocked,
@@ -530,6 +532,66 @@ impl AppCtx {
         });
     }
 
+    /// 唤起跨服聚合页条目右键菜单（携带目标 server_id，支持非当前活跃服与夸克网盘记录）。
+    pub fn open_agg_context_menu(
+        &self,
+        server_id: String,
+        id: String,
+        title: String,
+        is_file_browse: bool,
+        x: f32,
+        y: f32,
+    ) {
+        if let Ok(mut t) = self.context_target.write() {
+            *t = ContextTarget {
+                kind: if is_file_browse {
+                    "agg_source".to_string()
+                } else {
+                    "agg_resume".to_string()
+                },
+                server_id,
+                id,
+                title: title.clone(),
+                blocked: false,
+            };
+        }
+
+        let mut acts: Vec<ContextMenuAction> = Vec::new();
+        let push = |acts: &mut Vec<ContextMenuAction>, id: &str, label: &str, danger: bool, sep: bool| {
+            acts.push(ContextMenuAction {
+                id: SharedString::from(id),
+                label: SharedString::from(label),
+                danger,
+                separator_before: sep,
+            });
+        };
+
+        if is_file_browse {
+            push(&mut acts, "agg_src.play", "继续播放", false, false);
+            push(&mut acts, "agg_src.select", "多选批量删除", false, true);
+            push(&mut acts, "agg_src.played", "标记为已播放", false, false);
+            push(&mut acts, "agg_src.delete", "删除此播放记录", true, true);
+        } else {
+            push(&mut acts, "agg.play", "继续播放", false, false);
+            push(&mut acts, "agg.detail", "查看详情", false, false);
+            push(&mut acts, "agg.fav", "添加到收藏", false, true);
+            push(&mut acts, "agg.select", "多选批量移除", false, true);
+            push(&mut acts, "agg.played", "标记为已播放", false, false);
+            push(&mut acts, "agg.hide_resume", "从继续观看移除", true, true);
+        }
+
+        let ui_weak = self.ui.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_ctx_menu_title(title.into());
+                ui.set_ctx_menu_x(x);
+                ui.set_ctx_menu_y(y);
+                ui.set_ctx_menu_actions(ModelRc::from(Rc::new(VecModel::from(acts))));
+                ui.set_ctx_menu_open(true);
+            }
+        });
+    }
+
     pub fn close_context_menu(&self) {
         let ui_weak = self.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
@@ -542,7 +604,7 @@ impl AppCtx {
     pub fn run_context_action(
         &self,
         action_id: &str,
-        play_fn: impl FnOnce(String) + 'static,
+        pc: &Arc<player::PlayerController>,
     ) {
         self.close_context_menu();
         let target = self
@@ -553,6 +615,47 @@ impl AppCtx {
         if target.id.is_empty() {
             return;
         }
+
+        match action_id {
+            "agg.play" => {
+                favorites::play_aggregate_resume_item(self, pc, target.server_id, target.id);
+                return;
+            }
+            "agg.detail" => {
+                favorites::open_aggregate_resume_item(self, target.server_id, target.id);
+                return;
+            }
+            "agg.select" | "agg_src.select" => {
+                favorites::enter_aggregate_select_with(self, target.server_id, target.id);
+                return;
+            }
+            "agg.fav" => {
+                favorites::run_aggregate_single_action(self, target.server_id, target.id, false, "fav");
+                return;
+            }
+            "agg.played" => {
+                favorites::run_aggregate_single_action(self, target.server_id, target.id, false, "mark_played");
+                return;
+            }
+            "agg.hide_resume" => {
+                favorites::run_aggregate_single_action(self, target.server_id, target.id, false, "remove");
+                return;
+            }
+            "agg_src.play" => {
+                favorites::play_aggregate_source_history(self, pc, target.server_id, target.id);
+                return;
+            }
+            "agg_src.played" => {
+                favorites::run_aggregate_single_action(self, target.server_id, target.id, true, "mark_played");
+                return;
+            }
+            "agg_src.delete" => {
+                favorites::run_aggregate_single_action(self, target.server_id, target.id, true, "remove");
+                return;
+            }
+            _ => {}
+        }
+
         let Some(sess) = self.current_session() else {
             return;
         };
@@ -573,7 +676,7 @@ impl AppCtx {
                     Err(e) => c.toast(e.advice(), true),
                 });
             }
-            "item.play" => play_fn(target.id),
+            "item.play" => pc.play_item(self, target.id),
             "item.detail" => {
                 let from = self
                     .ui

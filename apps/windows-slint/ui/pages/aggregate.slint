@@ -1,12 +1,180 @@
-import { Theme, AggregateOverviewCard } from "../tokens.slint";
+import { Theme, AggregateOverviewCard, BrowseHistoryItem } from "../tokens.slint";
 import { CircleIconButton, GlassButton, CinemaContinueCard, SmoothScroll } from "../components.slint";
 
-// 独立「跨服聚合视界」页：PC 宽屏多服务器总览 + 各服继续观看进度横架 + 一键切服
+component AggDangerButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled-btn: true;
+    callback clicked();
+
+    height: 32px;
+    width: row.preferred-width;
+    border-radius: 16px;
+    background: !root.enabled-btn
+        ? Theme.surface-pill
+        : (ta.pressed ? #C42B1C : (ta.has-hover ? #E53E3E : Theme.danger));
+    opacity: root.enabled-btn ? 1.0 : 0.55;
+    animate background { duration: 140ms; }
+
+    row := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.enabled-btn ? #FFFFFF : Theme.text-muted;
+            font-size: 12px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled-btn;
+        mouse-cursor: root.enabled-btn ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component AggQuarkHistoryCard inherits Rectangle {
+    in property <BrowseHistoryItem> item;
+    in property <bool> selectable: false;
+    in property <bool> selected: false;
+    callback clicked(string);
+    callback context-requested(string, string, length, length);
+
+    width: 268px;
+    height: 94px;
+    border-radius: 12px;
+    clip: true;
+    background: (root.selectable && root.selected)
+        ? Theme.accent-soft
+        : (ta.has-hover ? Theme.surface-hover : Theme.surface);
+    border-width: (root.selectable && root.selected) ? 1.5px : 1px;
+    border-color: (root.selectable && root.selected)
+        ? Theme.accent
+        : (ta.has-hover ? Theme.border-strong : Theme.border);
+    animate background { duration: 140ms; }
+    animate border-color { duration: 140ms; }
+
+    VerticalLayout {
+        padding-left: 13px;
+        padding-right: 13px;
+        padding-top: 11px;
+        padding-bottom: 10px;
+        spacing: 6px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 26px;
+                    height: 26px;
+                    border-radius: 8px;
+                    background: Theme.accent-soft;
+                    Image {
+                        source: @image-url("../icons/play.svg");
+                        width: 11px;
+                        height: 11px;
+                        x: 8px;
+                        y: 7.5px;
+                        colorize: Theme.accent;
+                    }
+                }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.item.name;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+
+            if root.selectable: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 20px;
+                    height: 20px;
+                    border-radius: 10px;
+                    background: root.selected ? Theme.accent : transparent;
+                    border-width: 1.5px;
+                    border-color: root.selected ? Theme.accent : Theme.border-strong;
+                    if root.selected: Image {
+                        source: @image-url("../icons/check.svg");
+                        width: 11px;
+                        height: 11px;
+                        x: 4.5px;
+                        y: 4.5px;
+                        colorize: #FFFFFF;
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: root.item.progress-text;
+                color: root.item.finished ? Theme.text-muted : Theme.accent;
+                font-size: 11.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            if root.item.dir-path != "": Text {
+                horizontal-stretch: 1;
+                text: root.item.dir-path;
+                color: Theme.text-muted;
+                font-size: 11px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle {
+            height: 3px;
+            border-radius: 1.5px;
+            background: Theme.progress-track;
+            if root.item.progress > 0.01: Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width * clamp(root.item.progress, 0.04, 1.0);
+                height: 100%;
+                border-radius: 1.5px;
+                background: root.item.finished ? Theme.success : Theme.media-progress;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.item.file-id); }
+        pointer-event(ev) => {
+            if !root.selectable && ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down {
+                root.context-requested(root.item.file-id, root.item.name, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+}
+
+// 独立「跨服聚合视界」页：多服务器 Emby + 夸克网盘继续观看总览、单服多选批量移除与右键菜单
 export component AggregatePage inherits Rectangle {
     in property <[AggregateOverviewCard]> aggregate-cards;
     in property <bool> loading: false;
+    in-out property <string> select-server-id: "";
+    in-out property <bool> batch-busy: false;
 
     callback open-agg-item(string, string);
+    callback play-agg-item(string, string);
+    callback play-agg-source-history(string, string);
+    callback toggle-agg-select(string, string);
+    callback select-all-agg(string, bool);
+    callback batch-agg-action(string, string);
+    callback agg-context-requested(string, string, string, bool, length, length);
     callback switch-server(string);
     callback go-servers();
     callback refresh();
@@ -200,10 +368,81 @@ export component AggregatePage inherits Rectangle {
                             }
                         }
 
-                        if !card.active: GlassButton {
-                            label: "切换到此服";
-                            btn-height: 32px;
-                            clicked => { root.switch-server(card.server-id); }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+
+                            if root.select-server-id == card.server-id: HorizontalLayout {
+                                spacing: 8px;
+                                alignment: end;
+
+                                Text {
+                                    text: card.selected-count > 0 ? ("已选 " + card.selected-count + " 项") : "点选卡片";
+                                    color: card.selected-count > 0 ? Theme.accent : Theme.text-muted;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+
+                                GlassButton {
+                                    label: (card.selected-count > 0 && card.selected-count >= (card.is-file-browse ? card.source-history.length : card.resume-items.length))
+                                        ? "取消全选"
+                                        : "全选";
+                                    btn-height: 32px;
+                                    clicked => {
+                                        root.select-all-agg(
+                                            card.server-id,
+                                            !(card.selected-count > 0 && card.selected-count >= (card.is-file-browse ? card.source-history.length : card.resume-items.length))
+                                        );
+                                    }
+                                }
+
+                                GlassButton {
+                                    label: root.batch-busy ? "处理中..." : "标为已播";
+                                    btn-height: 32px;
+                                    clicked => {
+                                        if card.selected-count > 0 && !root.batch-busy {
+                                            root.batch-agg-action(card.server-id, "mark_played");
+                                        }
+                                    }
+                                }
+
+                                AggDangerButton {
+                                    label: root.batch-busy
+                                        ? "处理中..."
+                                        : ((card.is-file-browse ? "删除记录" : "移除记录")
+                                            + (card.selected-count > 0 ? (" (" + card.selected-count + ")") : ""));
+                                    enabled-btn: card.selected-count > 0 && !root.batch-busy;
+                                    clicked => { root.batch-agg-action(card.server-id, "remove"); }
+                                }
+
+                                GlassButton {
+                                    label: "完成";
+                                    btn-height: 32px;
+                                    clicked => {
+                                        root.select-all-agg(card.server-id, false);
+                                        root.select-server-id = "";
+                                    }
+                                }
+                            }
+
+                            if root.select-server-id != card.server-id && ((card.is-file-browse && card.source-history.length > 0) || (!card.is-file-browse && card.resume-items.length > 0)): GlassButton {
+                                label: "多选管理";
+                                btn-height: 32px;
+                                clicked => {
+                                    if root.select-server-id != "" {
+                                        root.select-all-agg(root.select-server-id, false);
+                                    }
+                                    root.select-server-id = card.server-id;
+                                    root.select-all-agg(card.server-id, false);
+                                }
+                            }
+
+                            if root.select-server-id != card.server-id && !card.active: GlassButton {
+                                label: "切换到此服";
+                                btn-height: 32px;
+                                clicked => { root.switch-server(card.server-id); }
+                            }
                         }
                     }
 
@@ -222,13 +461,21 @@ export component AggregatePage inherits Rectangle {
                         }
                     }
 
-                    if card.resume-items.length > 0: VerticalLayout {
+                    if !card.is-file-browse && card.resume-items.length > 0: VerticalLayout {
                         spacing: 10px;
-                        Text {
-                            text: "该服继续观看（" + card.resume-items.length + "）";
-                            color: Theme.text-muted;
-                            font-size: 12.5px;
-                            font-weight: 600;
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "该服继续观看（" + card.resume-items.length + "）";
+                                color: Theme.text-muted;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: root.select-server-id == card.server-id ? "点击卡片勾选 / 取消，按 Esc 退出多选" : "右键卡片可单条移除或标为已播";
+                                color: Theme.text-muted;
+                                font-size: 11.5px;
+                            }
                         }
                         TouchArea {
                             height: 224px;
@@ -257,18 +504,92 @@ export component AggregatePage inherits Rectangle {
                                     height: 224px;
                                     spacing: 16px;
                                     alignment: start;
-                                    for it in card.resume-items: CinemaContinueCard {
+                                    for it[idx] in card.resume-items: CinemaContinueCard {
                                         item: it;
-                                        clicked(id) => { root.open-agg-item(card.server-id, id); }
-                                        play-clicked(id) => { root.open-agg-item(card.server-id, id); }
+                                        selectable: root.select-server-id == card.server-id;
+                                        selected: card.resume-selected[idx];
+                                        clicked(id) => {
+                                            if root.select-server-id == card.server-id {
+                                                root.toggle-agg-select(card.server-id, id);
+                                            } else {
+                                                root.open-agg-item(card.server-id, id);
+                                            }
+                                        }
+                                        play-clicked(id) => { root.play-agg-item(card.server-id, id); }
+                                        context-requested(id, title, mx, my) => {
+                                            root.agg-context-requested(card.server-id, id, title, false, mx, my);
+                                        }
                                     }
                                 }
                             }
                         }
                     }
 
-                    if card.resume-items.length == 0 && card.error-text == "": Text {
-                        text: "该服务器暂无未看完的继续观看记录";
+                    if card.is-file-browse && card.source-history.length > 0: VerticalLayout {
+                        spacing: 10px;
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "网盘继续观看（" + card.source-history.length + "）";
+                                color: Theme.text-muted;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: root.select-server-id == card.server-id ? "点击卡片勾选 / 取消，按 Esc 退出多选" : "点击继续播放 · 右键卡片可删除或标为已播";
+                                color: Theme.text-muted;
+                                font-size: 11.5px;
+                            }
+                        }
+                        TouchArea {
+                            height: 102px;
+                            width: 100%;
+                            scroll-event(ev) => {
+                                if q-fl.content-width <= q-fl.width || ev.delta-y == 0px {
+                                    return reject;
+                                }
+                                let min-x = -(q-fl.content-width - q-fl.width);
+                                let next-x = clamp(q-fl.content-x + ev.delta-y, min-x, 0px);
+                                if next-x == q-fl.content-x {
+                                    return reject;
+                                }
+                                q-fl.content-x = next-x;
+                                accept
+                            }
+                            q-fl := Flickable {
+                                height: 102px;
+                                width: 100%;
+                                interactive: true;
+                                content-height: 102px;
+                                content-width: q-row.preferred-width;
+                                animate content-x { duration: Theme.dur-slow; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                q-row := HorizontalLayout {
+                                    y: 2px;
+                                    height: 94px;
+                                    spacing: 12px;
+                                    alignment: start;
+                                    for sh[idx] in card.source-history: AggQuarkHistoryCard {
+                                        item: sh;
+                                        selectable: root.select-server-id == card.server-id;
+                                        selected: card.source-selected[idx];
+                                        clicked(fid) => {
+                                            if root.select-server-id == card.server-id {
+                                                root.toggle-agg-select(card.server-id, fid);
+                                            } else {
+                                                root.play-agg-source-history(card.server-id, fid);
+                                            }
+                                        }
+                                        context-requested(fid, title, mx, my) => {
+                                            root.agg-context-requested(card.server-id, fid, title, true, mx, my);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if ((!card.is-file-browse && card.resume-items.length == 0) || (card.is-file-browse && card.source-history.length == 0)) && card.error-text == "": Text {
+                        text: card.is-file-browse ? "该网盘暂无未看完的播放记录" : "该服务器暂无未看完的继续观看记录";
                         color: Theme.text-muted;
                         font-size: 13px;
                     }

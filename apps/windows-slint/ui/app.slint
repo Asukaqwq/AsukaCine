@@ -498,6 +498,8 @@ export component MainWindow inherits Window {
     in-out property <bool> calendar-only-mine: false;
     in-out property <string> calendar-error: "";
     in-out property <[AggregateOverviewCard]> aggregate-cards;
+    in-out property <string> aggregate-select-server-id: "";
+    in-out property <bool> aggregate-batch-busy: false;
     in-out property <bool> favorites-loading: false;
 
     // ── 下载与插件中心状态 ─────────────────────────────────────────
@@ -811,6 +813,12 @@ export component MainWindow inherits Window {
     callback toggle-calendar-only-mine(bool);
     callback open-calendar-item(string, string);
     callback open-agg-resume-item(string, string);
+    callback play-agg-resume-item(string, string);
+    callback play-agg-source-history(string, string);
+    callback toggle-agg-select(string, string);
+    callback select-all-agg(string, bool);
+    callback batch-agg-action(string, string);
+    callback open-agg-context-menu(string, string, string, bool, float, float);
     callback refresh-discover();
     callback refresh-favorites();
     callback refresh-calendar();
@@ -1058,6 +1066,12 @@ export component MainWindow inherits Window {
         key-pressed(ev) => {
             if ev.text == Key.Escape {
                 if root.ctx-menu-open { root.ctx-menu-open = false; root-focus.focus(); return accept; }
+                if root.current-route == "aggregate" && root.aggregate-select-server-id != "" {
+                    root.select-all-agg(root.aggregate-select-server-id, false);
+                    root.aggregate-select-server-id = "";
+                    root-focus.focus();
+                    return accept;
+                }
                 if root.quick-search-open { root.quick-search-open = false; root-focus.focus(); return accept; }
                 if root.shortcuts-help-open { root.shortcuts-help-open = false; root-focus.focus(); return accept; }
                 if root.key-hints-open { root.key-hints-open = false; root-focus.focus(); return accept; }
@@ -1448,7 +1462,17 @@ export component MainWindow inherits Window {
                 height: 100%;
                 aggregate-cards: root.aggregate-cards;
                 loading: root.favorites-loading;
+                select-server-id <=> root.aggregate-select-server-id;
+                batch-busy: root.aggregate-batch-busy;
                 open-agg-item(sid, iid) => { root.open-agg-resume-item(sid, iid); }
+                play-agg-item(sid, iid) => { root.play-agg-resume-item(sid, iid); }
+                play-agg-source-history(sid, fid) => { root.play-agg-source-history(sid, fid); }
+                toggle-agg-select(sid, id) => { root.toggle-agg-select(sid, id); }
+                select-all-agg(sid, all) => { root.select-all-agg(sid, all); }
+                batch-agg-action(sid, act) => { root.batch-agg-action(sid, act); }
+                agg-context-requested(sid, id, title, is-file, mx, my) => {
+                    root.open-agg-context-menu(sid, id, title, is-file, mx / 1px, my / 1px);
+                }
                 switch-server(sid) => { root.select-server(sid); }
                 go-servers => { root.navigate("servers"); }
                 refresh => { root.refresh-aggregate(); }

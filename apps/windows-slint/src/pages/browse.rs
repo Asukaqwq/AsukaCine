@@ -74,6 +74,10 @@ fn preferred_quality_id(idx: i32) -> String {
     }
 }
 
+pub fn preferred_quality_id_for_ctx(ctx: &AppCtx) -> String {
+    preferred_quality_id(load_quality_pref_from_disk(ctx))
+}
+
 fn format_size(bytes: i64) -> String {
     if bytes <= 0 {
         return String::new();

@@ -286,13 +286,28 @@ export struct CalendarTimelineGroup {
     items: [CalendarEntryData],
 }
 
+export struct BrowseHistoryItem {
+    server-id: string,
+    file-id: string,
+    name: string,
+    dir-path: string,
+    progress-text: string,
+    progress: float,
+    finished: bool,
+}
+
 export struct AggregateOverviewCard {
     server-id: string,
     server-name: string,
+    is-file-browse: bool,
     active: bool,
     counts-text: string,
     error-text: string,
     resume-items: [MediaItemData],
+    resume-selected: [bool],
+    source-history: [BrowseHistoryItem],
+    source-selected: [bool],
+    selected-count: int,
 }
 
 // ── 下载结构 ─────────────────────────────────────────────────────────
@@ -542,14 +557,4 @@ export struct BrowseEntryData {
 export struct BrowseCrumbData {
     dir-id: string,
     label: string,
-}
-
-export struct BrowseHistoryItem {
-    server-id: string,
-    file-id: string,
-    name: string,
-    dir-path: string,
-    progress-text: string,
-    progress: float,
-    finished: bool,
 }

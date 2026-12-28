@@ -427,6 +427,9 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
                 }
             }
             if let Some(ui) = ui_weak.upgrade() {
+                if ui.get_current_route().as_str() == "aggregate" {
+                    crate::pages::favorites::load_aggregate(&c2);
+                }
                 if let Some(ref p) = synced_prefs {
                     if let Some(dm_on) = p.get("danmaku_enabled").and_then(Value::as_bool) {
                         ui.set_pref_danmaku_enabled(dm_on);

@@ -1696,6 +1696,8 @@ export component CinemaContinueCard inherits Rectangle {
     in property <MediaItemData> item;
     in property <length> card-width: 288px;
     in property <bool> scrolling: false;
+    in property <bool> selectable: false;
+    in property <bool> selected: false;
     callback clicked(string);
     callback play-clicked(string);
     callback context-requested(string, string, length, length);
@@ -1726,10 +1728,12 @@ export component CinemaContinueCard inherits Rectangle {
             border-radius: 11px;
             clip: true;
             background: root.item.has-poster ? transparent : Theme.placeholder-bg;
-            border-width: root.hovered ? 1.5px : 0px;
-            border-color: root.hovered
-                ? (Theme.dark ? #FFFFFF44 : #1C1C1E28)
-                : transparent;
+            border-width: (root.selectable && root.selected) ? 2px : (root.hovered ? 1.5px : 0px);
+            border-color: (root.selectable && root.selected)
+                ? Theme.accent
+                : (root.hovered
+                    ? (Theme.dark ? #FFFFFF44 : #1C1C1E28)
+                    : transparent);
             animate border-color { duration: 180ms; }
 
             if root.item.has-poster: Image {
@@ -1737,6 +1741,12 @@ export component CinemaContinueCard inherits Rectangle {
                 width: 100%;
                 height: 100%;
                 image-fit: cover;
+            }
+
+            if root.selectable && root.selected: Rectangle {
+                width: 100%;
+                height: 100%;
+                background: Theme.accent.with-alpha(0.14);
             }
 
             // #228 光标跟随顶沿聚光高光条
@@ -1845,6 +1855,27 @@ export component CinemaContinueCard inherits Rectangle {
                     background: Theme.media-progress;
                 }
             }
+
+            // 多选态右上角圆形勾选框
+            if root.selectable: Rectangle {
+                x: parent.width - 32px;
+                y: 8px;
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                background: root.selected ? Theme.accent : #101218A8;
+                border-width: 1.5px;
+                border-color: root.selected ? Theme.accent : #FFFFFFCC;
+                animate background { duration: 140ms; }
+                if root.selected: Image {
+                    source: @image-url("icons/check.svg");
+                    width: 13px;
+                    height: 13px;
+                    x: 5.5px;
+                    y: 5.5px;
+                    colorize: #FFFFFF;
+                }
+            }
         }
 
         VerticalLayout {
@@ -1889,13 +1920,13 @@ export component CinemaContinueCard inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(root.item.id); }
         pointer-event(ev) => {
-            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down {
+            if !root.selectable && ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down {
                 root.context-requested(root.item.id, root.item.title, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             }
         }
     }
 
-    // 居中快捷播放键（哑光纯白圆钮，仅悬停浮现）
+    // 居中快捷播放键（哑光纯白圆钮，仅悬停浮现；多选态隐藏避免误触）
     Rectangle {
         width: 42px;
         height: 42px;
@@ -1903,7 +1934,7 @@ export component CinemaContinueCard inherits Rectangle {
         x: (root.card-width - self.width) / 2;
         y: root.box-y + (root.thumb-h - self.height) / 2;
         background: play-ta.has-hover ? #FFFFFF : #FFFFFFEC;
-        visible: root.hovered;
+        visible: root.hovered && !root.selectable;
 
         Image {
             source: @image-url("icons/play.svg");

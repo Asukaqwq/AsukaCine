@@ -823,9 +823,14 @@ fn main() -> Result<()> {
         let c = ctx.clone();
         let pc = Arc::clone(&player_ctrl);
         main_ui.on_run_context_action(move |act| {
-            let c2 = c.clone();
             let pc2 = Arc::clone(&pc);
-            c.run_context_action(&act, move |item_id| pc2.play_item(&c2, item_id));
+            c.run_context_action(&act, &pc2);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_open_agg_context_menu(move |sid, id, title, is_file, x, y| {
+            c.open_agg_context_menu(sid.into(), id.into(), title.into(), is_file, x, y);
         });
     }
     {
@@ -1399,6 +1404,38 @@ fn main() -> Result<()> {
         let c = ctx.clone();
         main_ui.on_open_agg_resume_item(move |sid, iid| {
             favorites::open_aggregate_resume_item(&c, sid.into(), iid.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        let p = Arc::clone(&player_ctrl);
+        main_ui.on_play_agg_resume_item(move |sid, iid| {
+            favorites::play_aggregate_resume_item(&c, &p, sid.into(), iid.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        let p = Arc::clone(&player_ctrl);
+        main_ui.on_play_agg_source_history(move |sid, fid| {
+            favorites::play_aggregate_source_history(&c, &p, sid.into(), fid.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_toggle_agg_select(move |sid, id| {
+            favorites::toggle_aggregate_select(&c, sid.into(), id.into());
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_select_all_agg(move |sid, all| {
+            favorites::select_all_aggregate(&c, sid.into(), all);
+        });
+    }
+    {
+        let c = ctx.clone();
+        main_ui.on_batch_agg_action(move |sid, act| {
+            favorites::run_aggregate_batch_action(&c, sid.into(), act.into());
         });
     }
     {
