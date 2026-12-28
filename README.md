@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v1.1.4-E63946?style=flat" alt="Version">
+  <img src="https://img.shields.io/badge/Version-v1.1.5-E63946?style=flat" alt="Version">
   <img src="https://img.shields.io/badge/Windows-x64%20Native-0078D4?style=flat" alt="Windows">
   <img src="https://img.shields.io/badge/Android-arm64--v8a-3DDC84?style=flat" alt="Android">
   <img src="https://img.shields.io/badge/Telemetry-Zero-16A34A?style=flat" alt="Zero Telemetry">

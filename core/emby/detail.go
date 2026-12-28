@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -237,8 +236,8 @@ func (c *Client) Detail(ctx context.Context, s *Session, itemID string, withChil
 		}
 	}
 
-	// 演职人员:**导演优先排前**(草稿轨道从左读),其余保持服务端顺序(已按重要性)。
-	// ★ 必须是**稳定**排序 —— 不稳定的话「其余保持服务端顺序」就不成立了。
+	// 演职人员：保持服务端原始顺序；自定义演员头像兜底仅作用于 Actor（含空 Type 兼容项），
+	// 避免 Director/Writer/Producer 向本地 .actors 源发起无意义 404 请求。
 	people := []Person{}
 	if arr, ok := j["People"].([]any); ok {
 		for _, v := range arr {
@@ -254,28 +253,23 @@ func (c *Client) Detail(ctx context.Context, s *Session, itemID string, withChil
 			if r := jstr(p, "Role"); r != "" {
 				role = &r
 			}
+			ptype := jstr(p, "Type")
 			primaryTag := jstr(p, "PrimaryImageTag")
 			hasImg := primaryTag != ""
 			pid := jstr(p, "Id")
-			imgURL := actorFallbackImageURL(s.Server, pid, name, primaryTag)
-			if imgURL != "" {
-				hasImg = true
+			var imgURL string
+			if ptype == "" || strings.EqualFold(ptype, "Actor") {
+				imgURL = actorFallbackImageURL(s.Server, pid, name, primaryTag)
+				if imgURL != "" {
+					hasImg = true
+				}
 			}
 			people = append(people, Person{
 				ID: pid, Name: name, Role: role,
-				Type: jstr(p, "Type"), HasPrimary: hasImg, ImageURL: imgURL,
+				Type: ptype, HasPrimary: hasImg, ImageURL: imgURL,
 			})
 		}
 	}
-	sort.SliceStable(people, func(i, k int) bool {
-		rank := func(p Person) int {
-			if p.Type == "Director" {
-				return 0
-			}
-			return 1
-		}
-		return rank(people[i]) < rank(people[k])
-	})
 
 	ud, _ := j["UserData"].(map[string]any)
 

@@ -324,7 +324,7 @@ export component MainWindow inherits Window {
     in-out property <string> detail-duration: "";
     in-out property <string> detail-genres: "";
     in-out property <[string]> detail-genre-tags;
-    in-out property <string> detail-directors: "";
+    in-out property <[PersonItemData]> detail-director-items;
     in-out property <string> detail-studios: "";
     in-out property <string> detail-tags: "";
     in-out property <float> detail-progress: 0.0;
@@ -1184,7 +1184,7 @@ export component MainWindow inherits Window {
                 duration: root.detail-duration;
                 genres: root.detail-genres;
                 genre-tags: root.detail-genre-tags;
-                directors: root.detail-directors;
+                director-items: root.detail-director-items;
                 studios: root.detail-studios;
                 tags: root.detail-tags;
                 progress: root.detail-progress;

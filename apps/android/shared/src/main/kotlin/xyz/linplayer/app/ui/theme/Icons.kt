@@ -82,6 +82,7 @@ object LpIcons {
     val refresh = stroke("refresh", "M20 11a8 8 0 1 0-.6 4M20 5v6h-6")
     val inbox = stroke("inbox", "M3.5 13.5h4l1.5 3h6l1.5-3h4M5.6 4.8 3.5 13.5v4a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-4L18.4 4.8a2 2 0 0 0-1.9-1.3h-9a2 2 0 0 0-1.9 1.3z")
     val star = stroke("star", "m12 4 2.4 5 5.6.8-4 3.9 1 5.5-5-2.6-5 2.6 1-5.5-4-3.9 5.6-.8z")
+    val starOn = fill("starOn", "M12 2.8l2.75 5.58 6.16.9-4.46 4.34 1.05 6.14L12 16.86l-5.5 2.9 1.05-6.14L3.09 9.28l6.16-.9z")
     val info = stroke("info", "M20.5 12a8.5 8.5 0 1 1-17 0 8.5 8.5 0 0 1 17 0M12 11v5.5M12 7.4v1")
     val grip = stroke("grip", "M8 5.9v.2M8 11.9v.2M8 17.9v.2M16 5.9v.2M16 11.9v.2M16 17.9v.2")
     val pencil = stroke("pencil", "M4 20h4L19.5 8.5a2.1 2.1 0 0 0-3-3L5 17zM14.5 6.5l3 3")

@@ -223,7 +223,7 @@ internal fun PeopleBlock(people: List<Person>, key: String) {
     if (people.isEmpty()) return
     val app = LocalApp.current
     Spacer(Modifier.height(TvSp.x32))
-    RowTitle("演职人员")
+    RowTitle("演员")
     Spacer(Modifier.height(TvSp.x12))
     FBlock(Modifier.memo(key)) {
         Row(horizontalArrangement = Arrangement.spacedBy(TvSp.x24)) {
@@ -710,9 +710,11 @@ private fun SeriesBody(id: String, d: JsonObject, overlay: Overlay, scope: Corou
 
 internal fun peopleOf(d: JsonObject?): List<Person> = d?.get("people").arr().mapNotNull {
     val p = it.obj() ?: return@mapNotNull null
+    val type = p.str("type_").orEmpty().trim()
+    if (type.isNotEmpty() && !type.equals("Actor", ignoreCase = true)) return@mapNotNull null
     val img = p.str("image_url")?.takeIf { s -> s.isNotBlank() } ?: p.str("photo_url")?.takeIf { s -> s.isNotBlank() }
     Person(p.str("id") ?: return@mapNotNull null, p.str("name") ?: "", img)
-}
+}.distinctBy { it.id }
 
 /**
  * 分集卡一行。第一次从上面按 ↓ 进来,**焦点落在目标集**,不是 E1(§7.4)。

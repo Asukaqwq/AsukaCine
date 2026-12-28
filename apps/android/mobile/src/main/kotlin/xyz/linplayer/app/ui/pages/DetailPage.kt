@@ -132,6 +132,33 @@ import xyz.linplayer.app.ui.theme.rememberToneState
 /** 一位演职人员。 */
 internal data class Person(val id: String, val name: String, val imageUrl: String? = null)
 
+/** 拆分演职员：头像墙仅保留 Actor（兼容无 type_ 字段的兼容服），导演单独提取为可点击文本署名。 */
+internal fun parseCastAndDirectors(
+    arr: List<kotlinx.serialization.json.JsonElement>,
+): Pair<List<Person>, List<Person>> {
+    val actors = ArrayList<Person>()
+    val directors = ArrayList<Person>()
+    val seenActor = HashSet<String>()
+    val seenDir = HashSet<String>()
+    for (el in arr) {
+        val p = el.obj() ?: continue
+        val id = p.str("id") ?: continue
+        val name = p.str("name").orEmpty().trim()
+        if (name.isEmpty()) continue
+        val type = p.str("type_").orEmpty().trim()
+        when {
+            type.equals("Director", ignoreCase = true) -> {
+                if (seenDir.add(id)) directors.add(Person(id, name, null))
+            }
+            type.isEmpty() || type.equals("Actor", ignoreCase = true) -> {
+                val img = p.str("image_url")?.takeIf { s -> s.isNotBlank() }
+                if (seenActor.add(id)) actors.add(Person(id, name, img))
+            }
+        }
+    }
+    return actors to directors
+}
+
 /**
  * 唯一的「会播哪个版本」算法。
  * ☠ **不许自己回落 `versions[0]`** —— 核心层没标 preferred 就是「让核心层自己决定」,
@@ -216,18 +243,11 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
     }
     var epVersions by remember(route.itemId) { mutableStateOf<List<Version>>(emptyList()) }
     var similar by remember(route.itemId) { mutableStateOf(preSimilar) }
-    var people by remember(route.itemId) {
-        mutableStateOf(
-            preDetailObj?.get("people").arr().mapNotNull {
-                val p = it.obj() ?: return@mapNotNull null
-                Person(
-                    p.str("id") ?: return@mapNotNull null,
-                    p.str("name") ?: "",
-                    p.str("image_url")?.takeIf { s -> s.isNotBlank() },
-                )
-            }.distinctBy { it.id }
-        )
+    val prePeoplePair = remember(route.itemId) {
+        parseCastAndDirectors(preDetailObj?.get("people").arr())
     }
+    var people by remember(route.itemId) { mutableStateOf(prePeoplePair.first) }
+    var directors by remember(route.itemId) { mutableStateOf(prePeoplePair.second) }
     var favorite by remember(route.itemId) { mutableStateOf(preDetailObj.bool("is_favorite")) }
     var played by remember(route.itemId) { mutableStateOf(preDetailObj.bool("played")) }
     var audioLang by remember { mutableStateOf<String?>(null) }
@@ -296,14 +316,9 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                         detail = Block.Ok(fo)
                         favorite = fo.bool("is_favorite")
                         played = fo.bool("played")
-                        people = fo["people"].arr().mapNotNull {
-                            val p = it.obj() ?: return@mapNotNull null
-                            Person(
-                                p.str("id") ?: return@mapNotNull null,
-                                p.str("name") ?: "",
-                                p.str("image_url")?.takeIf { s -> s.isNotBlank() },
-                            )
-                        }.distinctBy { it.id }
+                        val (castList, dirList) = parseCastAndDirectors(fo["people"].arr())
+                        people = castList
+                        directors = dirList
                     }
                 },
             )
@@ -315,14 +330,9 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
             val o = d.valueOrNull.obj()
             favorite = o.bool("is_favorite")
             played = o.bool("played")
-            people = o?.get("people").arr().mapNotNull {
-                val p = it.obj() ?: return@mapNotNull null
-                Person(
-                    p.str("id") ?: return@mapNotNull null,
-                    p.str("name") ?: "",
-                    p.str("image_url")?.takeIf { s -> s.isNotBlank() },
-                )
-            }.distinctBy { it.id }
+            val (castList, dirList) = parseCastAndDirectors(o?.get("people").arr())
+            people = castList
+            directors = dirList
 
             val seriesId = o.str("series_id") ?: route.itemId.takeIf { route.type == "Series" }
             if (seriesId != null &&
@@ -829,10 +839,12 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
                         ).joinToString("·").takeIf { it.isNotBlank() }
                         else -> d.str("name")?.takeIf { it.isNotBlank() }
                     }
-                    if (ov != null || extRatings.isNotEmpty() || rating != null) {
+                    if (ov != null || directors.isNotEmpty() || extRatings.isNotEmpty() || rating != null) {
                         VidHubOverview(
                             text = ov,
                             leadTitle = leadTitle,
+                            directors = directors,
+                            onPickDirector = { p -> nav.navigate(Route.Facet("person", p.id, p.name)) },
                             extRatings = extRatings,
                             fallbackRating = rating,
                         )
@@ -1500,6 +1512,8 @@ private fun VidHubPlayButton(
 private fun VidHubOverview(
     text: String?,
     leadTitle: String?,
+    directors: List<Person>,
+    onPickDirector: (Person) -> Unit,
     extRatings: List<xyz.linplayer.app.data.ExternalRating>,
     fallbackRating: Double?,
 ) {
@@ -1531,6 +1545,46 @@ private fun VidHubOverview(
                 maxLines = if (expand) Int.MAX_VALUE else 3,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        if (directors.isNotEmpty()) {
+            if (displayText.isNotEmpty()) Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (wide) Arrangement.Start else Arrangement.Center,
+            ) {
+                Text(
+                    "导演",
+                    color = if (c.isDark) Color.White.copy(alpha = 0.56f) else c.fg3,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.width(6.dp))
+                val chipBg = if (c.isDark) Color.White.copy(alpha = 0.10f) else Color(0x0F1C1C1E)
+                val chipFg = if (c.isDark) Color.White.copy(alpha = 0.90f) else c.fg
+                directors.take(4).forEachIndexed { idx, dir ->
+                    if (idx > 0) {
+                        Text(
+                            "·",
+                            Modifier.padding(horizontal = 4.dp),
+                            color = if (c.isDark) Color.White.copy(alpha = 0.42f) else c.fg3,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Text(
+                        dir.name,
+                        Modifier.clip(RoundedCornerShape(6.dp))
+                            .background(chipBg)
+                            .pressable(onClick = { onPickDirector(dir) })
+                            .padding(horizontal = 7.dp, vertical = 2.5.dp),
+                        color = chipFg,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
         if (extRatings.isNotEmpty() || (fallbackRating != null && fallbackRating > 0.0)) {
             Spacer(Modifier.height(11.dp))
@@ -1695,7 +1749,7 @@ private fun Tag(text: String, onClick: (() -> Unit)? = null) {
 @Composable
 private fun People(app: xyz.linplayer.app.data.AppState, people: List<Person>, onPick: (Person) -> Unit) {
     val c = Lp.colors
-    SectionTitle("演职人员")
+    SectionTitle("演员")
     LazyRow(
         Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = Sp.x16),

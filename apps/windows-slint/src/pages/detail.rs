@@ -612,7 +612,7 @@ fn open_internal(
             ui.set_detail_duration("".into());
             ui.set_detail_genres("".into());
             ui.set_detail_genre_tags(ModelRc::from(Rc::new(VecModel::<SharedString>::default())));
-            ui.set_detail_directors("".into());
+            ui.set_detail_director_items(ModelRc::from(Rc::new(VecModel::<PersonItemData>::default())));
             ui.set_detail_studios("".into());
             ui.set_detail_tags("".into());
             ui.set_detail_progress(0.0);
@@ -842,19 +842,7 @@ fn open_internal(
                     .join(" · ")
             })
             .unwrap_or_default();
-        let directors = d
-            .get("people")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter(|p| str_field(p, "type_").eq_ignore_ascii_case("Director"))
-                    .map(|p| str_field(p, "name"))
-                    .filter(|s| !s.is_empty())
-                    .take(4)
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            })
-            .unwrap_or_default();
+        let director_dtos = parse_directors(d.get("people"));
 
         let is_fav = d
             .get("is_favorite")
@@ -1011,7 +999,7 @@ fn open_internal(
                 ui.set_detail_duration(duration_text.into());
                 ui.set_detail_genres(genres.into());
                 ui.set_detail_genre_tags(ModelRc::from(Rc::new(VecModel::from(genre_tags_vec))));
-                ui.set_detail_directors(directors.into());
+                ui.set_detail_director_items(build_directors_model(director_dtos));
                 ui.set_detail_studios(studios.into());
                 ui.set_detail_tags(tags.into());
                 ui.set_detail_progress(progress);
@@ -3429,29 +3417,71 @@ pub fn refresh_current_if_open(ctx: &AppCtx) {
     });
 }
 
+fn parse_directors(val: Option<&Value>) -> Vec<PersonDto> {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for p in arr {
+        if !str_field(p, "type_").eq_ignore_ascii_case("Director") {
+            continue;
+        }
+        let name = str_field(p, "name");
+        if name.is_empty() {
+            continue;
+        }
+        let id = str_field(p, "id");
+        let dedup_key = if id.is_empty() { name.clone() } else { id.clone() };
+        if !seen.insert(dedup_key) {
+            continue;
+        }
+        let initial = name.chars().next().map(|c| c.to_string()).unwrap_or_default();
+        out.push(PersonDto {
+            id,
+            name,
+            role: "导演".to_string(),
+            initial,
+        });
+        if out.len() >= 6 {
+            break;
+        }
+    }
+    out
+}
+
+fn build_directors_model(rows: Vec<PersonDto>) -> ModelRc<PersonItemData> {
+    let list: Vec<PersonItemData> = rows.into_iter().map(PersonDto::into_slint).collect();
+    ModelRc::from(Rc::new(VecModel::from(list)))
+}
+
 fn parse_people(val: Option<&Value>, server: &str) -> (Vec<PersonDto>, Vec<(usize, String)>) {
     let Some(arr) = val.and_then(Value::as_array) else {
         return (Vec::new(), Vec::new());
     };
     let mut out = Vec::new();
     let mut urls = Vec::new();
-    for p in arr.iter().take(24) {
+    let mut seen = std::collections::HashSet::new();
+    for p in arr {
+        // 演员头像墙仅保留 Actor（兼容未带 type_ 的极少数兼容服），Director/Writer/Producer 不入头像栏
+        let ptype = str_field(p, "type_");
+        if !ptype.is_empty() && !ptype.eq_ignore_ascii_case("Actor") {
+            continue;
+        }
         let id = str_field(p, "id");
         let name = str_field(p, "name");
         if name.is_empty() {
+            continue;
+        }
+        let dedup_key = if id.is_empty() { name.clone() } else { id.clone() };
+        if !seen.insert(dedup_key) {
             continue;
         }
         let raw_role = str_field(p, "role");
         let role = if !raw_role.is_empty() {
             raw_role
         } else {
-            match str_field(p, "type_").as_str() {
-                "Director" => "导演".to_string(),
-                "Writer" => "编剧".to_string(),
-                "Producer" => "制片".to_string(),
-                "Actor" => "演员".to_string(),
-                other => other.to_string(),
-            }
+            "演员".to_string()
         };
         let initial = name.chars().next().map(|c| c.to_string()).unwrap_or_default();
         let direct_img = str_field(p, "image_url");
@@ -3466,6 +3496,9 @@ fn parse_people(val: Option<&Value>, server: &str) -> (Vec<PersonDto>, Vec<(usiz
             role,
             initial,
         });
+        if out.len() >= 24 {
+            break;
+        }
     }
     (out, urls)
 }
@@ -3598,4 +3631,33 @@ fn patch_people_avatars(ctx: &AppCtx, urls: Vec<(usize, String)>) {
             });
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_directors, parse_people};
+    use serde_json::json;
+
+    #[test]
+    fn separates_actors_from_directors_and_crew() {
+        let people = json!([
+            {"id": "p-dir", "name": "ジャケン小玉", "type_": "Director", "has_primary": false},
+            {"id": "p-act", "name": "楪カレン", "type_": "Actor", "role": "", "has_primary": true, "image_url": "http://127.0.0.1/actor"},
+            {"id": "p-wri", "name": "某编剧", "type_": "Writer", "has_primary": false},
+            {"id": "p-pro", "name": "某制片", "type_": "Producer", "has_primary": false},
+            {"id": "p-compat", "name": "兼容演员", "type_": "", "has_primary": false}
+        ]);
+
+        let (actors, urls) = parse_people(Some(&people), "http://emby.local");
+        assert_eq!(actors.len(), 2);
+        assert_eq!(actors[0].name, "楪カレン");
+        assert_eq!(actors[1].name, "兼容演员");
+        assert_eq!(urls.len(), 1);
+        assert_eq!(urls[0].0, 0);
+
+        let directors = parse_directors(Some(&people));
+        assert_eq!(directors.len(), 1);
+        assert_eq!(directors[0].id, "p-dir");
+        assert_eq!(directors[0].name, "ジャケン小玉");
+    }
 }

@@ -1013,7 +1013,7 @@ export component DetailPage inherits Rectangle {
     in property <string> duration;
     in property <string> genres;
     in property <[string]> genre-tags;
-    in property <string> directors: "";
+    in property <[PersonItemData]> director-items;
     in property <string> studios: "";
     in property <string> tags: "";
     in property <float> progress: 0.0;
@@ -1426,6 +1426,57 @@ export component DetailPage inherits Rectangle {
                                             root.play-menu-open = false;
                                             root.tracks-open = false;
                                             root.overview-expanded = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 导演轻文本可点击署名（不进头像墙，点名字直达导演全部作品）
+                        if root.director-items.length > 0: HorizontalLayout {
+                            padding-top: 6px;
+                            spacing: 6px;
+                            alignment: start;
+                            Text {
+                                text: "导演";
+                                color: root.hero-on-dark ? #FFFFFF88 : Theme.text-muted;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            for d[idx] in root.director-items: HorizontalLayout {
+                                spacing: 4px;
+                                alignment: start;
+                                if idx > 0: Text {
+                                    text: "·";
+                                    color: root.hero-on-dark ? #FFFFFF66 : Theme.text-muted;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    width: dir-lbl.preferred-width + 10px;
+                                    height: 22px;
+                                    border-radius: 6px;
+                                    background: dir-ta.has-hover
+                                        ? (root.hero-on-dark ? #FFFFFF22 : Theme.surface-pill)
+                                        : (root.hero-on-dark ? #FFFFFF10 : #1C1C1E0D);
+                                    animate background { duration: 120ms; }
+                                    dir-lbl := Text {
+                                        text: d.name;
+                                        color: dir-ta.has-hover
+                                            ? (root.hero-on-dark ? #FFFFFF : Theme.accent)
+                                            : (root.hero-on-dark ? #FFFFFFE0 : Theme.text);
+                                        font-size: 12px;
+                                        font-weight: 500;
+                                        vertical-alignment: center;
+                                        horizontal-alignment: center;
+                                    }
+                                    dir-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            if d.id != "" {
+                                                root.open-person(d.id, d.name);
+                                            }
                                         }
                                     }
                                 }
@@ -1895,11 +1946,11 @@ export component DetailPage inherits Rectangle {
                 }
             }
 
-            // ── E. 演职人员（Infuse 招牌圆形人像横架） ───────────────────────
+            // ── E. 演员（Infuse 招牌圆形人像横架，仅展示 Actor） ───────────────
             if root.cast.length > 0: VerticalLayout {
                 spacing: 14px;
                 ShelfHeader {
-                    title: "演职人员";
+                    title: "演员";
                     subtitle: "共 " + root.cast.length + " 人";
                     show-arrows: root.cast.length > 7;
                     scroll-left => {
@@ -2047,16 +2098,11 @@ export component DetailPage inherits Rectangle {
                 }
             }
 
-            // 导演 / 出品轻署名行（收束于页面最底部，不挤占首屏）
-            if root.directors != "" || root.studios != "": HorizontalLayout {
+            // 出品轻署名行（收束于页面最底部，导演已置顶至简介下方可点击直达）
+            if root.studios != "": HorizontalLayout {
                 spacing: 24px;
                 alignment: start;
-                if root.directors != "": HorizontalLayout {
-                    spacing: 8px;
-                    Text { text: "导演"; color: Theme.text-muted; font-size: 12px; font-weight: 600; vertical-alignment: center; }
-                    Text { text: root.directors; color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; }
-                }
-                if root.studios != "": HorizontalLayout {
+                HorizontalLayout {
                     spacing: 8px;
                     Text { text: "出品"; color: Theme.text-muted; font-size: 12px; font-weight: 600; vertical-alignment: center; }
                     Text { text: root.studios; color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; }
@@ -2332,13 +2378,41 @@ export component DetailPage inherits Rectangle {
                             wrap: word-wrap;
                         }
 
-                        if root.directors != "" || root.studios != "": VerticalLayout {
+                        if root.director-items.length > 0 || root.studios != "": VerticalLayout {
                             padding-top: 6px;
-                            spacing: 4px;
-                            if root.directors != "": HorizontalLayout {
-                                spacing: 10px;
-                                Text { text: "导演"; color: Theme.text-muted; font-size: 12px; font-weight: 600; }
-                                Text { horizontal-stretch: 1; text: root.directors; color: Theme.text-secondary; font-size: 12px; wrap: word-wrap; }
+                            spacing: 6px;
+                            if root.director-items.length > 0: HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Text { text: "导演"; color: Theme.text-muted; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                                for d[idx] in root.director-items: HorizontalLayout {
+                                    spacing: 4px;
+                                    alignment: start;
+                                    if idx > 0: Text { text: "·"; color: Theme.text-muted; font-size: 12px; vertical-alignment: center; }
+                                    Rectangle {
+                                        width: mdir-lbl.preferred-width + 10px;
+                                        height: 22px;
+                                        border-radius: 6px;
+                                        background: mdir-ta.has-hover ? Theme.surface-pill : transparent;
+                                        mdir-lbl := Text {
+                                            text: d.name;
+                                            color: mdir-ta.has-hover ? Theme.accent : Theme.text-secondary;
+                                            font-size: 12px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                            horizontal-alignment: center;
+                                        }
+                                        mdir-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                if d.id != "" {
+                                                    root.overview-expanded = false;
+                                                    root.open-person(d.id, d.name);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             if root.studios != "": HorizontalLayout {
                                 spacing: 10px;

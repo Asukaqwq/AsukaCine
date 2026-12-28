@@ -174,32 +174,10 @@ fun MediaCard(
             ) {
                 NetImage(imageUrl, item.name, Modifier.fillMaxSize())
 
-                // 角标:剧集 → 未看集数,全看完 → 打勾;电影 → 评分。**角标要小**,它压在封面上
+                // 右上角仅留剧集未看集数或已看对勾；评分统一落至底部右下角，避免遮挡海报顶部画面
                 Badge(item, Modifier.align(Alignment.TopEnd).padding(Sp.x6))
 
-                // 左下角码率角标（Hills 风格，如 5.5 Mbps）
-                item.bitrateLabel?.let { br ->
-                    Box(
-                        Modifier.align(Alignment.BottomStart)
-                            .padding(
-                                start = Sp.x6,
-                                bottom = if (item.progress > 0f) 14.dp else Sp.x6,
-                            )
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color.Black.copy(alpha = 0.62f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            br,
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                    }
-                }
-
-                // 继续观看 16:9 剧照卡：VidHub 风格居中半透明播放钮 + 右下角精确时间 + 细白进度条
+                // 继续观看 16:9 剧照卡：居中半透明播放钮 + 左下角码率胶囊 + 右下角精确时间 + 细白进度条
                 if (thumb && item.progress > 0f) {
                     Box(
                         Modifier.fillMaxSize().background(
@@ -219,13 +197,33 @@ fun MediaCard(
                     ) {
                         Icon(LpIcons.play, null, Modifier.size(19.dp), tint = Color.White)
                     }
+                    item.bitrateLabel?.let { br ->
+                        Box(
+                            Modifier.align(Alignment.BottomStart)
+                                .padding(start = 8.dp, bottom = 13.dp)
+                                .height(16.dp)
+                                .clip(RoundedCornerShape(R.pill))
+                                .background(Color(0xB8101218))
+                                .padding(horizontal = 5.5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                br,
+                                color = Color.White,
+                                style = PosterPillTextStyle,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                     if (item.runtimeSecs > 0.0) {
                         Text(
                             "${fmtClock(item.resumeSecs)} / ${fmtClock(item.runtimeSecs)}",
                             Modifier.align(Alignment.BottomEnd)
                                 .padding(end = 8.dp, bottom = 13.dp),
                             color = Color.White.copy(alpha = 0.92f),
-                            fontSize = 10.5.sp,
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                         )
@@ -245,21 +243,86 @@ fun MediaCard(
                                 .background(Color.White)
                         )
                     }
-                } else if (item.progress > 0f) {
-                    Box(
-                        Modifier.align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .padding(horizontal = Sp.x6, vertical = Sp.x6)
-                            .height(3.5.dp)
-                            .clip(RoundedCornerShape(R.pill))
-                            .background(Color.Black.copy(alpha = 0.45f))
-                    ) {
+                } else {
+                    // 底部扁平细长对称双胶囊：显式限定 16dp 高度与紧凑 lineHeight，避免继承 M3 24sp 行高变臃肿
+                    val br = item.bitrateLabel
+                    val ratingText = item.rating?.takeIf { it > 0.0 }?.let { String.format("%.1f", it) }
+                    if (br != null || ratingText != null) {
+                        Row(
+                            Modifier.align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(
+                                    start = 5.dp,
+                                    end = 5.dp,
+                                    bottom = if (item.progress > 0f) 11.dp else 5.dp,
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                if (br != null) {
+                                    Box(
+                                        Modifier.height(16.dp)
+                                            .clip(RoundedCornerShape(R.pill))
+                                            .background(Color(0xB8101218))
+                                            .padding(horizontal = 5.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            br,
+                                            color = Color.White,
+                                            style = PosterPillTextStyle,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                            if (ratingText != null) {
+                                Row(
+                                    Modifier.height(16.dp)
+                                        .clip(RoundedCornerShape(R.pill))
+                                        .background(Color(0xB8101218))
+                                        .padding(horizontal = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Icon(
+                                        LpIcons.starOn,
+                                        null,
+                                        Modifier.size(9.dp),
+                                        tint = Color(0xFFF7C02B),
+                                    )
+                                    Text(
+                                        ratingText,
+                                        color = Color.White,
+                                        style = PosterPillTextStyle,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (item.progress > 0f) {
                         Box(
-                            Modifier.fillMaxWidth(item.progress)
-                                .fillMaxSize()
+                            Modifier.align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .padding(horizontal = Sp.x6, vertical = Sp.x6)
+                                .height(3.5.dp)
                                 .clip(RoundedCornerShape(R.pill))
-                                .background(c.acc)
-                        )
+                                .background(Color.Black.copy(alpha = 0.45f))
+                        ) {
+                            Box(
+                                Modifier.fillMaxWidth(item.progress)
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(R.pill))
+                                    .background(c.acc)
+                            )
+                        }
                     }
                 }
             }
@@ -293,10 +356,6 @@ private fun Badge(item: Item, m: Modifier) {
             m.size(18.dp).clip(RoundedCornerShape(R.pill)).background(c.ok),
             contentAlignment = Alignment.Center,
         ) { Icon(LpIcons.check, "已看完", Modifier.size(11.dp), tint = Color(0xFF062418)) }
-
-        !item.isSeries && item.rating != null -> Box(
-            m.clip(RoundedCornerShape(R.pill)).background(c.chip).padding(horizontal = 6.dp, vertical = 1.dp),
-        ) { Text(String.format("%.1f", item.rating), color = c.fg, fontSize = 10.sp) }
     }
 }
 
@@ -410,6 +469,12 @@ private fun RowHeader(title: String, onMore: (() -> Unit)?) {
         }
     }))
 }
+
+private val PosterPillTextStyle = androidx.compose.ui.text.TextStyle(
+    fontSize = 9.sp,
+    lineHeight = 10.sp,
+    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+)
 
 private fun fmtClock(secs: Double): String {
     val total = secs.toLong().coerceAtLeast(0L)

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"linplayer/core/net/localserve"
 )
 
 // played / season_id 是 2026-09-06 补的两个字段,黄金实现里**没有**它们。
@@ -62,5 +64,49 @@ func TestItemDetail缺这两个字段时不编值(t *testing.T) {
 	}
 	if d.SeasonID != nil {
 		t.Fatalf("电影没有季,season_id 必须是 null,实得 %v", *d.SeasonID)
+	}
+}
+
+func TestItemDetailPeopleOnlyFallbackForActorsAndPreserveOrder(t *testing.T) {
+	prevSrc := localserve.ActorAvatarSource()
+	localserve.SetActorAvatarSourceDefault("http://127.0.0.1:18088")
+	defer localserve.SetActorAvatarSourceDefault(prevSrc)
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"Id": "m-pred",
+			"Name": "PRED-825",
+			"Type": "Movie",
+			"People": [
+				{"Id": "p-act", "Name": "楪カレン", "Type": "Actor"},
+				{"Id": "p-dir", "Name": "ジャケン小玉", "Type": "Director"},
+				{"Id": "p-wri", "Name": "某编剧", "Type": "Writer"}
+			]
+		}`))
+	}))
+	defer up.Close()
+
+	d, err := NewClient("test").Detail(context.Background(),
+		&Session{Server: up.URL, Token: "t", UserID: "u"}, "m-pred", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.People) != 3 {
+		t.Fatalf("want 3 people preserved, got %d", len(d.People))
+	}
+	if d.People[0].Name != "楪カレン" || d.People[0].Type != "Actor" {
+		t.Fatalf("actor should stay first without director forced ahead, got %+v", d.People[0])
+	}
+	if d.People[0].ImageURL == "" || !d.People[0].HasPrimary {
+		t.Fatalf("actor should get fallback avatar URL, got %+v", d.People[0])
+	}
+	if d.People[1].Name != "ジャケン小玉" || d.People[1].Type != "Director" || d.People[1].ID != "p-dir" {
+		t.Fatalf("director metadata must be preserved for clickable text link, got %+v", d.People[1])
+	}
+	if d.People[1].ImageURL != "" || d.People[1].HasPrimary {
+		t.Fatalf("director without PrimaryImageTag must not get actor fallback avatar URL, got %+v", d.People[1])
+	}
+	if d.People[2].ImageURL != "" || d.People[2].HasPrimary {
+		t.Fatalf("writer without PrimaryImageTag must not get actor fallback avatar URL, got %+v", d.People[2])
 	}
 }
