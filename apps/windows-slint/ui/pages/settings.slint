@@ -798,7 +798,10 @@ export component SettingsPage inherits Rectangle {
     in property <bool> danmaku-merge: false;
     in property <bool> danmaku-bold: false;
     in property <bool> danmaku-heatmap: false;
+    in property <bool> danmaku-official-ready: false;
     in property <string> danmaku-official-note: "";
+    in-out property <string> dandanplay-app-id: "";
+    in-out property <string> dandanplay-app-secret: "";
     in property <[DanmakuSourceRow]> danmaku-sources;
     in-out property <string> danmaku-blockwords: "";
     in property <string> danmaku-cache-size: "0 KB";
@@ -934,6 +937,7 @@ export component SettingsPage inherits Rectangle {
     callback fix-desktop-shortcut();
     callback save-actor-avatar-source(string);
     callback save-metadata-api-keys(string, string);
+    callback save-dandanplay-creds(string, string);
     callback set-api-scope-mode(string);
     callback toggle-api-server(string, bool);
     callback save-update-settings(string, bool, string);
@@ -3036,8 +3040,74 @@ export component SettingsPage inherits Rectangle {
                             spacing: 16px;
 
                             SettingsPanel {
+                                title: "弹弹play 官方源凭据";
+                                description: "接入弹弹play开放弹幕网络（www.dandanplay.com）。填写个人 AppId 与 AppSecret 即可启用官方弹幕源（仅存本机配置，全程采用签名验证模式）。";
+                                badge: root.danmaku-official-ready ? "已就绪" : "未配置";
+
+                                VerticalLayout {
+                                    spacing: 10px;
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        Text {
+                                            width: 84px;
+                                            text: "AppId";
+                                            color: Theme.text-secondary;
+                                            font-size: 12.5px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                        CinemaInput {
+                                            text <=> root.dandanplay-app-id;
+                                            placeholder: "弹弹play AppId（如 9pp8isas9a）";
+                                            horizontal-stretch: 1;
+                                            input-height: 36px;
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        Text {
+                                            width: 84px;
+                                            text: "AppSecret";
+                                            color: Theme.text-secondary;
+                                            font-size: 12.5px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                        CinemaInput {
+                                            text <=> root.dandanplay-app-secret;
+                                            placeholder: "弹弹play AppSecret（留空关闭官方源）";
+                                            password: true;
+                                            horizontal-stretch: 1;
+                                            input-height: 36px;
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        alignment: end;
+                                        if root.dandanplay-app-id != "" || root.dandanplay-app-secret != "": SettingActionBtn {
+                                            label: "清空";
+                                            btn-height: 34px;
+                                            clicked => {
+                                                root.dandanplay-app-id = "";
+                                                root.dandanplay-app-secret = "";
+                                                root.save-dandanplay-creds("", "");
+                                            }
+                                        }
+                                        SettingActionBtn {
+                                            label: "保存凭据";
+                                            primary: true;
+                                            btn-height: 34px;
+                                            clicked => {
+                                                root.save-dandanplay-creds(root.dandanplay-app-id, root.dandanplay-app-secret);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            SettingsPanel {
                                 title: "弹幕源管理";
-                                description: root.danmaku-official-note != "" ? root.danmaku-official-note : "支持添加弹弹Play 兼容 API";
+                                description: root.danmaku-official-note != "" ? root.danmaku-official-note : "支持添加弹弹play 兼容 API";
                                 badge: root.danmaku-sources.length + " 个源";
 
                                 if root.danmaku-sources.length > 0: VerticalLayout {
@@ -3080,8 +3150,8 @@ export component SettingsPage inherits Rectangle {
                             }
 
                             SettingsPanel {
-                                title: "屏蔽词与弹弹Play 导入";
-                                description: "逗号分隔关键词，支持直接导入弹弹Play XML 屏蔽列表并自动合并去重";
+                                title: "屏蔽词与弹弹play 导入";
+                                description: "逗号分隔关键词，支持直接导入弹弹play XML 屏蔽列表并自动合并去重";
 
                                 HorizontalLayout {
                                     spacing: 8px;
@@ -3090,7 +3160,7 @@ export component SettingsPage inherits Rectangle {
                                 }
 
                                 SettingRow {
-                                    title: "导入弹弹Play 屏蔽词文件 (.xml)";
+                                    title: "导入弹弹play 屏蔽词文件 (.xml)";
                                     subtitle: "兼容官方导出的关键词与用户 ID 屏蔽规则";
                                     SettingActionBtn {
                                         label: "导入 XML";
@@ -4009,6 +4079,28 @@ export component SettingsPage inherits Rectangle {
                                     width: 100%;
                                     title: "关于与诊断";
                                     description: "AsukaCine v" + root.app-version + " · Go Core + libmpv";
+
+                                    VerticalLayout {
+                                        spacing: 4px;
+                                        Text {
+                                            text: "弹幕服务接入：弹弹play开放弹幕网络（www.dandanplay.com）";
+                                            color: Theme.text-secondary;
+                                            font-size: 12.5px;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: "实时补帧致谢：Frayxel-Frame-Generation · mpv-fxfg";
+                                            color: Theme.text-secondary;
+                                            font-size: 12.5px;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: "开源协议：GNU AGPL-3.0 · 衍生自 LinPlayer · 零遥测";
+                                            color: Theme.text-muted;
+                                            font-size: 12px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
 
                                     HorizontalLayout {
                                         spacing: 8px;

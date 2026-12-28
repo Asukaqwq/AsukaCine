@@ -228,6 +228,7 @@ func lp_init(configJSON *C.char) (ret C.int32_t) {
 		bootPrefs := config.Current().PrefsOf()
 		localserve.SetActorAvatarSourceDefault(bootPrefs.ActorAvatarSource)
 		secrets.SetRuntimeAPIKeys(bootPrefs.TMDBAPIKey, bootPrefs.MDBListAPIKey)
+		secrets.SetRuntimeDandanCreds(bootPrefs.DandanAppID, bootPrefs.DandanAppSecret)
 
 		/* ★ 插件宿主排在 config.Load 之后:数据源是账号表里的行,startup 插件一加载就可能读写它们。
 		   Wire 要在 Start 之前:startup 插件加载时就要拿到数据源回调。 */

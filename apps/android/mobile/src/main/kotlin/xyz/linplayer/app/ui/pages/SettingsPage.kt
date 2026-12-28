@@ -1090,14 +1090,22 @@ private fun DanmakuSettingsPanel() {
     var sources by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var words by remember { mutableStateOf("") }
     var userCount by remember { mutableStateOf(0) }
+    var dandanAppId by remember { mutableStateOf("") }
+    var dandanAppSecret by remember { mutableStateOf("") }
+    var editOfficialCreds by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     var editWords by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
 
     LaunchedEffect(reload) {
-        // 三个请求互不依赖，并发发出避免串行等待三次往返
+        // 多个请求互不依赖，并发发出避免串行等待往返
         launch {
             official = runCatching { app.call("danmaku.getOfficialDanmaku") }.getOrNull().obj()
+        }
+        launch {
+            val prefs = runCatching { app.call("prefs.getPrefs") }.getOrNull().obj()
+            dandanAppId = prefs.str("dandanplay_app_id").orEmpty()
+            dandanAppSecret = prefs.str("dandanplay_app_secret").orEmpty()
         }
         launch {
             sources = runCatching { app.call("danmaku.getDanmakuConfig") }.getOrNull().arr()
@@ -1141,10 +1149,16 @@ private fun DanmakuSettingsPanel() {
         DanmakuStyleSection()
         GroupLabel("官方源")
         Panel(Modifier.padding(horizontal = Sp.x16)) {
-            // 「没有」和「坏了」是两件事:不可用时才把核心层给的原因摊开
-            LpCell("弹弹Play 官方源", arrow = false,
-                value = if (official.bool("enabled")) "可用" else "不可用",
-                sub = if (official.bool("enabled")) null else official.str("reason"))
+            val officialOk = official.bool("enabled")
+            LpCell(
+                "弹弹play 官方源",
+                value = if (officialOk) "已就绪" else "未配置",
+                sub = if (officialOk)
+                    "已接入弹弹play开放弹幕网络（点击编辑 AppId / AppSecret）"
+                else
+                    "点击填写个人弹弹play AppId 与 AppSecret（仅存本机）",
+                onClick = { editOfficialCreds = true },
+            )
         }
         GroupLabel("自建源")
         Panel(Modifier.padding(horizontal = Sp.x16)) {
@@ -1170,10 +1184,64 @@ private fun DanmakuSettingsPanel() {
             LpCell("屏蔽词", value = "${words.split("\n").count { it.isNotBlank() }} 个",
                 onClick = { editWords = true })
             Hairline()
-            LpCell("屏蔽用户", value = "$userCount 个", sub = "从弹弹Play 屏蔽表导入",
+            LpCell("屏蔽用户", value = "$userCount 个", sub = "从弹弹play 屏蔽表导入",
                 onClick = { importXml.launch(arrayOf("*/*")) })
         }
         Spacer(Modifier.height(Sp.x20))
+    }
+
+    if (editOfficialCreds) {
+        var idDraft by remember(dandanAppId) { mutableStateOf(dandanAppId) }
+        var secDraft by remember(dandanAppSecret) { mutableStateOf(dandanAppSecret) }
+        LpDialog({ editOfficialCreds = false }, "弹弹play 官方源凭据") {
+            LpField(idDraft, { idDraft = it }, "如 9pp8isas9a", label = "AppId")
+            Spacer(Modifier.height(Sp.x10))
+            LpField(secDraft, { secDraft = it }, "弹弹play AppSecret（留空关闭官方源）", label = "AppSecret", password = true)
+            Spacer(Modifier.height(Sp.x8))
+            Dim3("接入弹弹play开放弹幕网络（www.dandanplay.com）。仅保存在本机配置，不随公开安装包分发；全部请求均采用签名验证模式。")
+            Spacer(Modifier.height(Sp.x16))
+            Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                LpButton("清空", {
+                    scope.launch {
+                        runCatching {
+                            app.call(
+                                "prefs.setPrefs",
+                                args("dandanplay_app_id" to "", "dandanplay_app_secret" to ""),
+                            )
+                        }.onSuccess {
+                            dandanAppId = ""
+                            dandanAppSecret = ""
+                            editOfficialCreds = false
+                            reload++
+                            app.toast("已清空自定义弹弹play 官方凭据", ToastKind.Ok)
+                        }.onFailure { app.report(it) }
+                    }
+                }, Modifier.weight(1f), BtnKind.Secondary)
+                LpButton("保存", {
+                    val id = idDraft.trim()
+                    val sec = secDraft.trim()
+                    scope.launch {
+                        runCatching {
+                            app.call(
+                                "prefs.setPrefs",
+                                args("dandanplay_app_id" to id, "dandanplay_app_secret" to sec),
+                            )
+                        }.onSuccess {
+                            dandanAppId = id
+                            dandanAppSecret = sec
+                            editOfficialCreds = false
+                            reload++
+                            val msg = when {
+                                id.isEmpty() && sec.isEmpty() -> "已清空自定义弹弹play 官方凭据"
+                                id.isNotEmpty() && sec.isNotEmpty() -> "弹弹play 官方凭据已保存并生效"
+                                else -> "已保存，请同时填写 AppId 与 AppSecret 以启用官方源"
+                            }
+                            app.toast(msg, ToastKind.Ok)
+                        }.onFailure { app.report(it) }
+                    }
+                }, Modifier.weight(1f))
+            }
+        }
     }
 
     if (adding) AddSourceDialog({ adding = false }) { name, url ->
@@ -1877,27 +1945,52 @@ private fun AboutPanel() {
         newest = if (r.bool("has_update")) r?.get("update").obj() else null
     }
 
-    Panel(Modifier.padding(Sp.x16)) {
-        LpCell("版本", value = caps.version, arrow = false)
-        Hairline()
-        LpCell(
-            "检查更新",
-            value = newest.str("version")?.let { "有新版 $it" } ?: if (checked) "已是最新" else "…",
-            sub = newest?.let { "点一下就下载并安装" },
-            onClick = {
-                scope.launch {
-                    val res = runCatching { app.call("system.checkUpdate") }
-                    checked = true
-                    res.onFailure { app.report(it) }
-                        .onSuccess { raw ->
-                            val r = raw.obj()
-                            val u = if (r.bool("has_update")) r?.get("update").obj() else null
-                            newest = u
-                            if (u == null) app.toast("已经是最新版本(${caps.version})") else offer = u
-                        }
-                }
-            },
-        )
+    Column {
+        Panel(Modifier.padding(Sp.x16)) {
+            LpCell("版本", value = caps.version, arrow = false)
+            Hairline()
+            LpCell(
+                "检查更新",
+                value = newest.str("version")?.let { "有新版 $it" } ?: if (checked) "已是最新" else "…",
+                sub = newest?.let { "点一下就下载并安装" },
+                onClick = {
+                    scope.launch {
+                        val res = runCatching { app.call("system.checkUpdate") }
+                        checked = true
+                        res.onFailure { app.report(it) }
+                            .onSuccess { raw ->
+                                val r = raw.obj()
+                                val u = if (r.bool("has_update")) r?.get("update").obj() else null
+                                newest = u
+                                if (u == null) app.toast("已经是最新版本(${caps.version})") else offer = u
+                            }
+                    }
+                },
+            )
+        }
+        GroupLabel("开源协议与致谢")
+        Panel(Modifier.padding(horizontal = Sp.x16)) {
+            LpCell(
+                "弹幕服务",
+                value = "弹弹play",
+                sub = "接入弹弹play开放弹幕网络（www.dandanplay.com）",
+                arrow = false,
+            )
+            Hairline()
+            LpCell(
+                "实时补帧致谢",
+                sub = "mpv-fxfg (xlocalmanx) · Frayxel-Frame-Generation (shiquc)",
+                arrow = false,
+            )
+            Hairline()
+            LpCell(
+                "开源协议",
+                value = "GNU AGPL-3.0",
+                sub = "衍生自 LinPlayer · 零遥测隐私纯粹",
+                arrow = false,
+            )
+        }
+        Spacer(Modifier.height(Sp.x20))
     }
 
     UpdateFlow(offer) { offer = null }
@@ -2237,6 +2330,8 @@ private fun ApiKeysPanel() {
     val scope = rememberCoroutineScope()
     var tmdbDraft by remember { mutableStateOf("") }
     var mdbDraft by remember { mutableStateOf("") }
+    var dandanIdDraft by remember { mutableStateOf("") }
+    var dandanSecDraft by remember { mutableStateOf("") }
     var scopeMode by remember { mutableStateOf("all") }
     var allowedServers by remember { mutableStateOf<Set<String>>(emptySet()) }
     var mediaServers by remember { mutableStateOf<List<Account>>(emptyList()) }
@@ -2247,6 +2342,8 @@ private fun ApiKeysPanel() {
             val prefs = runCatching { app.call("prefs.getPrefs") }.getOrNull().obj()
             tmdbDraft = prefs.str("tmdb_api_key").orEmpty()
             mdbDraft = prefs.str("mdblist_api_key").orEmpty()
+            dandanIdDraft = prefs.str("dandanplay_app_id").orEmpty()
+            dandanSecDraft = prefs.str("dandanplay_app_secret").orEmpty()
             scopeMode = if (prefs.str("api_scope_mode") == "selected") "selected" else "all"
             allowedServers = prefs.strList("api_allowed_servers")
                 .map { it.trim().trimEnd('/') }
@@ -2370,5 +2467,49 @@ private fun ApiKeysPanel() {
                 }
             }
         }
+
+        GroupLabel("弹弹play 开放弹幕网络")
+        Panel {
+            Column(Modifier.padding(Sp.x16)) {
+                LpField(dandanIdDraft, { dandanIdDraft = it }, "如 9pp8isas9a", label = "弹弹play AppId")
+                Spacer(Modifier.height(Sp.x10))
+                LpField(dandanSecDraft, { dandanSecDraft = it }, "弹弹play AppSecret（留空关闭官方源）", label = "弹弹play AppSecret", password = true)
+                Spacer(Modifier.height(Sp.x10))
+                Dim3("仅保存在本机配置，不随公开安装包分发；填入后即可在「弹幕」中直接启用弹弹play 官方弹幕源（签名验证模式）。")
+                Spacer(Modifier.height(Sp.x16))
+                Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                    LpButton("清空凭据", {
+                        dandanIdDraft = ""
+                        dandanSecDraft = ""
+                        scope.launch {
+                            runCatching {
+                                app.call("prefs.setPrefs", args("dandanplay_app_id" to "", "dandanplay_app_secret" to ""))
+                            }.onSuccess {
+                                app.toast("已清空自定义弹弹play 官方凭据", ToastKind.Ok)
+                            }.onFailure { app.report(it) }
+                        }
+                    }, Modifier.weight(1f), BtnKind.Secondary)
+                    LpButton("保存凭据", {
+                        val id = dandanIdDraft.trim()
+                        val sec = dandanSecDraft.trim()
+                        scope.launch {
+                            runCatching {
+                                app.call("prefs.setPrefs", args("dandanplay_app_id" to id, "dandanplay_app_secret" to sec))
+                            }.onSuccess {
+                                dandanIdDraft = id
+                                dandanSecDraft = sec
+                                val msg = when {
+                                    id.isEmpty() && sec.isEmpty() -> "已清空自定义弹弹play 官方凭据"
+                                    id.isNotEmpty() && sec.isNotEmpty() -> "弹弹play 官方凭据已保存并生效"
+                                    else -> "已保存，请同时填写 AppId 与 AppSecret 以启用官方源"
+                                }
+                                app.toast(msg, ToastKind.Ok)
+                            }.onFailure { app.report(it) }
+                        }
+                    }, Modifier.weight(1f))
+                }
+            }
+        }
+        Spacer(Modifier.height(Sp.x20))
     }
 }

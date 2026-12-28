@@ -59,7 +59,7 @@ pub fn tab_matches(tab_id: i32, query: &str) -> bool {
         1 => "播放 解码 硬解 软解 渲染 后端 d3d11va gpu gpu-next libplacebo 倍速 速度 跳过 片头 片尾 在线 杜比 缩略图 阈值 已看 字幕 音轨 语言 正则 缩放 位置 黑边 描边 粗体 窗口 截图 外部 mpv.conf hwdec renderer vo speed skip dolby subtitle audio regex screenshot",
         8 => "ai 字幕 翻译 听译 语音 识别 asr whisper sensevoice kotoba cpu gpu vulkan cuda deepseek openai ollama 硅基流动 样式 排布 术语 导出 模型 引擎 translate",
         2 => "画质 增强 超分 着色器 anime4k 清晰 补帧 帧率 显卡 gpu 插帧 shader upscale interp",
-        3 => "弹幕 透明 不透明度 区域 字号 速度 行数 置顶 置底 合并 加粗 热力图 弹幕源 弹弹play 屏蔽词 缓存 danmaku",
+        3 => "弹幕 透明 不透明度 区域 字号 速度 行数 置顶 置底 合并 加粗 热力图 弹幕源 弹弹play 开放弹幕网络 凭据 密钥 屏蔽词 缓存 danmaku dandanplay appid appsecret",
         4 => "网络 加速 代理 http socks5 多线程 预取 缓存 线程 预加载 预热 片头 cf cloudflare 优选 ip 测速 proxy prefetch preload",
         5 => "同步 账号 跨服 续播 回传 trakt bangumi 番组 观看 记录 历史 恢复 屏蔽 解除 sync history blocked",
         6 => "快捷键 键位 改键 鼠标 手势 冲突 shortcut hotkey mouse",
@@ -197,6 +197,8 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
         let actor_avatar_source = str_field(&prefs, "actor_avatar_source");
         let tmdb_api_key = str_field(&prefs, "tmdb_api_key");
         let mdblist_api_key = str_field(&prefs, "mdblist_api_key");
+        let dandanplay_app_id = str_field(&prefs, "dandanplay_app_id");
+        let dandanplay_app_secret = str_field(&prefs, "dandanplay_app_secret");
 
         // 播放器偏好 + 快捷键表
         let pb = ctx
@@ -328,19 +330,20 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
         let dm_bold = dm_style.get("bold").and_then(Value::as_bool).unwrap_or(true);
         let dm_heat = dm_style.get("heatmap").and_then(Value::as_bool).unwrap_or(true);
 
-        let official_dm_note = ctx
+        let (official_dm_ready, official_dm_note) = ctx
             .core
             .danmaku_get_official_danmaku(json!({}))
             .ok()
             .map(|v| {
-                if v.get("enabled").and_then(Value::as_bool).unwrap_or(false) {
-                    "官方弹弹Play 源已就绪".to_string()
+                let enabled = v.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                if enabled {
+                    (true, "弹弹play 官方源已就绪".to_string())
                 } else {
                     let r = str_field(&v, "reason");
-                    if r.is_empty() { "官方源未启用".into() } else { r }
+                    (false, if r.is_empty() { "官方源未启用".into() } else { r })
                 }
             })
-            .unwrap_or_default();
+            .unwrap_or((false, String::new()));
 
         let dm_sources: Vec<DanmakuSourceRow> = ctx
             .core
@@ -448,7 +451,10 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
                 ui.set_pref_danmaku_merge(dm_merge);
                 ui.set_pref_danmaku_bold(dm_bold);
                 ui.set_pref_danmaku_heatmap(dm_heat);
+                ui.set_pref_danmaku_official_ready(official_dm_ready);
                 ui.set_pref_danmaku_official_note(official_dm_note.into());
+                ui.set_pref_dandanplay_app_id(dandanplay_app_id.into());
+                ui.set_pref_dandanplay_app_secret(dandanplay_app_secret.into());
                 ui.set_pref_danmaku_sources(ModelRc::from(Rc::new(VecModel::from(dm_sources))));
                 ui.set_pref_danmaku_blockwords(blockwords.into());
                 ui.set_pref_danmaku_cache_size(cache_size.into());
@@ -2415,6 +2421,54 @@ pub fn save_metadata_api_keys(ctx: &AppCtx, tmdb_raw: String, mdblist_raw: Strin
                     ctx.toast("已清空自定义 TMDB / MDBList API Key", false);
                 } else {
                     ctx.toast("API Key 已保存并生效（重进详情页/排行榜即可刷新）", false);
+                }
+            }
+            Err(e) => ctx.toast(e.advice(), true),
+        }
+    });
+}
+
+pub fn save_dandanplay_creds(ctx: &AppCtx, app_id_raw: String, app_secret_raw: String) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let app_id = app_id_raw.trim().to_string();
+        let app_secret = app_secret_raw.trim().to_string();
+        match ctx.core.prefs_set_prefs(json!({
+            "dandanplay_app_id": app_id,
+            "dandanplay_app_secret": app_secret,
+        })) {
+            Ok(_) => {
+                let (ready, note) = ctx
+                    .core
+                    .danmaku_get_official_danmaku(json!({}))
+                    .ok()
+                    .map(|v| {
+                        let enabled = v.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                        if enabled {
+                            (true, "弹弹play 官方源已就绪".to_string())
+                        } else {
+                            let r = str_field(&v, "reason");
+                            (false, if r.is_empty() { "官方源未启用".into() } else { r })
+                        }
+                    })
+                    .unwrap_or((false, String::new()));
+                let ui_weak = ctx.ui.clone();
+                let id_ui = app_id.clone();
+                let sec_ui = app_secret.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_pref_dandanplay_app_id(id_ui.into());
+                        ui.set_pref_dandanplay_app_secret(sec_ui.into());
+                        ui.set_pref_danmaku_official_ready(ready);
+                        ui.set_pref_danmaku_official_note(note.into());
+                    }
+                });
+                if app_id.is_empty() && app_secret.is_empty() {
+                    ctx.toast("已清空自定义弹弹play 官方凭据", false);
+                } else if ready {
+                    ctx.toast("弹弹play 官方凭据已保存并生效", false);
+                } else {
+                    ctx.toast("已保存，请同时填写 AppId 与 AppSecret 以启用官方源", false);
                 }
             }
             Err(e) => ctx.toast(e.advice(), true),

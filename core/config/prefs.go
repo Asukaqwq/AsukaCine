@@ -286,10 +286,12 @@ type Prefs struct {
 	// 仅在 Emby/极影视缺少 PrimaryImageTag 或主图返回 404/空图时回退使用。
 	ActorAvatarSource string `json:"actor_avatar_source"`
 
-	// TMDBAPIKey / MDBListAPIKey 用户自行在设置中填写的第三方元数据 API Key（保存在本地配置，不入构建包）。
-	// 留空时回退至可选编译期凭据（公开构建默认不内置任何个人 Key）。
-	TMDBAPIKey    string `json:"tmdb_api_key"`
-	MDBListAPIKey string `json:"mdblist_api_key"`
+	// TMDBAPIKey / MDBListAPIKey / DandanAppID / DandanAppSecret 用户自行在设置中填写的第三方 API 凭据（保存在本地配置，不入公开构建包）。
+	// 留空时回退至可选编译期凭据（公开构建默认不内置任何个人密钥）。
+	TMDBAPIKey      string `json:"tmdb_api_key"`
+	MDBListAPIKey   string `json:"mdblist_api_key"`
+	DandanAppID     string `json:"dandanplay_app_id"`
+	DandanAppSecret string `json:"dandanplay_app_secret"`
 
 	// APIScopeMode 控制外部元数据/评分 API（TMDB 分集补全、MDBList 评分）的生效范围：
 	//   "" / "all"      = 对全部媒体服务器生效（默认，兼容历史配置）

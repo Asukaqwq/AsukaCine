@@ -519,7 +519,7 @@ private fun BoxScope.DanmakuSourcesPanel(
         }
     }
     TvSidePanel("弹幕源", onClose) {
-        if (officialOn) PanelItem("弹弹Play(官方)", sub = "内置官方源", enabled = false)
+        if (officialOn) PanelItem("弹弹play(官方)", sub = "内置官方源", enabled = false)
         if (list.isEmpty() && !officialOn) PanelItem("还没有弹幕源", enabled = false)
         list.forEachIndexed { idx, s ->
             val n = s.str("name")?.takeIf { it.isNotBlank() } ?: "弹幕源 ${idx + 1}"
@@ -818,6 +818,9 @@ private fun AboutGroup(overlay: Overlay) {
     Column {
         Group("版本")
         PanelItem("当前版本", value = cur.str("current_version") ?: xyz.linplayer.shared.BuildConfig.VERSION_NAME, enabled = false)
+        PanelItem("弹幕服务", value = "弹弹play", sub = "接入弹弹play开放弹幕网络（www.dandanplay.com）", enabled = false)
+        PanelItem("实时补帧致谢", sub = "mpv-fxfg · Frayxel-Frame-Generation", enabled = false)
+        PanelItem("开源协议", value = "GNU AGPL-3.0", enabled = false)
         if (cur == null) { SkelRows(2); return@Column }
         val channel = cur.str("channel") ?: "stable"
         val auto = cur.bool("auto_check")

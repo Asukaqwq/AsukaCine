@@ -190,6 +190,18 @@ func RegisterCommands(version string) {
 		if apiKeysUpdated {
 			secrets.SetRuntimeAPIKeys(p.TMDBAPIKey, p.MDBListAPIKey)
 		}
+		dandanUpdated := false
+		if v, ok := a["dandanplay_app_id"].(string); ok {
+			p.DandanAppID = strings.TrimSpace(v)
+			dandanUpdated = true
+		}
+		if v, ok := a["dandanplay_app_secret"].(string); ok {
+			p.DandanAppSecret = strings.TrimSpace(v)
+			dandanUpdated = true
+		}
+		if dandanUpdated {
+			secrets.SetRuntimeDandanCreds(p.DandanAppID, p.DandanAppSecret)
+		}
 		if v, ok := a["api_scope_mode"].(string); ok {
 			mode := strings.ToLower(strings.TrimSpace(v))
 			if mode != "selected" {

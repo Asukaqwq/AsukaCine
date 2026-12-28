@@ -100,6 +100,7 @@ func TestUnpad填充必须逐字节校验(t *testing.T) {
 // ★ 没注入凭据是**合法状态**,不是错误。上层要据此明说「此构建没有凭据」。
 func TestNoCreds是合法状态(t *testing.T) {
 	SetRuntimeAPIKeys("", "")
+	SetRuntimeDandanCreds("", "")
 	if dandanAppID == "" && DandanConfigured() {
 		t.Fatal("没有 AppId 却说凭据齐备")
 	}
@@ -155,5 +156,38 @@ func TestRuntimeAPIKeysOverrideAndHook(t *testing.T) {
 	SetRuntimeAPIKeys("", "")
 	if got := TMDBKey(); got != "build-tmdb" || MDBListKey() != "build-mdb" {
 		t.Fatalf("clearing user keys did not restore fallback: %q / %q", TMDBKey(), MDBListKey())
+	}
+}
+
+func TestRuntimeDandanCredsOverrideAndPartialGuard(t *testing.T) {
+	oldID, oldSec := dandanAppID, dandanSecretEnc
+	dandanAppID = "build-id"
+	dandanSecretEnc = seal(t, "build-sec")
+	SetRuntimeDandanCreds("", "")
+	defer func() {
+		dandanAppID, dandanSecretEnc = oldID, oldSec
+		SetRuntimeDandanCreds("", "")
+	}()
+
+	if id, sec, ok := DandanCreds(); !ok || id != "build-id" || sec != "build-sec" {
+		t.Fatalf("fallback DandanCreds = (%q, %q, %v), want build-id/build-sec/true", id, sec, ok)
+	}
+
+	// 只填一半绝不与编译期凭据混拼
+	SetRuntimeDandanCreds("user-only-id", "")
+	if id, sec, ok := DandanCreds(); ok || id != "" || sec != "" {
+		t.Fatalf("partial runtime creds should be rejected, got (%q, %q, %v)", id, sec, ok)
+	}
+
+	// 完整填写覆盖编译期凭据，且多行 Secret 只取第一串
+	SetRuntimeDandanCreds("  9pp8isas9a  ", "\n  sec-line-1  \nsec-line-2")
+	if id, sec, ok := DandanCreds(); !ok || id != "9pp8isas9a" || sec != "sec-line-1" {
+		t.Fatalf("runtime DandanCreds = (%q, %q, %v), want 9pp8isas9a/sec-line-1/true", id, sec, ok)
+	}
+
+	// 清空恢复可选编译期兜底
+	SetRuntimeDandanCreds("", "")
+	if id, sec, ok := DandanCreds(); !ok || id != "build-id" || sec != "build-sec" {
+		t.Fatalf("cleared DandanCreds = (%q, %q, %v), want build-id/build-sec/true", id, sec, ok)
 	}
 }

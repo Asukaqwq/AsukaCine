@@ -102,4 +102,5 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-local.ps1 -Target andro
 - 本项目遵循 **[GNU AGPL-3.0](LICENSE)** 开源协议，衍生自开源项目 [LinPlayer](https://github.com/zzzwannasleep/LinPlayer)。
 - 弹幕匹配与检索功能接入 **[弹弹play开放弹幕网络](https://www.dandanplay.com)**（`www.dandanplay.com`）。
 - 界面动效参考并移植自 [Lucian UX/UI Prompt](https://lucianlabs.dev/uxui-prompt/)（MIT License）。
-- 播放内核、着色器与补帧生态得益于 [mpv](https://mpv.io/)、[Slint](https://slint.dev/)、[Anime4K](https://github.com/bloc97/Anime4K) 及相关开源社区贡献者。
+- 实时补帧管线致谢 **[Frayxel-Frame-Generation](https://github.com/shiquc/Frayxel-Frame-Generation)**（Windows D3D11）与 **[mpv-fxfg](https://github.com/xlocalmanx/mpv-fxfg)**（Android Vulkan Compute）。
+- 播放内核与着色器生态得益于 [mpv](https://mpv.io/)、[Slint](https://slint.dev/)、[Anime4K](https://github.com/bloc97/Anime4K) 及相关开源社区贡献者。

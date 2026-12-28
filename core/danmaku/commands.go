@@ -43,7 +43,7 @@ const OfficialSourceID = "official"
 func OfficialSource() (SourceConfig, bool) {
 	id, secret, ok := secrets.DandanCreds()
 	return SourceConfig{
-		ID: OfficialSourceID, Name: "弹弹Play(官方)",
+		ID: OfficialSourceID, Name: "弹弹play(官方)",
 		APIURL: OfficialBase, Official: true,
 		AppID: id, AppSecret: secret,
 	}, ok
@@ -142,7 +142,7 @@ func RegisterCommands() {
 			// ★ 如实说明为什么不可用 —— 「没有」和「坏了」是两件事
 			"reason": map[bool]string{
 				true:  "",
-				false: "这个构建没有注入弹弹Play 官方凭据(DANDANPLAY_APP_ID / DANDANPLAY_APP_SECRET)",
+				false: "未配置弹弹play 官方凭据，可在设置中填写 AppId 与 AppSecret",
 			}[ok],
 		}, nil
 	})

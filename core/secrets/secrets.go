@@ -28,10 +28,12 @@ var (
 	tmdbKeyEnc      string
 	mdblistKeyEnc   string
 
-	runtimeMu      sync.RWMutex
-	userTMDBKey    string
-	userMDBListKey string
-	changeHooks    []func()
+	runtimeMu           sync.RWMutex
+	userTMDBKey         string
+	userMDBListKey      string
+	userDandanAppID     string
+	userDandanAppSecret string
+	changeHooks         []func()
 )
 
 // obfKey 与 core/cmd/sealsecrets 的同名常量必须逐字节一致。
@@ -98,22 +100,66 @@ func firstSecret(raw string) string {
 	return ""
 }
 
-// DandanAppID 弹弹Play 官方 AppId(公开标识符,明文注入)。
-func DandanAppID() string { return strings.TrimSpace(dandanAppID) }
+// SetRuntimeDandanCreds 更新用户在设置中配置的弹弹play 官方 AppId / AppSecret（优先级高于编译期可选注入）。
+func SetRuntimeDandanCreds(appID, appSecret string) {
+	id := strings.TrimSpace(appID)
+	sec := strings.TrimSpace(appSecret)
+	runtimeMu.Lock()
+	changed := userDandanAppID != id || userDandanAppSecret != sec
+	userDandanAppID = id
+	userDandanAppSecret = sec
+	hooks := append([]func(){}, changeHooks...)
+	runtimeMu.Unlock()
+	if changed {
+		for _, fn := range hooks {
+			fn()
+		}
+	}
+}
 
-// DandanAppSecret 弹弹Play 官方 AppSecret(密文注入,运行时解密并取第一串)。
-func DandanAppSecret() string { return firstSecret(decrypt(dandanSecretEnc)) }
+// DandanAppID 弹弹play 官方 AppId（用户设置优先，其次可选编译期注入）。
+func DandanAppID() string {
+	runtimeMu.RLock()
+	uid := userDandanAppID
+	runtimeMu.RUnlock()
+	if uid != "" {
+		return uid
+	}
+	return strings.TrimSpace(dandanAppID)
+}
+
+// DandanAppSecret 弹弹play 官方 AppSecret（用户设置优先，其次可选编译期密文注入；多串换行取第一串）。
+func DandanAppSecret() string {
+	runtimeMu.RLock()
+	usec := userDandanAppSecret
+	runtimeMu.RUnlock()
+	if usec != "" {
+		return firstSecret(usec)
+	}
+	return firstSecret(decrypt(dandanSecretEnc))
+}
 
 // DandanCreds 凭据齐备则返回 (appID, secret, true)。
+// 若用户仅填写了 AppId 或 AppSecret 其中一项，绝不与编译期另一半混拼，直接判未就绪。
 func DandanCreds() (string, string, bool) {
-	id, sec := DandanAppID(), DandanAppSecret()
+	runtimeMu.RLock()
+	uid, usec := userDandanAppID, userDandanAppSecret
+	runtimeMu.RUnlock()
+	if uid != "" || usec != "" {
+		sec := firstSecret(usec)
+		if uid == "" || sec == "" {
+			return "", "", false
+		}
+		return uid, sec, true
+	}
+	id, sec := strings.TrimSpace(dandanAppID), firstSecret(decrypt(dandanSecretEnc))
 	if id == "" || sec == "" {
 		return "", "", false
 	}
 	return id, sec, true
 }
 
-// DandanConfigured 这个构建带没带弹弹Play 凭据。
+// DandanConfigured 当前是否已配置可用的弹弹play 官方凭据。
 func DandanConfigured() bool { _, _, ok := DandanCreds(); return ok }
 
 // RegisterAPIKeysChangedHook 注册 API Key 变更回调（用于失效外部评分/TMDB 负缓存，避免循环依赖）。

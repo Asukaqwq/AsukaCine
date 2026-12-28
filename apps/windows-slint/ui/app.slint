@@ -661,7 +661,10 @@ export component MainWindow inherits Window {
     in-out property <bool> pref-danmaku-merge: true;
     in-out property <bool> pref-danmaku-bold: true;
     in-out property <bool> pref-danmaku-heatmap: true;
+    in-out property <bool> pref-danmaku-official-ready: false;
     in-out property <string> pref-danmaku-official-note: "";
+    in-out property <string> pref-dandanplay-app-id: "";
+    in-out property <string> pref-dandanplay-app-secret: "";
     in-out property <[DanmakuSourceRow]> pref-danmaku-sources;
     in-out property <string> pref-danmaku-blockwords: "";
     in-out property <string> pref-danmaku-cache-size: "0 MB";
@@ -1033,6 +1036,7 @@ export component MainWindow inherits Window {
     callback fix-desktop-shortcut();
     callback save-actor-avatar-source(string);
     callback save-metadata-api-keys(string, string);
+    callback save-dandanplay-creds(string, string);
     callback set-api-scope-mode(string);
     callback toggle-api-server(string, bool);
     callback save-update-settings(string, bool, string);
@@ -1805,7 +1809,10 @@ export component MainWindow inherits Window {
                 danmaku-merge: root.pref-danmaku-merge;
                 danmaku-bold: root.pref-danmaku-bold;
                 danmaku-heatmap: root.pref-danmaku-heatmap;
+                danmaku-official-ready: root.pref-danmaku-official-ready;
                 danmaku-official-note: root.pref-danmaku-official-note;
+                dandanplay-app-id <=> root.pref-dandanplay-app-id;
+                dandanplay-app-secret <=> root.pref-dandanplay-app-secret;
                 danmaku-sources: root.pref-danmaku-sources;
                 danmaku-blockwords <=> root.pref-danmaku-blockwords;
                 danmaku-cache-size: root.pref-danmaku-cache-size;
@@ -1919,6 +1926,7 @@ export component MainWindow inherits Window {
                 fix-desktop-shortcut => { root.fix-desktop-shortcut(); }
                 save-actor-avatar-source(v) => { root.save-actor-avatar-source(v); }
                 save-metadata-api-keys(t, m) => { root.save-metadata-api-keys(t, m); }
+                save-dandanplay-creds(id, sec) => { root.save-dandanplay-creds(id, sec); }
                 set-api-scope-mode(mode) => { root.set-api-scope-mode(mode); }
                 toggle-api-server(srv, en) => { root.toggle-api-server(srv, en); }
                 save-update-settings(c, a, p) => { root.save-update-settings(c, a, p); }

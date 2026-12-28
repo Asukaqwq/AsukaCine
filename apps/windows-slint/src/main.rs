@@ -2132,6 +2132,12 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
+        main_ui.on_save_dandanplay_creds(move |id, sec| {
+            settings::save_dandanplay_creds(&c, id.into(), sec.into());
+        });
+    }
+    {
+        let c = ctx.clone();
         main_ui.on_set_api_scope_mode(move |mode| {
             settings::set_api_scope_mode(&c, mode.into());
         });
