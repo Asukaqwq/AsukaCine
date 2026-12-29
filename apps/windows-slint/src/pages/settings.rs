@@ -2512,7 +2512,7 @@ pub fn refresh_api_server_scope(ctx: &AppCtx) {
                     continue;
                 }
                 let kind = str_field(a, "source_kind").to_ascii_lowercase();
-                if !kind.is_empty() && kind != "emby" && kind != "uhd" {
+                if !kind.is_empty() && kind != "emby" {
                     continue;
                 }
                 let srv = norm_server_key(&str_field(a, "server"));

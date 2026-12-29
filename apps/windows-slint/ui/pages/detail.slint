@@ -1062,7 +1062,6 @@ export component DetailPage inherits Rectangle {
     in-out property <bool> dl-modal-open: false;
     in property <[DownloadPickEpisodeData]> dl-episodes;
     in property <int> dl-selected-count: 0;
-    in property <bool> is-uhd: false;
     in property <bool> external-player-default: false;
     in property <string> external-player-path: "";
     in property <string> external-player-name: "";
@@ -1126,7 +1125,6 @@ export component DetailPage inherits Rectangle {
     callback dl-confirm-selected();
     callback dl-download-all();
     callback open-trailer(string);
-    callback start-watch-party();
     callback block-item();
     callback refresh-metadata();
     callback open-person(string, string);
@@ -1630,17 +1628,6 @@ export component DetailPage inherits Rectangle {
                                         root.play-menu-open = false;
                                         root.tracks-open = !root.tracks-open;
                                     }
-                                }
-                            }
-
-                            if root.is-uhd && root.item-type != "BoxSet": VerticalLayout {
-                                alignment: center;
-                                RectActionButton {
-                                    label: "同看";
-                                    on-hero: root.has-backdrop;
-                                    on-dark: root.hero-on-dark;
-                                    btn-height: 38px;
-                                    clicked => { root.start-watch-party(); }
                                 }
                             }
                         }

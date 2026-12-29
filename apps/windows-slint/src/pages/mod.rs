@@ -5,11 +5,9 @@ pub mod favorites;
 pub mod home;
 pub mod library;
 pub mod player;
-pub mod plugins;
 pub mod search;
 pub mod servers;
 pub mod settings;
-pub mod uhd;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -119,7 +117,6 @@ impl AppCtx {
 
     pub fn set_session(&self, s: Option<Session>) {
         let has = s.is_some();
-        let is_uhd = s.as_ref().map(|x| x.is_uhd()).unwrap_or(false);
         let is_file_browse = s.as_ref().map(|x| x.is_file_browse()).unwrap_or(false);
         let name = s
             .as_ref()
@@ -146,7 +143,6 @@ impl AppCtx {
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_has_server(has);
-                ui.set_is_uhd_server(is_uhd);
                 ui.set_is_file_browse(is_file_browse);
                 ui.set_server_name(name.into());
             }

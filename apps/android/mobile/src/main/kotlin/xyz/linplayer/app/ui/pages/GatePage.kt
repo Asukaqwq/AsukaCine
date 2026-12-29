@@ -134,9 +134,6 @@ fun GatePage(onDone: suspend () -> Unit, embedded: Boolean = false) {
         }
     }
     var flow by remember { mutableStateOf<Map<String, String>?>(null) }
-    LaunchedEffect(Unit) {
-        pluginForms = runCatching { app.call("source.formSchema") }.getOrNull().arr().mapNotNull { it.obj() }.filter { it.str("kind") == "plugin" }
-    }
 
     // 打开就把光标放进第一个要填的框:这一屏只有一件事可做,
     // 还要用户先点一下输入框,那一下点击是白让人做的

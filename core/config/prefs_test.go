@@ -33,7 +33,7 @@ func TestParsePrefs缺字段要拿到默认值不是零值(t *testing.T) {
 		{"hwdec", p.Hwdec == "auto-safe", p.Hwdec},
 		{"default_speed", p.DefaultSpeed == 1.0, p.DefaultSpeed},
 		{"prefetch_threads", p.PrefetchThreads == 3, p.PrefetchThreads},
-		{"prefetch_cache_bytes", p.PrefetchCacheBytes == 512*1024*1024, p.PrefetchCacheBytes},
+		{"prefetch_cache_bytes", p.PrefetchCacheBytes == 128*1024*1024, p.PrefetchCacheBytes},
 		{"preload_head_mb", p.PreloadHeadMB == 32, p.PreloadHeadMB},
 		{"detail_blur", p.DetailBlur == 40, p.DetailBlur},
 		{"update_channel", p.UpdateChannel == "stable", p.UpdateChannel},

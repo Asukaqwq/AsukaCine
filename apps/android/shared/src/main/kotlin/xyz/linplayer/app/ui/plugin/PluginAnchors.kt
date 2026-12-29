@@ -83,22 +83,8 @@ val LocalAnchors = staticCompositionLocalOf { AnchorScope() }
  * 只拉**一次**、不按锚点逐个问:一页七个锚点等于七次跨语言调用,而返回的是同一张表。
  */
 @Composable
-fun rememberAnchorScope(names: List<String>, props: Map<String, Any?>): AnchorScope {
-    val app = LocalApp.current
-    var rows by remember { mutableStateOf<List<AnchorEntry>>(emptyList()) }
-    LaunchedEffect(Unit) {
-        val r = runCatching { app.call("plugin.anchors") }.getOrNull().arr()
-        rows = r.mapNotNull { e ->
-            val o = e.obj() ?: return@mapNotNull null
-            AnchorEntry(
-                o.str("plugin_id") ?: return@mapNotNull null, o.str("name") ?: "",
-                o.str("anchor") ?: return@mapNotNull null, o.str("mode") ?: "after",
-                o.str("block") ?: return@mapNotNull null,
-            )
-        }.filter { it.anchor in names }
-    }
-    return remember(rows, props) { AnchorScope(rows.groupBy { it.anchor }, props) }
-}
+fun rememberAnchorScope(names: List<String>, props: Map<String, Any?>): AnchorScope =
+    remember(props) { AnchorScope(emptyMap(), props) }
 
 /**
  * 一个锚点位。[official] 是官方本来画的那一块。

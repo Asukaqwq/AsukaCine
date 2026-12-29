@@ -48,44 +48,7 @@ val canBlurWallpaper: Boolean = android.os.Build.VERSION.SDK_INT >= 31
  */
 @Composable
 fun WallpaperLayer() {
-    val app = LocalApp.current
-    val core = app.core
-
-    // `load: startup` 之外的壁纸插件从不主动 set,不问它一次就永远画不出来。
-    // 问不到就退回主题自带的那张(D441:主题的是默认,壁纸插件覆盖它)
-    LaunchedEffect(Unit) {
-        val w = runCatching { app.call("plugin.initialWallpaper") }.getOrNull().obj()
-        Wallpaper.set(w ?: xyz.linplayer.app.ui.theme.PluginTheme.wallpaper)
-    }
-    LaunchedEffect(Unit) {
-        core.events.collect { if (it.name == "plugin.wallpaper") Wallpaper.set(it.data.obj()) }
-    }
-
-    val w = Wallpaper.content ?: return
-    val blur = if (canBlurWallpaper) UiPrefs.wallBlur.value else 0f
-    val dim = UiPrefs.wallDim.value
-
-    /* 压暗做成**调淡**而不是另盖一层黑幕:黑幕是壁纸层里的第二个兄弟,
-       而模糊只作用在第一个 —— 两者叠在一起时边缘会露出一圈没糊到的黑边。 */
-    Box(
-        Modifier.fillMaxSize()
-            .let { if (blur > 0f) it.blur(MaxBlur * blur) else it }
-            .alpha(1f - dim)
-    ) {
-        when (val kind = w.str("kind")) {
-            "image" -> ImageWall(w)
-            "canvas" -> PluginSurface(
-                plugin = w.str("plugin").orEmpty(), target = w.str("block").orEmpty(),
-                kind = "block", modifier = Modifier.fillMaxSize(), claimInitialFocus = false,
-            )
-            /* 播放页上**整层卸掉**,不只是暂停:两个非 overlay 的 SurfaceView 谁在上面
-               是未定的,留着的表现是正片「有声音没画面」—— 而那一眼看着像播放坏了。 */
-            "video" -> if (WallpaperGate.inPlayer) Unit else VideoWall(w)
-            // 着色器壁纸这一端还没做:安卓上要另起一条 GL 通道,而那件事还没有地基
-            "shader" -> Logs.w(TAG, "着色器壁纸安卓端还没做,这一张不画(${w.str("file")})")
-            else -> Logs.w(TAG, "认不出来的壁纸类型:$kind")
-        }
-    }
+    // 插件壁纸已精简移除，避免每次启动轮询 plugin.initialWallpaper 与常驻事件监听协程
 }
 
 @Composable

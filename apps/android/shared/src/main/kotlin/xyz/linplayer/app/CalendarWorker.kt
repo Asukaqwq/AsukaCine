@@ -67,5 +67,10 @@ class CalendarWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             val req = PeriodicWorkRequestBuilder<CalendarWorker>(1, TimeUnit.HOURS).build()
             WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("calendar-due", ExistingPeriodicWorkPolicy.KEEP, req)
         }
+
+        /** 取消旧版本遗留的每小时周期唤醒任务，避免后台空转耗电。 */
+        fun cancel(ctx: Context) {
+            runCatching { WorkManager.getInstance(ctx).cancelUniqueWork("calendar-due") }
+        }
     }
 }

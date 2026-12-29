@@ -48,32 +48,7 @@ class SectionsOf(
  * 页末尾 —— 官方各面板没有把自己内部的节登记出来,按子节插会插到一个不存在的位置上。
  */
 @Composable
-fun rememberSettingsSections(page: String): SectionsOf {
-    val app = LocalApp.current
-    var out by remember(page) { mutableStateOf(SectionsOf()) }
-    LaunchedEffect(page) {
-        val all = runCatching { app.call("plugin.settingsSections") }.getOrNull().arr()
-            .mapNotNull { e ->
-                val o = e.obj() ?: return@mapNotNull null
-                PluginSettingsSection(
-                    o.str("plugin_id") ?: return@mapNotNull null, o.str("name") ?: "",
-                    o.str("anchor") ?: return@mapNotNull null, o.str("title") ?: "",
-                    o["settings"].arr().mapNotNull { it.obj() }, o.str("block") ?: "",
-                )
-            }
-        all.filter { denied(it.anchor) }.groupBy { it.anchor }
-            .forEach { (a, rows) -> logDenied(a, rows.size) }
-        val mine = all.filter { !denied(it.anchor) && (it.anchor == page || it.anchor.startsWith("$page.")) }
-        // 值只有 plugin.detail 给(核心层没有单独的 getSettings),每个插件问一次
-        val vals = mine.map { it.pluginId }.distinct().mapNotNull { id ->
-            val v = runCatching { app.call("plugin.detail", args("id" to id)) }.getOrNull()
-                .obj()?.get("values").obj() ?: return@mapNotNull null
-            id to v
-        }.toMap()
-        out = SectionsOf(mine, vals)
-    }
-    return out
-}
+fun rememberSettingsSections(page: String): SectionsOf = remember(page) { SectionsOf() }
 
 /** 这一节里某个 key 的当前值;插件没存过就用声明里的默认值。 */
 fun SectionsOf.valueOf(s: PluginSettingsSection, item: JsonObject): JsonElement? =
@@ -90,14 +65,4 @@ fun SectionBlock(s: PluginSettingsSection, modifier: Modifier = Modifier) {
 
 /** 手机端:声明式设置项复用插件详情页那一份 [xyz.linplayer.app.ui.pages.SettingRow]。 */
 @Composable
-fun PhonePluginSections(page: String) {
-    val app = LocalApp.current
-    val data = rememberSettingsSections(page)
-    data.sections.forEach { s ->
-        Column {
-            H2(s.heading(), Modifier.padding(Sp.x16))
-            if (s.block.isNotEmpty()) SectionBlock(s, Modifier.padding(horizontal = Sp.x16))
-            s.settings.forEach { item -> SettingRow(app, s.pluginId, item, data.valueOf(s, item)) }
-        }
-    }
-}
+fun PhonePluginSections(page: String) {}

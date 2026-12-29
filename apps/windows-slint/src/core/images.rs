@@ -24,9 +24,9 @@ pub fn set_display_scale(scale: f32) {
 fn display_scale() -> f32 {
     (DISPLAY_SCALE_X100.load(AtomicOrdering::Relaxed) as f32 / 100.0).clamp(1.0, 3.0)
 }
-const CACHE_MAX: usize = 720;
-/// 内存已解码 RGBA 纹理总字节上限（200 MB），与张数上限双重控内存。
-const CACHE_MAX_BYTES: usize = 200 * 1024 * 1024;
+const CACHE_MAX: usize = 480;
+/// 内存已解码 RGBA 纹理总字节上限（112 MB），配合 Go 核心 32 MB L1 缓冲与切后台释放控峰值内存。
+const CACHE_MAX_BYTES: usize = 112 * 1024 * 1024;
 const NEG_CACHE_TTL: Duration = Duration::from_secs(300);
 
 /// 固定并发工作线程数：既保证前面先加载完再加载后面、快速铺满首屏封面，又避免无上限爆发触发服务端风控。

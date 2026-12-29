@@ -88,43 +88,16 @@ open class MainActivity : ComponentActivity() {
 
         xyz.linplayer.app.data.UiPrefs.load(this)
 
-        /* 插件主题(SPEC 11.4)。**必须在 setContent 之前** —— 组合完再改 token,
-           已经画出来的那一屏拿的还是官方值,表现是「换了主题要重启两次」。
-           快路径：若本地已确认使用官方主题（hasPluginThemeHint == false），跳过主线程阻塞 IPC，
-           首帧后再异步校对一次。 */
-        val themePlatform = if (isTvMode) "android_tv" else "android"
-        val needSyncPluginTheme = xyz.linplayer.app.data.UiPrefs.hasPluginThemeHint != false || SelfCheck.devPlugin != null
-        if (needSyncPluginTheme) {
-            xyz.linplayer.app.ui.theme.PluginTheme.loadAtStartup(app.core, themePlatform)?.let { active ->
-                xyz.linplayer.app.data.UiPrefs.setHasPluginThemeHint(this, active)
-            }
-        }
-
         setContent {
             LpTheme(darkOverride = when (xyz.linplayer.app.data.UiPrefs.theme.value) {
-                // 只给一种明暗的主题,系统切到另一种也保持它(D70)
-                "dark" -> true; "light" -> false; else -> xyz.linplayer.app.ui.theme.PluginTheme.forcedDark
+                "dark" -> true; "light" -> false; else -> null
             }) {
-                // 主题与「减少动态效果」报给插件宿主。挂在主题里面:切深浅色时这里会重组,
-                // 报的就是切完之后那一套(D558)
-                xyz.linplayer.app.plugin.ReportPluginEnv(app)
                 RootContent(app)
             }
         }
 
-        if (!needSyncPluginTheme) {
-            lifecycleScope.launch {
-                xyz.linplayer.app.ui.theme.PluginTheme.queryHasActiveTheme(app.core, themePlatform)?.let { active ->
-                    if (active != xyz.linplayer.app.data.UiPrefs.hasPluginThemeHint) {
-                        xyz.linplayer.app.data.UiPrefs.setHasPluginThemeHint(this@MainActivity, active)
-                    }
-                }
-            }
-        }
-
-        // 插件要壳做的事(WebView / jar spider),见 plugin/PluginShell
-        xyz.linplayer.app.plugin.PluginShell.start(this, app, lifecycleScope)
-        CalendarWorker.schedule(this)
+        // 追剧日历已精简移除，主动注销旧版遗留的每小时 WorkManager 后台唤醒以降低功耗
+        CalendarWorker.cancel(this)
 
         // 深链交给核心层解析,**UI 不自己解析 URL**(SPEC §8.5)
         lifecycleScope.launch {

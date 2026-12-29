@@ -47,20 +47,12 @@ object PluginTakeovers {
     }
 }
 
-/** 根组合里挂一次:接管表要在第一页画出来之前到位。 */
+/** 根组合里挂一次:插件系统已精简移除，保持零开销空实现。 */
 @Composable
-fun LoadTakeovers() {
-    val app = LocalApp.current
-    LaunchedEffect(Unit) { PluginTakeovers.load(app) }
-}
+fun LoadTakeovers() {}
 
-/** 这一页被接管了就画插件那一版,否则画官方的。 */
+/** 直接渲染官方页面，避免多余插件 IPC。 */
 @Composable
 fun Takeover(route: String, official: @Composable () -> Unit) {
-    val t = PluginTakeovers[route]
-    if (t == null) {
-        official()
-        return
-    }
-    PluginSurface(t.first, t.second, "page", modifier = Modifier.fillMaxSize())
+    official()
 }

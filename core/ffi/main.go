@@ -16,7 +16,6 @@ package main
 import "C"
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -31,14 +30,12 @@ import (
 	"linplayer/core/bus"
 	"linplayer/core/commands"
 	"linplayer/core/config"
-	"linplayer/core/datasource"
 	"linplayer/core/download"
 	"linplayer/core/httpx"
 	"linplayer/core/imgcache"
 	"linplayer/core/net/localserve"
 	"linplayer/core/paths"
 	"linplayer/core/player"
-	"linplayer/core/plugin"
 	"linplayer/core/secrets"
 	"linplayer/core/system"
 )
@@ -145,8 +142,23 @@ func lp_init(configJSON *C.char) (ret C.int32_t) {
 		//   迁移随后看见目标已存在就跳过 → 旧根里的账号 / token 永远搬不过来。
 		//   顺序错了不报错,只是用户升级后「服务器全没了」(SPEC §16.1)。
 		paths.SetRoot(hostCfg.DataDir)
-		if strings.HasPrefix(strings.ToLower(hostCfg.Platform), "android") {
-			imgcache.SetMemLimit(48 * 1024 * 1024)
+		// 按平台精细化管控 Go 运行时堆上限、GC 比例与图片 L1 内存缓存（4GB 磁盘 L2 缓存保持不变）：
+		// - Android：防止与 JVM/Coil + libmpv 叠加触发系统 LMK
+		// - Windows 独立播放窗：只需轻量缩略图缓冲，把内存留给解码/补帧
+		// - Windows 主窗：Rust 侧已有独立解码像素缓存，Go 侧保留 32 MiB 热缓冲消除重复驻留
+		switch {
+		case strings.HasPrefix(strings.ToLower(hostCfg.Platform), "android"):
+			debug.SetGCPercent(50)
+			debug.SetMemoryLimit(80 << 20)
+			imgcache.SetMemLimit(24 * 1024 * 1024)
+		case hostCfg.PlayerOnly:
+			debug.SetGCPercent(50)
+			debug.SetMemoryLimit(128 << 20)
+			imgcache.SetMemLimit(16 * 1024 * 1024)
+		default:
+			debug.SetGCPercent(60)
+			debug.SetMemoryLimit(192 << 20)
+			imgcache.SetMemLimit(32 * 1024 * 1024)
 		}
 		if hostCfg.Version != "" {
 			system.Version = hostCfg.Version
@@ -229,14 +241,6 @@ func lp_init(configJSON *C.char) (ret C.int32_t) {
 		localserve.SetActorAvatarSourceDefault(bootPrefs.ActorAvatarSource)
 		secrets.SetRuntimeAPIKeys(bootPrefs.TMDBAPIKey, bootPrefs.MDBListAPIKey)
 		secrets.SetRuntimeDandanCreds(bootPrefs.DandanAppID, bootPrefs.DandanAppSecret)
-
-		/* ★ 插件宿主排在 config.Load 之后:数据源是账号表里的行,startup 插件一加载就可能读写它们。
-		   Wire 要在 Start 之前:startup 插件加载时就要拿到数据源回调。 */
-		ph := plugin.Default()
-		datasource.Wire(ph)
-		localserve.PluginAssetDir = ph.PkgDir
-		ph.Start(hostCfg.Platform, system.Version)
-		go ph.AutoUpdateOnStart(context.Background())
 
 		/* 快捷方式体检。**必须排在 config.Load 之后**:它要往配置里记一句
 		   「exe 现在在哪」,而 Load 之前 Current() 回的是空配置 ——
@@ -322,8 +326,6 @@ func lp_shutdown() {
 	   没记进索引的长度上 —— 下次启动按文件实际大小恢复所以不会坏,但索引里的进度
 	   明显偏小,用户看到的是「上次明明下了一半,怎么回到 10% 了」。 */
 	download.Close()
-	// 插件 KV 在运行时内存里批量落盘,退出时不卸下运行时就丢最后半秒的写入
-	plugin.Default().Shutdown()
 	// ★ 停在 bus.Shutdown 之前:队列一发 EOF 消费者就走了,再有日志也没人收。
 	localServerMu.Lock()
 	localServerClosed = true

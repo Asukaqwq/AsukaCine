@@ -31,23 +31,7 @@ data class PlayerSurfaceInfo(
  * 没有 id 也没有 interactive;而且「停用了插件覆盖层还在」这种错自己扫 manifest 必踩。
  */
 @Composable
-fun rememberPlayerSurfaces(kind: String): List<PlayerSurfaceInfo> {
-    val app = LocalApp.current
-    var rows by remember(kind) { mutableStateOf(emptyList<PlayerSurfaceInfo>()) }
-    LaunchedEffect(kind) {
-        rows = runCatching { app.call("plugin.playerSurfaces", args("kind" to kind)) }
-            .onFailure { Logs.w("播放页", "插件${if (kind == "panel") "侧栏页" else "覆盖层"}表拉不到,这一场不挂:${it.message}") }
-            .getOrNull().arr().mapNotNull { e ->
-                val o = e.obj() ?: return@mapNotNull null
-                PlayerSurfaceInfo(
-                    o.str("plugin_id") ?: return@mapNotNull null,
-                    o.str("id") ?: return@mapNotNull null,
-                    o.str("title") ?: "", o.str("icon") ?: "", o.bool("interactive"),
-                )
-            }
-    }
-    return rows
-}
+fun rememberPlayerSurfaces(kind: String): List<PlayerSurfaceInfo> = emptyList()
 
 /**
  * 铺满播放区的一批覆盖层。调用方按 [interactive] 分两处挂,靠**叠放次序**保证穿透:

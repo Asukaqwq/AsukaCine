@@ -92,11 +92,7 @@ fun HomePage() {
     var reload by remember { mutableIntStateOf(0) }
     /* 插件声明的首页栏目(SPEC 6.1,D303)。桌面和手机 2026-09-21 接通,TV 这一端当时没做
        —— 官方那几行是按 Emby 的 Item 写的,插件给的是数据源形状的 JSON,得另走一条。 */
-    var pluginSections by keepState<List<JsonObject>>("tv.home.plugins") { emptyList() }
-    LaunchedEffect(reload) {
-        pluginSections = runCatching { app.call("plugin.homeSections") }.getOrNull().arr().mapNotNull { it.obj() }
-            .filter { !it.str("id").isNullOrEmpty() && !it.str("plugin_id").isNullOrEmpty() }
-    }
+    val pluginSections = emptyList<JsonObject>()
 
     /* 回来时后台静默刷新:结果回来才替换,**一次拉取失败不把手里已有的冲掉**。 */
     fun <T> keep(old: Block<T>, new: Block<T>) = if (new is Block.Fail && old is Block.Ok) old else new

@@ -24,9 +24,6 @@ pub fn detect_server_brand(
     plugin_server_type: &str,
 ) -> &'static str {
     let kind = source_kind.trim().to_ascii_lowercase();
-    if kind == "uhd" {
-        return "uhd";
-    }
     if kind == "quark" {
         return "quark";
     }
@@ -231,7 +228,7 @@ fn refresh_accounts_inner(ctx: &AppCtx, allow_auto_nav: bool) {
             .map(|a| (a.server.clone(), a.icon_url.clone(), a.active))
             .collect();
 
-        let is_active_file_browse = active_kind != "emby" && active_kind != "uhd";
+        let is_active_file_browse = active_kind != "emby";
         let mut active_session: Option<Session> = if is_active_file_browse {
             active_acc.as_ref().map(|a| Session {
                 server: a.server.clone(),
@@ -372,132 +369,6 @@ pub fn probe_all_accounts(ctx: &AppCtx) {
     });
 }
 
-pub fn add_uhd_server(ctx: &AppCtx, name: String, url: String, user: String, pass: String) {
-    let ctx = ctx.clone();
-    let ui_weak = ctx.ui.clone();
-    let _ = slint::invoke_from_event_loop(move || {
-        if let Some(ui) = ui_weak.upgrade() {
-            ui.set_servers_busy(true);
-            ui.set_servers_status("正在登录 UHD 并拉取播放线路...".into());
-        }
-    });
-
-    std::thread::spawn(move || {
-        let server = url.trim().trim_end_matches('/').to_string();
-        let res = ctx.core.uhd_login(json!({
-            "server": server,
-            "username": user.trim(),
-            "password": pass,
-            "name": name.trim(),
-        }));
-
-        let ui_weak = ctx.ui.clone();
-        match res {
-            Ok(data) => {
-                let lc = data.get("line_count").and_then(Value::as_i64).unwrap_or(0);
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_weak.upgrade() {
-                        ui.set_servers_busy(false);
-                        ui.set_servers_status("".into());
-                    }
-                });
-                let tip = if lc > 0 {
-                    format!("UHD 登录成功，已自动同步 {lc} 条播放线路")
-                } else {
-                    "UHD 登录成功，正在载入媒体库".to_string()
-                };
-                ctx.toast(tip, false);
-                refresh_accounts(&ctx);
-                ctx.navigate("home");
-            }
-            Err(e) => {
-                let msg = e.advice();
-                let msg2 = msg.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_weak.upgrade() {
-                        ui.set_servers_busy(false);
-                        ui.set_servers_status(msg.into());
-                    }
-                });
-                ctx.toast(msg2, true);
-            }
-        }
-    });
-}
-
-pub fn add_uhd_code(ctx: &AppCtx, name: String, url: String, code: String) {
-    let ctx = ctx.clone();
-    let ui_weak = ctx.ui.clone();
-    let _ = slint::invoke_from_event_loop(move || {
-        if let Some(ui) = ui_weak.upgrade() {
-            ui.set_servers_busy(true);
-            ui.set_servers_status("正在使用 8 位登录码换取 UHD 会话...".into());
-        }
-    });
-
-    std::thread::spawn(move || {
-        let server = url.trim().trim_end_matches('/').to_string();
-        let res = ctx.core.uhd_login_code(json!({
-            "server": server,
-            "code": code.trim(),
-            "name": name.trim(),
-        }));
-
-        let ui_weak = ctx.ui.clone();
-        match res {
-            Ok(data) => {
-                let lc = data.get("line_count").and_then(Value::as_i64).unwrap_or(0);
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_weak.upgrade() {
-                        ui.set_servers_busy(false);
-                        ui.set_servers_status("".into());
-                    }
-                });
-                let tip = if lc > 0 {
-                    format!("UHD 登录成功，已自动同步 {lc} 条播放线路")
-                } else {
-                    "UHD 登录成功，正在载入媒体库".to_string()
-                };
-                ctx.toast(tip, false);
-                refresh_accounts(&ctx);
-                ctx.navigate("home");
-            }
-            Err(e) => {
-                let msg = e.advice();
-                let msg2 = msg.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_weak.upgrade() {
-                        ui.set_servers_busy(false);
-                        ui.set_servers_status(msg.into());
-                    }
-                });
-                ctx.toast(msg2, true);
-            }
-        }
-    });
-}
-
-pub fn open_uhd_authorize(ctx: &AppCtx, url: String) {
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        let server = url.trim().trim_end_matches('/').to_string();
-        match ctx.core.uhd_build_authorize_url(json!({
-            "server": server,
-            "callback": "uhdnow://linplayer/auth",
-            "client": "LinPlayer",
-        })) {
-            Ok(v) => {
-                let auth_url = str_field(&v, "url");
-                if !auth_url.is_empty() {
-                    win_chrome::open_external(&auth_url);
-                    ctx.toast("已打开浏览器授权页，完成后请将 8 位登录码粘贴到输入框", false);
-                }
-            }
-            Err(e) => ctx.toast(e.advice(), true),
-        }
-    });
-}
-
 pub fn add_server(ctx: &AppCtx, name: String, url: String, user: String, pass: String) {
     let ctx = ctx.clone();
     let ui_weak = ctx.ui.clone();
@@ -561,7 +432,7 @@ pub fn select_server(ctx: &AppCtx, server_id: String) {
             let is_fb = accounts
                 .iter()
                 .find(|a| a.active)
-                .map(|a| a.source_kind != "emby" && a.source_kind != "uhd")
+                .map(|a| a.source_kind != "emby")
                 .unwrap_or(false);
             refresh_accounts(&ctx);
             if is_fb {
@@ -1393,10 +1264,6 @@ mod tests {
         assert_eq!(
             detect_server_brand("飞牛影视", "", "http://192.168.1.8:8005", "emby", ""),
             "fnos"
-        );
-        assert_eq!(
-            detect_server_brand("任意服", "", "https://uhd.example.com", "uhd", ""),
-            "uhd"
         );
         assert_eq!(
             detect_server_brand("夸克网盘", "", "Quark", "quark", ""),

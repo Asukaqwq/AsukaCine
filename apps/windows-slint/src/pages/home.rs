@@ -125,8 +125,6 @@ fn parse_hero_slides(raw: &Value, sess: &Session) -> Vec<HeroSlideDto> {
         };
         let logo_url = if !direct_logo.is_empty() {
             direct_logo
-        } else if sess.is_uhd() {
-            String::new()
         } else {
             images::emby_image_url(&sess.server, &id, "Logo")
         };
@@ -314,8 +312,6 @@ fn apply_views_to_ui(
         let primary_tag = str_field(view, "primary_tag");
         let cover_url = if !direct_cover.is_empty() {
             direct_cover
-        } else if sess.is_uhd() {
-            String::new()
         } else {
             images::emby_image_url_with_tag(&sess.server, &vid, "Primary", &primary_tag)
         };

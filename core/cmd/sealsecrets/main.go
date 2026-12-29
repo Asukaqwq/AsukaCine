@@ -76,7 +76,5 @@ func main() {
 	addTo("linplayer/core/net/cf", "defaultTestURL", strings.TrimSpace(os.Getenv("LP_CF_TEST_URL")))
 	// ★ 追剧日历:Bangumi OAuth 回调地址按需注入。
 	addTo("linplayer/core/sync", "bangumiRedirectURI", strings.TrimSpace(os.Getenv("LP_BANGUMI_REDIRECT_URI")))
-	// ★ 官方插件市场的 index.json 地址(D118)。不注入 = 这个构建只有用户自己订阅的仓库。
-	addTo("linplayer/core/plugin", "officialMarket", strings.TrimSpace(os.Getenv("LP_PLUGIN_MARKET_URL")))
 	fmt.Print(strings.Join(parts, " "))
 }

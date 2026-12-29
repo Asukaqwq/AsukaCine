@@ -987,7 +987,7 @@ export component LucianCommandKButton inherits Rectangle {
     }
 }
 
-// ── 影视服务器品牌图标（极空间 / Emby / Jellyfin / Plex / 飞牛 / UHD / 用户上传自定义图） ─
+// ── 影视服务器品牌图标（极空间 / Emby / Jellyfin / Plex / 飞牛 / 夸克 / 用户上传自定义图） ─
 export component ServerBrandIcon inherits Rectangle {
     in property <string> brand: "emby";
     in property <image> custom-icon;
@@ -1047,12 +1047,6 @@ export component ServerBrandIcon inherits Rectangle {
             height: 100%;
         }
 
-        if !root.has-custom-icon && root.brand == "uhd": Image {
-            source: @image-url("icons/brand-uhd.svg");
-            width: 100%;
-            height: 100%;
-        }
-
         if !root.has-custom-icon && root.brand == "quark": Image {
             source: @image-url("icons/brand-quark.png");
             width: 100%;
@@ -1060,7 +1054,7 @@ export component ServerBrandIcon inherits Rectangle {
             image-fit: contain;
         }
 
-        if !root.has-custom-icon && root.brand != "zspace" && root.brand != "emby" && root.brand != "jellyfin" && root.brand != "plex" && root.brand != "fnos" && root.brand != "uhd" && root.brand != "quark": Image {
+        if !root.has-custom-icon && root.brand != "zspace" && root.brand != "emby" && root.brand != "jellyfin" && root.brand != "plex" && root.brand != "fnos" && root.brand != "quark": Image {
             source: @image-url("icons/server.svg");
             width: root.icon-size * 0.84;
             height: root.icon-size * 0.84;

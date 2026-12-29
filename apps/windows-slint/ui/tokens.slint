@@ -153,7 +153,7 @@ export struct ServerItemData {
     username: string,
     remark: string,
     source-kind: string,
-    brand: string,       // "zspace" | "emby" | "jellyfin" | "plex" | "fnos" | "uhd" | "generic"
+    brand: string,       // "zspace" | "emby" | "jellyfin" | "plex" | "fnos" | "quark" | "generic"
     line-count: int,
     allow-insecure-tls: bool,
     status: string,      // "unknown" | "up" | "down"
@@ -420,58 +420,6 @@ export struct BlockedItemRow {
     kind: string,
 }
 
-// ── 插件系统结构 ─────────────────────────────────────────────────────
-export struct PluginItemData {
-    id: string,
-    name: string,
-    version: string,
-    description: string,
-    enabled: bool,
-    has-update: bool,
-    latest-version: string,
-    locked: bool,
-    pending-uninstall: bool,
-    error-text: string,
-}
-
-export struct PluginMarketItem {
-    id: string,
-    repo: string,
-    name: string,
-    version: string,
-    author: string,
-    description: string,
-    installed: bool,
-}
-
-export struct PluginRepoItem {
-    url: string,
-    name: string,
-    count: int,
-}
-
-export struct PluginTakeoverSlot {
-    slot: string,
-    label: string,
-    plugin-id: string,
-    plugin-name: string,
-}
-
-export struct PluginSettingField {
-    key: string,
-    label: string,
-    kind: string,       // "text" | "bool" | "number"
-    value-text: string,
-    value-bool: bool,
-}
-
-export struct PluginSurfaceNode {
-    kind: string,       // "text" | "heading" | "button" | "card"
-    title: string,
-    subtitle: string,
-    action: string,
-}
-
 // ── 播放页与 OSD 结构 ────────────────────────────────────────────────
 export struct TrackItemData {
     id: string,
@@ -513,33 +461,6 @@ export struct ContextMenuAction {
     label: string,
     danger: bool,
     separator-before: bool,
-}
-
-// ── UHD 专属数据模型 ─────────────────────────────────────────────────
-export struct UhdLibraryItem {
-    id: string,
-    name: string,
-    media-type: string,
-    kind: string,
-    visible: bool,
-}
-
-export struct UhdSpeedLineItem {
-    id: string,
-    name: string,
-    url: string,
-    description: string,
-    active: bool,
-    result-text: string,
-    testing: bool,
-}
-
-export struct UhdWatchPartyMemberItem {
-    user-id: string,
-    name: string,
-    online: bool,
-    status: string,
-    is-host: bool,
 }
 
 // ── 网盘 / 文件浏览源数据模型 ────────────────────────────────────────

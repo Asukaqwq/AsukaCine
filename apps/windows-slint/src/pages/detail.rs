@@ -861,9 +861,6 @@ fn open_internal(
         let direct_poster_url = str_field(&d, "poster_url");
         let direct_backdrop_url = str_field(&d, "backdrop_url");
         let direct_logo_url = str_field(&d, "logo_url");
-        let uhd_resume_id = str_field(&d, "resume_item_id");
-        let uhd_next_id = str_field(&d, "next_up_item_id");
-        let uhd_next_label = str_field(&d, "next_up_label");
 
         // #68: 多 CD / 多分段电影(additional_parts len > 1)复用到分集卡片区展示
         let (mut movie_parts_dtos, movie_parts_urls) = if let Some(parts) = d
@@ -885,8 +882,6 @@ fn open_internal(
 
         let (play_cta, play_sub, progress) = if let Some((_, ref cta, ref sub, part_prog)) = movie_part_target {
             (cta.clone(), sub.clone(), part_prog)
-        } else if !uhd_next_label.is_empty() {
-            (uhd_next_label.clone(), String::new(), progress)
         } else if resume > 10.0 {
             (
                 "继续播放".to_string(),
@@ -900,11 +895,7 @@ fn open_internal(
             .as_ref()
             .map(|(id, _, _, _)| id.clone())
             .unwrap_or_else(|| {
-                if !uhd_resume_id.is_empty() {
-                    uhd_resume_id.clone()
-                } else if !uhd_next_id.is_empty() {
-                    uhd_next_id.clone()
-                } else if item_type == "Movie" {
+                if item_type == "Movie" {
                     effective_item_id.clone()
                 } else {
                     String::new()
@@ -915,8 +906,6 @@ fn open_internal(
         let p_url = if has_primary || !direct_poster_url.is_empty() {
             if !direct_poster_url.is_empty() {
                 direct_poster_url.clone()
-            } else if sess.is_uhd() {
-                String::new()
             } else {
                 images::emby_image_url(&sess.server, &effective_item_id, "Primary")
             }
@@ -935,8 +924,6 @@ fn open_internal(
             direct_backdrop_url.clone()
         } else if !direct_poster_url.is_empty() {
             direct_poster_url.clone()
-        } else if sess.is_uhd() {
-            String::new()
         } else if has_backdrop {
             images::emby_image_url(&sess.server, &effective_item_id, "Backdrop")
         } else {
@@ -959,8 +946,6 @@ fn open_internal(
 
         let logo_url = if !direct_logo_url.is_empty() {
             direct_logo_url.clone()
-        } else if sess.is_uhd() {
-            String::new()
         } else {
             images::emby_image_url(&sess.server, &effective_item_id, "Logo")
         };

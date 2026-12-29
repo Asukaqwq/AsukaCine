@@ -18,18 +18,15 @@ import (
 	"linplayer/core/aggregate"
 	"linplayer/core/companion"
 	"linplayer/core/danmaku"
-	"linplayer/core/datasource"
 	"linplayer/core/download"
 	"linplayer/core/emby"
 	"linplayer/core/history"
 	"linplayer/core/player"
-	"linplayer/core/plugin"
 	"linplayer/core/prefs"
 	"linplayer/core/ranking"
 	"linplayer/core/sourcecmd"
 	lpsync "linplayer/core/sync"
 	"linplayer/core/system"
-	"linplayer/core/uhd"
 )
 
 // RegisterAll 注册全部命令。version 进 UA 与 system.info。
@@ -50,7 +47,4 @@ func RegisterAll(version string) {
 	lpsync.RegisterCommands(version)
 	danmaku.RegisterCommands()
 	companion.RegisterCommands()
-	plugin.RegisterCommands()
-	datasource.RegisterCommands(version)
-	uhd.RegisterCommands()
 }

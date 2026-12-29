@@ -454,8 +454,8 @@ pub fn open_person_works(ctx: &AppCtx, person_id: String, person_name: String) {
     images::begin_scope(Scope::Search);
     ctx.navigate_push("search");
 
-    // 1) 人物头像（Emby 直接取 Primary；UHD 从 person_detail 的 image_url 补载）
-    if !sess.is_uhd() {
+    // 1) 人物头像
+    {
         let photo_url = images::emby_image_url(&sess.server, &person_id, "Primary");
         let ui_w_img = ctx.ui.clone();
         images::load_with_priority(

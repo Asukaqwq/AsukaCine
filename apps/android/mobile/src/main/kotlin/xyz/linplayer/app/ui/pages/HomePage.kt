@@ -178,12 +178,7 @@ fun HomePage(nav: NavController) {
     /* 插件声明的首页栏目(SPEC 6.1,D156 D303)。
        ☠ 这张表以前**声明了没人画** —— 插件写了 homeSections,核心层没有取它的命令,
        壳自然也画不出来,而 manifest 合法、lp check 通过、贡献点清单里还列着它。 */
-    var pluginSections by keepState<List<JsonObject>>("home.pluginSections") { emptyList() }
-    LaunchedEffect(reload) {
-        pluginSections = runCatching { app.call("plugin.homeSections") }.getOrNull()
-            .arr().mapNotNull { it.obj() }
-            .filter { !it.str("id").isNullOrEmpty() && !it.str("plugin_id").isNullOrEmpty() }
-    }
+    val pluginSections = emptyList<JsonObject>()
     /** 顶栏那颗胶囊点开的**服务器选择弹窗**。全站没有 bottom sheet,一律居中弹窗。 */
     var pickServer by remember { mutableStateOf(false) }
 

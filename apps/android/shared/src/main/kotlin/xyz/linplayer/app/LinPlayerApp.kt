@@ -1,6 +1,7 @@
 package xyz.linplayer.app
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -9,6 +10,10 @@ import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
 import coil3.request.crossfade
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import xyz.linplayer.app.core.CoreClient
@@ -22,6 +27,8 @@ import xyz.linplayer.shared.BuildConfig
 class LinPlayerApp : Application(), SingletonImageLoader.Factory {
     lateinit var core: CoreClient
         private set
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
@@ -76,11 +83,25 @@ class LinPlayerApp : Application(), SingletonImageLoader.Factory {
             .components { add(OkHttpNetworkFetcherFactory(callFactory = { ok })) }
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.25)
+                    .maxSizePercent(context, 0.15)
                     .build()
             }
             .diskCachePolicy(CachePolicy.DISABLED)
             .crossfade(false)   // 淡入由 NetImage 自己按 state 做,两处一起淡会闪两下
             .build()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // 退后台或系统内存紧张时主动释放 Coil 位图缓存与 Go L1 图片内存缓存并归还物理页（磁盘 L2 缓存保留）
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
+            if (::core.isInitialized) {
+                appScope.launch {
+                    runCatching { core.callJson("system.trimMemory") }
+                }
+            }
+        }
     }
 }

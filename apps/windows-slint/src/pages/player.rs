@@ -377,7 +377,8 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
         c.main_visible.store(false, std::sync::atomic::Ordering::Relaxed);
         win_chrome::set_high_res_timer(false);
         crate::core::images::set_active_route("");
-        crate::core::images::trim_memory_cache(32 * 1024 * 1024);
+        crate::core::images::trim_memory_cache(24 * 1024 * 1024);
+        let _ = c.core.call("system.trimMemory", json!({}));
         let ui_hide = c.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_hide.upgrade() {
@@ -660,17 +661,16 @@ impl PlayerController {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_toggle_pause(move || {
-                let (next_paused, cur_pos, cur_speed) = {
+                let next_paused = {
                     let mut c = ctrl_c.clock.lock().unwrap();
                     c.paused = !c.paused;
                     c.updated_at = Instant::now();
-                    (c.paused, c.base_pos, c.speed)
+                    c.paused
                 };
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_paused(next_paused);
                 }
                 win_chrome::set_keep_awake(win_chrome::should_keep_awake(true, next_paused));
-                super::uhd::on_host_control(&ctx, cur_pos, next_paused, cur_speed);
                 let c = ctx.clone();
                 std::thread::spawn(move || {
                     let _ = c.core.player_set_pause(json!({ "paused": next_paused }));
@@ -716,11 +716,10 @@ impl PlayerController {
             })
         };
         {
-            let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             let enqueue = Arc::clone(&enqueue_abs_seek);
             overlay.on_seek(move |sec| {
-                let (clamped_pos, dur, cur_paused, cur_speed, should_send) = {
+                let (clamped_pos, dur, should_send) = {
                     let mut ck = ctrl_c.clock.lock().unwrap();
                     if ck.duration <= 0.0 {
                         return;
@@ -739,14 +738,13 @@ impl PlayerController {
                     if send_now {
                         ck.last_seek_sent = Some(now);
                     }
-                    (clamped, ck.duration, ck.paused, ck.speed, send_now)
+                    (clamped, ck.duration, send_now)
                 };
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_position_secs(clamped_pos as f32);
                     ov.set_time_text(format!("{} / {}", fmt_time(clamped_pos), fmt_time(dur)).into());
                 }
                 if should_send {
-                    super::uhd::on_host_control(&ctx, clamped_pos, cur_paused, cur_speed);
                     enqueue(clamped_pos);
                 }
             });
@@ -758,7 +756,7 @@ impl PlayerController {
             let seek_hud_acc = Arc::new(std::sync::Mutex::new((0.0_f64, Instant::now() - Duration::from_secs(10))));
             let pending_seek: Arc<Mutex<(Option<f64>, bool)>> = Arc::new(Mutex::new((None, false)));
             overlay.on_seek_relative(move |delta| {
-                let (target, dur, cur_paused, cur_speed) = {
+                let (target, dur) = {
                     let mut ck = ctrl_c.clock.lock().unwrap();
                     if ck.duration <= 0.0 {
                         return;
@@ -773,7 +771,7 @@ impl PlayerController {
                     ck.updated_at = Instant::now();
                     ck.seek_hud_until = Some(Instant::now() + Duration::from_millis(950));
                     // 键盘快进/快退不再弹出整块底部控制栏，仅触发底部贴边极简细进度条与时间胶囊
-                    (next, ck.duration, ck.paused, ck.speed)
+                    (next, ck.duration)
                 };
                 let accum_delta = {
                     let mut acc = seek_hud_acc.lock().unwrap();
@@ -802,7 +800,6 @@ impl PlayerController {
                     ov.set_seek_hud_text(hud_text.into());
                     ov.set_seek_hud_visible(true);
                 }
-                super::uhd::on_host_control(&ctx, target, cur_paused, cur_speed);
                 // 合并连按快进 IPC：单后台工作线程按序消费最新目标位置，避免每次按键派生 2 个 OS 线程
                 let spawn_worker = {
                     let mut g = pending_seek.lock().unwrap();
@@ -939,15 +936,13 @@ impl PlayerController {
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_set_speed(move |spd| {
                 let clamped = (spd as f64).clamp(0.25, 4.0);
-                let (cur_pos, cur_paused) = {
+                {
                     let mut ck = ctrl_c.clock.lock().unwrap();
                     ck.speed = clamped;
-                    (ck.base_pos, ck.paused)
-                };
+                }
                 if let Some(ov) = ctrl_c.overlay.upgrade() {
                     ov.set_speed(clamped as f32);
                 }
-                super::uhd::on_host_control(&ctx, cur_pos, cur_paused, clamped);
                 let c = ctx.clone();
                 std::thread::spawn(move || {
                     let _ = c.core.player_set_speed(json!({ "speed": clamped }));
@@ -2499,7 +2494,6 @@ impl PlayerController {
             });
         }
         {
-            let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_set_seek_dragging(move |dragging| {
                 let (want_top, want_bottom, final_seek) = {
@@ -2511,7 +2505,7 @@ impl PlayerController {
                     }
                     let send_pos = if was_dragging && !dragging && ck.duration > 0.0 {
                         ck.last_seek_sent = Some(Instant::now());
-                        Some((ck.base_pos, ck.paused, ck.speed))
+                        Some(ck.base_pos)
                     } else {
                         None
                     };
@@ -2522,8 +2516,7 @@ impl PlayerController {
                     ov.set_top_bar_visible(want_top);
                     ov.set_bottom_bar_visible(want_bottom);
                 }
-                if let Some((pos, paused, speed)) = final_seek {
-                    super::uhd::on_host_control(&ctx, pos, paused, speed);
+                if let Some(pos) = final_seek {
                     enqueue_abs_seek(pos);
                 }
             });
@@ -2711,8 +2704,8 @@ impl PlayerController {
                     ctrl_c.perform_skip_action(&ctx_sub, act, true);
                 }
 
-                if super::uhd::is_watch_party_active() {
-                    super::uhd::on_player_status(&ctx_sub, pos, paused, cur_speed, should_finish);
+                if should_finish {
+                    let _ = (pos, paused, cur_speed);
                 }
 
                 let time_text = format!("{} / {}", fmt_time(pos), fmt_time(dur));
@@ -5625,7 +5618,7 @@ impl PlayerController {
     }
 
     pub fn stop(&self, ctx: &AppCtx) {
-        super::uhd::on_player_stopped();
+        // playback stopped
         if self.is_standalone() {
             self.shutdown_app(ctx);
             return;

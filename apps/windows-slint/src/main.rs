@@ -26,7 +26,7 @@ use slint::{ComponentHandle, LogicalSize};
 use crate::core::CoreClient;
 use crate::pages::{
     AppCtx, ContextTarget, browse, detail, downloads, favorites, home, library,
-    player::PlayerController, plugins, search, servers, settings, uhd,
+    player::PlayerController, search, servers, settings,
 };
 use crate::shortcuts::ShortcutRegistry;
 
@@ -182,9 +182,6 @@ fn run_player_window_mode(core: CoreClient, data_dir: PathBuf, spec_path: PathBu
         let c = ctx.clone();
         let ctrl_ev = player_ctrl.clone();
         core.subscribe(move |ev| match ev.name.as_str() {
-            "uhd.watchPartyState" => {
-                uhd::apply_watch_party_snapshot(&c, Some(&ctrl_ev), &ev.data);
-            }
             "player.interpInstall" => {
                 let stage = ev.data.get("stage").and_then(Value::as_str).unwrap_or("");
                 if stage == "done" {
@@ -429,7 +426,6 @@ fn main() -> Result<()> {
     // 订阅核心层全局下行事件(data.invalidate / download.progress / update.available / player.interpInstall)
     {
         let c = ctx.clone();
-        let ctrl_ev = player_ctrl.clone();
         core.subscribe(move |ev| match ev.name.as_str() {
             "data.invalidate" => {
                 let scope = ev.data.get("scope").and_then(Value::as_str).unwrap_or("all");
@@ -460,22 +456,8 @@ fn main() -> Result<()> {
                     }
                 });
             }
-            "uhd.speedTestProgress" => {
-                uhd::handle_speed_progress_event(&c, &ev.data);
-            }
             "prefs.asrDownloadProgress" => {
                 settings::handle_asr_download_progress(&c, &ev.data);
-            }
-            "uhd.watchPartyState" => {
-                uhd::apply_watch_party_snapshot(&c, Some(&ctrl_ev), &ev.data);
-            }
-            "uhd.watchPartyError" => {
-                let msg = ev
-                    .data
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("同看同步异常");
-                c.toast(format!("同看提示：{msg}"), true);
             }
             "update.available" => {
                 let ver = ev
@@ -565,10 +547,16 @@ fn main() -> Result<()> {
     }
     {
         let ui_weak = main_ui.as_weak();
+        let c = ctx.clone();
         main_ui.on_window_minimize(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 win_chrome::minimize(ui.window());
             }
+            crate::core::images::trim_memory_cache(32 * 1024 * 1024);
+            let core_bg = c.core.clone();
+            std::thread::spawn(move || {
+                let _ = core_bg.call("system.trimMemory", json!({}));
+            });
         });
     }
     {
@@ -606,6 +594,10 @@ fn main() -> Result<()> {
                 win_chrome::set_high_res_timer(false);
                 crate::core::images::set_active_route("");
                 crate::core::images::trim_memory_cache(16 * 1024 * 1024);
+                let core_bg = c.core.clone();
+                std::thread::spawn(move || {
+                    let _ = core_bg.call("system.trimMemory", json!({}));
+                });
             }
         })
     };
@@ -713,9 +705,7 @@ fn main() -> Result<()> {
                     }
                 }
                 "downloads" => downloads::refresh(c),
-                "plugins" => plugins::refresh(c),
                 "servers" => servers::refresh_accounts(c),
-                "uhd" => uhd::load_account_panel(c),
                 "settings" => settings::load(c, LP_VERSION),
                 _ => {}
             }
@@ -910,19 +900,6 @@ fn main() -> Result<()> {
                             search::load_history(&c_run);
                         }
                         "downloads" => downloads::refresh(&c_run),
-                        "plugins" => plugins::refresh(&c_run),
-                        "uhd" => {
-                            let tab = ui_chk
-                                .upgrade()
-                                .map(|u| u.get_uhd_active_tab())
-                                .unwrap_or(0);
-                            match tab {
-                                0 => uhd::load_account_panel(&c_run),
-                                1 => uhd::load_library_prefs(&c_run),
-                                2 => uhd::load_speed_panel(&c_run),
-                                _ => uhd::refresh_watch_party(&c_run),
-                            }
-                        }
                         "servers" => servers::refresh_accounts_silent(&c_run),
                         "settings" => settings::load(&c_run, LP_VERSION),
                         _ => {}
@@ -965,126 +942,6 @@ fn main() -> Result<()> {
         main_ui.on_add_server(move |name, url, user, pass| {
             servers::add_server(&c, name.into(), url.into(), user.into(), pass.into());
         });
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_add_uhd_server(move |name, url, user, pass| {
-            servers::add_uhd_server(&c, name.into(), url.into(), user.into(), pass.into());
-        });
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_add_uhd_code(move |name, url, code| {
-            servers::add_uhd_code(&c, name.into(), url.into(), code.into());
-        });
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_open_uhd_authorize(move |url| {
-            servers::open_uhd_authorize(&c, url.into());
-        });
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_detail_start_watch_party(move || {
-            uhd::create_watch_party_for_current_detail(&c);
-        });
-    }
-    // ── UHD 专属中心全部回调 ─────────────────────────────────────────
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_refresh_account(move || uhd::load_account_panel(&c));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_sync_lines(move || uhd::sync_lines(&c));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_sync_danmu(move || uhd::sync_danmu_source(&c));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_copy_text(move |t, l| uhd::copy_text(&c, t.into(), l.as_str()));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_open_portal(move |p| uhd::open_portal(&c, p.into()));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_load_library_prefs(move || uhd::load_library_prefs(&c));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_switch_library_mode(move |m| uhd::switch_library_mode(&c, m.into()));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_toggle_library_item(move |i| uhd::toggle_library_item(&c, i));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_enable_all_library(move || uhd::enable_all_library_items(&c));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_move_library_item(move |f, t| uhd::move_library_item(&c, f, t));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_save_library_prefs(move || uhd::save_library_prefs(&c, false));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_reset_library_prefs(move || uhd::save_library_prefs(&c, true));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_load_speed_panel(move || uhd::load_speed_panel(&c));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_run_speed_test(move |id, nm, sz| {
-            uhd::run_speed_test(&c, id.into(), nm.into(), sz);
-        });
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_select_speed_line(move |id| uhd::select_speed_line(&c, id.into()));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_wp_join(move |code| uhd::wp_join(&c, code.into()));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_wp_toggle_lock(move |v| uhd::wp_toggle_lock(&c, v));
-    }
-    {
-        let c = ctx.clone();
-        let ctrl = player_ctrl.clone();
-        main_ui.on_uhd_wp_play_sync(move || uhd::wp_play_sync(&c, &ctrl));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_wp_leave(move || uhd::wp_leave(&c));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_wp_close(move || uhd::wp_close(&c));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_wp_kick(move |u| uhd::wp_kick(&c, u.into()));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_wp_transfer_host(move |u| uhd::wp_transfer_host(&c, u.into()));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uhd_wp_refresh(move || uhd::refresh_watch_party(&c));
     }
     {
         let c = ctx.clone();
@@ -1494,94 +1351,6 @@ fn main() -> Result<()> {
         main_ui.on_clear_completed_downloads(move || downloads::clear_completed(&c));
     }
 
-    // 插件中心
-    {
-        let c = ctx.clone();
-        main_ui.on_refresh_plugins(move || plugins::refresh(&c));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_load_plugin_market(move |f| plugins::load_market(&c, f));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_install_plugin_file(move || plugins::install_local_file(&c));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_install_plugin_repo(move |r, id| {
-            plugins::install_from_repo(&c, r.into(), id.into());
-        });
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_toggle_plugin(move |id, en| plugins::set_enabled(&c, id.into(), en));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_toggle_plugins_disable_all(move |d| plugins::toggle_disable_all(&c, d));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_uninstall_plugin(move |id| plugins::uninstall(&c, id.into(), false));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_rollback_plugin(move |id| plugins::rollback(&c, id.into()));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_update_all_plugins(move || plugins::update_all(&c));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_open_plugin_settings(move |id| plugins::open_plugin_settings(&c, id.into()));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_save_plugin_setting_text(move |id, k, v| {
-            plugins::save_plugin_setting_text(&c, id.into(), k.into(), v.into());
-        });
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_save_plugin_setting_bool(move |id, k, v| {
-            plugins::save_plugin_setting_bool(&c, id.into(), k.into(), v);
-        });
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_add_plugin_repo(move |u| plugins::add_repo(&c, u.into()));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_remove_plugin_repo(move |u| plugins::remove_repo(&c, u.into()));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_set_plugin_github_prefix(move |p| plugins::set_github_prefix(&c, p.into()));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_set_plugin_auto_update(move |on| plugins::set_auto_update(&c, on));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_dev_load_plugin_dir(move || plugins::dev_load_dir(&c));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_dev_unload_plugin(move |id| plugins::dev_unload(&c, id.into()));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_open_plugin_surface(move |id| plugins::open_surface(&c, id.into()));
-    }
-    {
-        let c = ctx.clone();
-        main_ui.on_trigger_plugin_action(move |act| plugins::trigger_action(&c, act.into()));
-    }
-
     // 详情 / 播放 / 搜索 / 人物详情
     {
         let c = ctx.clone();
@@ -1801,9 +1570,7 @@ fn main() -> Result<()> {
                     }
                 }
                 "downloads" => downloads::refresh(&c),
-                "plugins" => plugins::refresh(&c),
                 "servers" => servers::refresh_accounts(&c),
-                "uhd" => uhd::load_account_panel(&c),
                 "settings" => settings::load(&c, LP_VERSION),
                 _ => {
                     c.invalidate_home_views_cache();
@@ -2463,7 +2230,6 @@ fn main() -> Result<()> {
                     "aggregate" => favorites::load_aggregate(&c),
                     "search" => search::load_history(&c),
                     "downloads" => downloads::refresh(&c),
-                    "plugins" => plugins::refresh(&c),
                     "servers" => servers::refresh_accounts_silent(&c),
                     "settings" => settings::load(&c, LP_VERSION),
                     _ => home::load(&c),

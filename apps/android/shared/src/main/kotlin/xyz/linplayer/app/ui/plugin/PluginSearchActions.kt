@@ -22,22 +22,7 @@ import xyz.linplayer.app.ui.pages.args
  * 核心层并发问所有插件、2 秒不回就当没给,所以这里不用再自己设超时。
  */
 @Composable
-fun rememberSearchActions(query: String): List<JsonObject> {
-    val app = LocalApp.current
-    var rows by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
-    LaunchedEffect(query) {
-        val q = query.trim()
-        if (q.isEmpty()) {
-            rows = emptyList()
-            return@LaunchedEffect
-        }
-        rows = runCatching { app.call("plugin.searchActions", args("q" to q)) }
-            .getOrNull().arr().mapNotNull { it.obj() }
-            // 标题或命令缺一个,这颗按钮就是点了没反应 —— 宁可不画
-            .filter { !it.str("title").isNullOrEmpty() && !it.str("command").isNullOrEmpty() }
-    }
-    return rows
-}
+fun rememberSearchActions(query: String): List<JsonObject> = emptyList()
 
 /** 点了就跑插件自己的命令(走已有的 `source.runCommand`)。抛出来的错原样给用户看:插件写的是中文。 */
 suspend fun runSearchAction(app: AppState, row: JsonObject) {

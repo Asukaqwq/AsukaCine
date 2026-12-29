@@ -19,12 +19,8 @@ fn default_source_kind() -> String {
 }
 
 impl Session {
-    pub fn is_uhd(&self) -> bool {
-        self.source_kind == "uhd"
-    }
-
     pub fn is_file_browse(&self) -> bool {
-        self.source_kind != "emby" && self.source_kind != "uhd"
+        self.source_kind != "emby"
     }
 
     /// 返回稳定的账号主地址（切换线路时不变），用于跨线路复用封面与元数据缓存。

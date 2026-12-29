@@ -73,46 +73,10 @@ fun OnboardingPage(embedded: Boolean) {
     var server by remember { mutableStateOf("https://") }
     var user by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
-    var uhdServer by remember { mutableStateOf("https://www.uhdnow.com") }
-    var uhdMode by remember { mutableIntStateOf(0) } // 0 = 账号密码, 1 = 授权码
-    var uhdCode by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var hint by remember { mutableStateOf<String?>(null) }
     var picking by remember { mutableStateOf(false) }
     val nav = if (embedded) LocalNav.current else null
-    // 插件提供的服务器类型(D131 D423):装了数据源插件才出现在类型片里
-    var pluginForms by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
-    val pluginValues = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
-    LaunchedEffect(Unit) {
-        pluginForms = runCatching { app.call("source.formSchema") }.getOrNull().arr().mapNotNull { it.obj() }.filter { it.str("kind") == "plugin" }
-    }
-
-    /* TV 上逐个勾几十个源太累:仓全订、源全加(不可用的除外),不要的在服务器页整组或单个删。
-       订阅免责提示照样给(D523)。 */
-    fun addPluginSources(f: JsonObject) {
-        if (busy) return
-        busy = true; hint = null
-        scope.launch {
-            try {
-                app.toast("订阅内容由你自行添加,与 LinPlayer 官方无关。")
-                val pid = f.str("plugin_id") ?: ""
-                val tid = f.str("type_id") ?: ""
-                var r = app.call("source.createSources", xyz.linplayer.app.ui.pages.j("plugin_id" to pid, "type_id" to tid, "form" to pluginValues.toMap())).obj()
-                val repos = r?.get("repos").arr().mapNotNull { it.obj()?.str("id") }
-                if (repos.isNotEmpty()) r = app.call("source.createSources", xyz.linplayer.app.ui.pages.j("plugin_id" to pid, "type_id" to tid, "form" to pluginValues.toMap(), "repos" to repos)).obj()
-                val chosen = r?.get("sources").arr().mapNotNull { it.obj() }.filter { !it.bool("exists") && it.str("unavailableReason").isNullOrEmpty() }
-                if (chosen.isEmpty()) { hint = "这份配置里没有可添加的源"; return@launch }
-                app.call("source.addSources", xyz.linplayer.app.ui.pages.j("plugin_id" to pid, "type_id" to tid, "sources" to chosen))
-                app.toast("已添加 ${chosen.size} 个源,不要的在服务器页删", ToastKind.Ok)
-                app.refreshSession()
-                nav?.pop()
-            } catch (e: CoreException) {
-                hint = e.advice
-            } catch (e: Throwable) {
-                hint = e.message ?: "添加失败"
-            } finally { busy = false }
-        }
-    }
 
     if (picking) {
         // 首次启动页不在返回栈里,挑文件夹就地换内容;返回键回表单
@@ -146,50 +110,17 @@ fun OnboardingPage(embedded: Boolean) {
         }
     }
 
-    fun connectUhd() {
-        if (busy) return
-        busy = true; hint = null
-        scope.launch {
-            try {
-                val base = withScheme(uhdServer.ifBlank { "https://www.uhdnow.com" })
-                if (uhdMode == 1) {
-                    if (uhdCode.isBlank()) { hint = "请填写授权码"; return@launch }
-                    app.call("uhd.loginCode", JsonObject(mapOf(
-                        "server" to JsonPrimitive(base),
-                        "code" to JsonPrimitive(uhdCode.trim()),
-                        "name" to JsonPrimitive(name.trim()),
-                    )))
-                } else {
-                    if (user.isBlank() || pass.isBlank()) { hint = "请填写用户名和密码"; return@launch }
-                    app.call("uhd.login", JsonObject(mapOf(
-                        "server" to JsonPrimitive(base),
-                        "username" to JsonPrimitive(user.trim()),
-                        "password" to JsonPrimitive(pass),
-                        "name" to JsonPrimitive(name.trim()),
-                    )))
-                }
-                app.toast("已连接 UHD（已自动同步线路与弹幕源）", ToastKind.Ok)
-                app.refreshSession()
-                nav?.pop()
-            } catch (e: CoreException) {
-                hint = e.advice
-            } catch (e: Throwable) {
-                hint = e.message ?: "UHD 连接失败"
-            } finally { busy = false }
-        }
-    }
-
     val body = @Composable {
         Column(Modifier.width(472.dp)) {
             Box(Modifier.size(40.dp).clip(TvR.lg).background(TvC.primaryBg), contentAlignment = Alignment.Center) {
                 Icon(LpIcons.play, null, Modifier.size(20.dp), tint = TvC.primaryText)
             }
             Spacer(Modifier.height(TvSp.x12))
-            TvText(if (embedded) "添加服务器" else "欢迎使用 LinPlayer", t.display, TvC.fg, weight = TvW.bold)
+            TvText(if (embedded) "添加服务器" else "欢迎使用 AsukaCine", t.display, TvC.fg, weight = TvW.bold)
             TvText("推荐用手机扫右边的码,不用在电视上打字", t.body, TvC.fg2)
             Spacer(Modifier.height(TvSp.x16))
-            ScopeChips(listOf("Emby", "UHD", "本机文件夹") + pluginForms.map { it.str("label") ?: "" }, kind,
-                itemModifier = { i -> Modifier.memo("gate.kind.$i") }, onSelect = { kind = it; hint = null; pluginValues.clear() })
+            ScopeChips(listOf("Emby", "本机文件夹"), kind,
+                itemModifier = { i -> Modifier.memo("gate.kind.$i") }, onSelect = { kind = it; hint = null })
             Spacer(Modifier.height(TvSp.x16))
             if (kind == 0) {
                 // 名称排第一行【继承 PC A-46】:不填的话显示名回落成地址,到处都是真实地址
@@ -215,35 +146,6 @@ fun OnboardingPage(embedded: Boolean) {
                         }
                     })
                 }
-            } else if (kind == 1) {
-                ScopeChips(listOf("账号密码", "授权码登录"), uhdMode,
-                    itemModifier = { i -> Modifier.memo("gate.uhd.mode.$i") }, onSelect = { uhdMode = it; hint = null })
-                Spacer(Modifier.height(TvSp.x8))
-                Field("名称") { TvTextField(name, { name = it }, "可选,默认 UHD", 384.dp, Modifier.memo("gate.uhd.name")) }
-                Field("入口地址") { TvTextField(uhdServer, { uhdServer = it }, "https://www.uhdnow.com", 384.dp, Modifier.memo("gate.uhd.server")) }
-                if (uhdMode == 0) {
-                    Field("用户名") { TvTextField(user, { user = it }, "UHD 账号", 384.dp, Modifier.memo("gate.uhd.user")) }
-                    Field("密码") { TvTextField(pass, { pass = it }, "密码", 384.dp, Modifier.memo("gate.uhd.pass"), password = true) }
-                } else {
-                    Field("授权码") { TvTextField(uhdCode, { uhdCode = it }, "粘贴 UHD 一次性授权码", 384.dp, Modifier.memo("gate.uhd.code")) }
-                }
-                Spacer(Modifier.height(TvSp.x12))
-                TvButton(if (busy) "登录中…" else "连接 UHD", LpIcons.check, primary = true,
-                    modifier = Modifier.memo("gate.uhd.connect"), onClick = { connectUhd() })
-            } else if (kind >= 3) {
-                val f = pluginForms[kind - 3]
-                TvText("由插件「${f.str("plugin_name") ?: ""}」提供。长文本用手机扫右边的码填更快", t.body, TvC.fg2, maxLines = 2)
-                Spacer(Modifier.height(TvSp.x8))
-                f["fields"].arr().mapNotNull { it.obj() }.forEach { fd ->
-                    val key = fd.str("key") ?: return@forEach
-                    Field(fd.str("label") ?: key) {
-                        TvTextField(pluginValues[key] ?: "", { pluginValues[key] = it }, fd.str("placeholder") ?: "", 384.dp,
-                            Modifier.memo("gate.p.$key"), password = fd.str("type") == "password")
-                    }
-                }
-                Spacer(Modifier.height(TvSp.x12))
-                TvButton(if (busy) "添加中…" else "添加", LpIcons.check, primary = true, modifier = Modifier.memo("gate.padd"),
-                    onClick = { addPluginSources(f) })
             } else {
                 TvText("选一个装着影片的文件夹,它会像一台服务器那样出现在服务器页", t.body, TvC.fg2, maxLines = 2)
                 Spacer(Modifier.height(TvSp.x12))

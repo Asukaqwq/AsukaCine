@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"time"
 
 	"linplayer/core/bus"
@@ -89,6 +90,16 @@ func RegisterCommands() {
 		imgcache.MemClear()
 		after, _ := paths.CacheSize()
 		return CacheSize{Bytes: after, FreedBytes: before - after}, nil
+	})
+
+	// system.trimMemory：切后台/最小化/进播放窗时释放 Go L1 图片内存缓存并立即归还物理页给操作系统（保留磁盘 L2 缓存）。
+	bus.Register("system.trimMemory", func(ctx context.Context, seq int64, args map[string]any) (any, error) {
+		imgcache.MemClear()
+		runtime.GC()
+		debug.FreeOSMemory()
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		return map[string]any{"goHeapMB": float64(ms.HeapAlloc) / 1048576.0}, nil
 	})
 
 	// ---- 路径 ----

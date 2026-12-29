@@ -686,7 +686,7 @@ func DefaultPrefs() Prefs {
 		CrossServerWritebackRange:    "all",
 		CrossServerWritebackProgress: true,
 		PrefetchThreads:              3,
-		PrefetchCacheBytes:           512 * 1024 * 1024,
+		PrefetchCacheBytes:           128 * 1024 * 1024,
 		PreloadEnabled:               true,
 		PreloadHeadMB:                32,
 		Hwdec:                        "auto-safe",

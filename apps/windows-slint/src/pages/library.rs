@@ -263,8 +263,6 @@ fn apply_views_value(
             let primary_tag = str_field(item, "primary_tag");
             let cover_url = if !direct_cover.is_empty() {
                 direct_cover
-            } else if sess.is_uhd() {
-                String::new()
             } else {
                 images::emby_image_url_with_tag(&sess.server, &id, "Primary", &primary_tag)
             };
