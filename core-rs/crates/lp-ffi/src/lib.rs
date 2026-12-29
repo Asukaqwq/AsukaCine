@@ -210,6 +210,70 @@ fn init_core(cfg_json: &str) {
     );
 }
 
+// ---------------------------------------------------------- 进程内直连 Rust API（供 Windows 端零 DLL / 零 CString 拷贝直调）
+
+pub fn abi_version() -> i32 {
+    LP_ABI
+}
+
+pub fn init_in_process(config_json: &str) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        INIT_ONCE.call_once(|| init_core(config_json));
+        E_OK
+    }))
+    .unwrap_or(E_INTERNAL)
+}
+
+pub fn call_in_process(seq: i64, cmd: &str, args_json: &str) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if !lp_bus::started() {
+            return E_NOT_INIT;
+        }
+        if lp_bus::shutting_down() {
+            return E_SHUTDOWN;
+        }
+        match lp_bus::call(seq, cmd.to_string(), args_json.to_string()) {
+            Ok(()) => E_OK,
+            Err(_) => E_BAD_ARG,
+        }
+    }))
+    .unwrap_or(E_INTERNAL)
+}
+
+pub fn cancel_in_process(seq: i64) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        lp_bus::cancel(seq);
+    }));
+}
+
+pub fn next_event_in_process(timeout_ms: i32) -> Option<String> {
+    catch_unwind(AssertUnwindSafe(|| lp_bus::next_event(timeout_ms)))
+        .ok()
+        .flatten()
+}
+
+pub fn shutdown_in_process() {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        lp_player::close();
+        lp_download::close();
+        lp_companion::stop();
+        lp_prefs::shutdown_cf_proxies();
+        lp_net::cf::clear();
+        if let Some(srv) = lp_net::localserve::default() {
+            srv.close();
+        }
+        lp_net::localserve::set_default(None);
+        lp_bus::shutdown();
+    }));
+}
+
+pub fn set_surface_in_process(kind: i32, handle: i64, width: i32, height: i32) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        lp_player::set_surface(kind, handle, width, height)
+    }))
+    .unwrap_or(E_INTERNAL)
+}
+
 // ---------------------------------------------------------- 第 1 组: 控制通道
 
 #[unsafe(no_mangle)]

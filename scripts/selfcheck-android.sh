@@ -38,7 +38,7 @@ ok()   { echo "  ✓ $1"; }
 # ---- 1. 核心层 ----------------------------------------------------------
 step "编核心层(两个 ABI)"
 bash scripts/fetch-libmpv-android.sh >/dev/null || { bad "libmpv 拉不到"; exit 1; }
-bash scripts/build-core-android.sh || { bad "核心层编不出来"; exit 1; }
+powershell -ExecutionPolicy Bypass -File scripts/build-core-rust.ps1 -Target android -Abi arm64-v8a -CopyToStage -Public >/dev/null || { bad "核心层编不出来"; exit 1; }
 ok "liblpcore.so + libmpv.so 就位"
 
 # ---- 2. 设备(要先知道 ABI 才知道装哪个包)------------------------------------------------------------
@@ -56,7 +56,7 @@ ok "$("$ADB" devices | grep -E 'device$' | head -1)"
 step "编 APK"
 # ☠ **ABI 要按设备来**,不能用默认的 arm64:x86_64 模拟器上编出 arm64 包,
 #   脚本报的是「APK 没出来」—— 那句话看起来像构建失败,其实是找错了文件名。
-#   核心层那份 so 也要先按同一个 ABI 编:bash scripts/build-core-android.sh x86_64
+#   核心层那份 so 也要先按同一个 ABI 编:powershell -File scripts/build-core-rust.ps1 -Target android -Abi x86_64 -CopyToStage
 ABI="$("$ADB" shell getprop ro.product.cpu.abi 2>/dev/null | tr -d "[:space:]")"
 [ -n "$ABI" ] || ABI=arm64-v8a
 ( cd apps/android && ANDROID_HOME="$SDK" ./gradlew --no-daemon assembleDebug -q "-Plp.abis=$ABI" )   || { bad "assembleDebug 失败"; exit 1; }

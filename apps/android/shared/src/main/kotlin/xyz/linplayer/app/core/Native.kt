@@ -5,7 +5,7 @@ import android.view.Surface
 /**
  * 核心层的 C ABI(SPEC §5.1)。**这是 UI 与业务之间唯一的边界。**
  *
- * JNI 桥编在 liblpcore.so 里(core/ffi/jni_android.go),所以这里只 load 一个库。
+ * JNI 桥编在 liblpcore.so 里(core-rs/crates/lp-ffi/src/android_jni.rs),所以这里只 load 一个库。
  * 函数名必须逐字对应 `Java_xyz_linplayer_app_core_Native_*` —— 改包名 / 类名 / 方法名
  * 要同时改那一头,对不上的表现是 `UnsatisfiedLinkError: No implementation found`。
  *
@@ -46,7 +46,7 @@ internal object Native {
     //
     // ☠ 这一组**只服务 ExoPlayer 内核**。mpv 那条路的字幕是 libmpv 自己
     //   用同一个 libass 画进画面里的,走这里等于画两遍。
-    // ★ 实现全在 core/ffi/libass_android.go 的 cgo 前导里,符号借的是
+    // ★ 实现全在 core-rs/crates/lp-ffi/src/android_ass.rs 里,符号借的是
     //   **libmpv.so 已经导出的那 191 个 `ass_*`** —— 没有第二份 libass。
 
     /** 这个构建的 libass API 版本。0 或负数 = 不可用。 */

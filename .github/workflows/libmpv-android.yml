@@ -86,7 +86,7 @@ jobs:
             if grep -q "libc++_shared.so" needed.txt; then
               cp "$TC/sysroot/usr/lib/$triple/libc++_shared.so" "$d"/
             fi
-            # Go 核心直接调这些符号(core/ffi/libass_android.go、jni_android.go、core/player)。
+            # Rust 核心直接调这些符号(core-rs/crates/lp-ffi/src/android_ass.rs、android_jni.rs、lp-player)。
             # 少一个就是装机后 UnsatisfiedLinkError,所以在这里就让 job 红
             # 先落文件再 grep:`nm | grep -q` 在 pipefail 下,grep 找到就退出、nm 吃 SIGPIPE,
             # 整条管道判失败 —— 第一轮就是这样把明明导出了的 mpv_create 报成「没导出」

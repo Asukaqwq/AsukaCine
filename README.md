@@ -22,7 +22,7 @@
 
 **AsukaCine** 是一款面向自建媒体库与个人影院场景设计的原生跨平台播放器，覆盖 **Windows 桌面端**、**Android 手机/平板**与 **Android TV**。
 
-项目采用统一的 **Go 媒体核心层（`lpcore`）** 驱动各端原生 UI（Windows 端 **Rust + Slint**，Android 端 **Kotlin + Jetpack Compose**），以 **Infuse 风格全出血沉浸画布、实机低功耗与高帧率实时补帧、多源媒体库聚合、零遥测隐私纯粹** 为核心设计目标，让每一次点播都专注在画面本身。
+项目采用统一的 **纯 Rust 核心层（`core-rs` / `lpcore`）** 驱动各端原生 UI（Windows 端 **Rust + Slint** 进程内直连零 DLL，Android 端 **Kotlin + Jetpack Compose** 通过 JNI 加载 `liblpcore.so`），以 **Infuse 风格全出血沉浸画布、实机低功耗与高帧率实时补帧、多源媒体库聚合、零遥测隐私纯粹** 为核心设计目标，让每一次点播都专注在画面本身。
 
 ---
 
@@ -73,10 +73,10 @@
 
 ```text
 AsukaCine
-├── core/                  # Go 共享核心（Emby/UHD/夸克网盘后端、多线程流预读、跳过识别、配置与备份）
+├── core-rs/               # 纯 Rust 共享核心工作区（Emby/夸克网盘后端、多线程流预读、libmpv 引擎、字幕翻译/听译、弹幕与同步）
 ├── bindings/              # Rust / Kotlin 跨语言命令绑定
-├── apps/windows-slint/    # Windows 原生桌面客户端（Rust + Slint + libmpv + VapourSynth）
-├── apps/android/          # Android 手机 / 平板 / TV 原生客户端（Kotlin + Compose + libmpv/FXFG）
+├── apps/windows-slint/    # Windows 原生桌面客户端（Rust + Slint + 进程内 lpcore + libmpv + VapourSynth）
+├── apps/android/          # Android 手机 / 平板 / TV 原生客户端（Kotlin + Compose + liblpcore.so + libmpv/FXFG）
 └── scripts/               # 本地构建与打包脚本
 ```
 

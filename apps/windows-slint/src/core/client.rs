@@ -93,17 +93,16 @@ pub struct CoreClient {
 
 impl CoreClient {
     pub fn start_with_options(
-        core_dll: &Path,
         data_dir: &Path,
         version: &str,
         player_only: bool,
     ) -> Result<Self> {
-        let lib = LpCoreLib::load(core_dll)?;
+        let lib = LpCoreLib::load()?;
 
         let core_abi = lib.abi_version();
         if core_abi != LP_ABI {
             bail!(
-                "核心层 ABI 不兼容: 宿主期望 {LP_ABI}, 核心库为 {core_abi}。请同步重建 lpcore.dll 与前端绑定。"
+                "核心层 ABI 不兼容: 宿主期望 {LP_ABI}, 核心库为 {core_abi}。请同步重建核心层与前端绑定。"
             );
         }
 

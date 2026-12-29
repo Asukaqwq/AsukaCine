@@ -29,7 +29,7 @@ import xyz.linplayer.app.core.Native
  *
  * **libmpv.so 自己导出的那份**(实测 191 个 `ass_*` 符号)。不另编第二份:
  * 那等于把包里已有的东西再编一遍,还多一份要跟着升级的依赖。
- * 桥在 `core/ffi/libass_android.go`。
+ * 桥在 `core-rs/crates/lp-ffi/src/android_ass.rs`。
  *
  * ## 事件从哪来,时间又从哪来
  *
