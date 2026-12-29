@@ -169,6 +169,8 @@ fun AggregatePage(nav: NavController) {
     var refreshing by remember { mutableStateOf(false) }
     val curAccVer by app.accountsVersion.collectAsState()
     val curLibVer by app.libraryVersion.collectAsState()
+    val coverEpoch by app.viewCoverEpoch.collectAsState()
+    val localReady by app.localReady.collectAsState()
     var seenAccVer by keepState("agg.seenAccVer") { curAccVer }
     var seenLibVer by keepState("agg.seenLibVer") { curLibVer }
 
@@ -807,6 +809,7 @@ fun AggregatePage(nav: NavController) {
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = {
+                app.bumpViewCoverEpoch()
                 refreshing = true
                 favLoadedSort = null
                 libLoaded = false
@@ -1258,10 +1261,19 @@ fun AggregatePage(nav: NavController) {
                                                     row.forEach { v ->
                                                         AggLibraryCard(
                                                             view = v,
-                                                            imageUrl = if (!v.posterUrl.isNullOrEmpty()) {
+                                                            imageUrl = if (localReady < 0) {
+                                                                null
+                                                            } else if (!v.posterUrl.isNullOrEmpty()) {
                                                                 app.proxiedImage(v.posterUrl, 720)
                                                             } else {
-                                                                app.imageUrlForServer(lg.serverUrl, v.id, "Primary", 720)
+                                                                app.imageUrlForServer(
+                                                                    lg.serverUrl,
+                                                                    v.id,
+                                                                    "Primary",
+                                                                    720,
+                                                                    tag = v.primaryTag,
+                                                                    refreshEpoch = coverEpoch,
+                                                                )
                                                             },
                                                             modifier = Modifier.weight(1f),
                                                             onClick = {

@@ -441,6 +441,7 @@ private fun MediaViewCard(
 ) {
     val app = LocalApp.current
     val coverEpoch by app.viewCoverEpoch.collectAsState()
+    val localReady by app.localReady.collectAsState()
     val c = Lp.colors
     val shape = RoundedCornerShape(14.dp)
     Box(
@@ -451,7 +452,12 @@ private fun MediaViewCard(
             .border(Dim.hairline, c.line, shape)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     ) {
-        NetImage(app.viewImageUrl(view, 720, coverEpoch), view.name, Modifier.fillMaxSize(), corner = 14.dp)
+        NetImage(
+            if (localReady >= 0) app.viewImageUrl(view, 720, coverEpoch) else null,
+            view.name,
+            Modifier.fillMaxSize(),
+            corner = 14.dp,
+        )
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(

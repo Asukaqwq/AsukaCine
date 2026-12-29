@@ -935,22 +935,23 @@ pub fn clear_external_ratings_cache() {
     }
 }
 
-fn ratings_cache_key(media_type: &str, tmdb_id: &str, imdb_id: &str) -> String {
+fn ratings_cache_key(server: &str, media_type: &str, tmdb_id: &str, imdb_id: &str) -> String {
     let tid = tmdb_id.trim();
     let iid = imdb_id.trim();
     if tid.is_empty() && iid.is_empty() {
         String::new()
     } else {
-        format!("{media_type}|{tid}|{iid}")
+        format!("{}|{media_type}|{tid}|{iid}", server.trim().trim_end_matches('/'))
     }
 }
 
 pub fn try_cached_external_ratings(
+    server: &str,
     media_type: &str,
     tmdb_id: &str,
     imdb_id: &str,
 ) -> Option<Vec<ExternalRatingDto>> {
-    let key = ratings_cache_key(media_type, tmdb_id, imdb_id);
+    let key = ratings_cache_key(server, media_type, tmdb_id, imdb_id);
     if key.is_empty() {
         return Some(Vec::new());
     }
@@ -981,11 +982,12 @@ fn parse_external_ratings_value(v: &Value) -> Vec<ExternalRatingDto> {
 
 pub fn fetch_external_ratings_cached(
     core: &CoreClient,
+    server: &str,
     media_type: &str,
     tmdb_id: &str,
     imdb_id: &str,
 ) -> Vec<ExternalRatingDto> {
-    let key = ratings_cache_key(media_type, tmdb_id, imdb_id);
+    let key = ratings_cache_key(server, media_type, tmdb_id, imdb_id);
     if key.is_empty() {
         return Vec::new();
     }
@@ -995,6 +997,10 @@ pub fn fetch_external_ratings_cached(
         }
     }
     let mut args = serde_json::Map::new();
+    let srv = server.trim();
+    if !srv.is_empty() {
+        args.insert("server".into(), json!(srv));
+    }
     args.insert("media_type".into(), json!(media_type));
     if !tmdb_id.trim().is_empty() {
         args.insert("tmdb_id".into(), json!(tmdb_id.trim()));

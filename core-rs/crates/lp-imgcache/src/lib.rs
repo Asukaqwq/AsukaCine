@@ -121,6 +121,16 @@ pub fn put_2l(key: &str, bytes: Arc<[u8]>) {
     put_disk(key, &bytes);
 }
 
+pub fn remove_2l(key: &str) {
+    {
+        let mut g = mem_lock().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(old) = g.map.remove(key) {
+            g.total -= old.bytes.len() as i64;
+        }
+    }
+    let _ = fs::remove_file(file_of(key));
+}
+
 pub fn get_disk(key: &str) -> Option<Arc<[u8]>> {
     let p = file_of(key);
     let meta = fs::metadata(&p).ok()?;

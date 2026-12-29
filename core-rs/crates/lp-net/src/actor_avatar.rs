@@ -491,10 +491,12 @@ impl LocalServer {
             let skip_primary = !force_refresh && self.is_actor_neg(true, &key).await;
             if !skip_primary && self.cooldown_remaining(&origin).is_zero() {
                 match self
-                    .fetch_singleflight(&origin, &key, &up, &hdrs, want_h, p_raw)
+                    .fetch_singleflight(&origin, &key, &up, &hdrs, want_h, p_raw, force_refresh)
                     .await
                 {
-                    Ok(b) if is_likely_image(&b) => return write_image(b, false, p_raw),
+                    Ok(b) if is_likely_image(&b) => {
+                        return crate::localserve::write_image_ex(b, false, p_raw, force_refresh);
+                    }
                     Ok(_) => {
                         self.mark_actor_neg(true, &key, ACTOR_PRIMARY_NEG_TTL).await;
                     }

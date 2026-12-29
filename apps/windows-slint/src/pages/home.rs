@@ -24,6 +24,7 @@ const HOME_HERO_FRESH: Duration = Duration::from_secs(600);
 #[derive(Clone, Default)]
 pub struct HeroSlideDto {
     pub id: String,
+    pub server: String,
     pub item_type: String,
     pub tmdb_id: String,
     pub imdb_id: String,
@@ -56,6 +57,23 @@ impl HeroSlideDto {
     }
 }
 
+fn provider_id_ci(it: &Value, key: &str) -> String {
+    let Some(obj) = it.get("provider_ids").and_then(Value::as_object) else {
+        return String::new();
+    };
+    obj.iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .and_then(|(_, v)| match v {
+            Value::String(s) => {
+                let t = s.trim();
+                if t.is_empty() { None } else { Some(t.to_string()) }
+            }
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 fn parse_hero_slides(raw: &Value, sess: &Session) -> Vec<HeroSlideDto> {
     let mut slides = Vec::new();
     let Some(arr) = raw.as_array() else {
@@ -76,8 +94,14 @@ fn parse_hero_slides(raw: &Value, sess: &Session) -> Vec<HeroSlideDto> {
             let t = str_field(it, "type_");
             if t.is_empty() { "Movie".to_string() } else { t }
         };
-        let tmdb_id = id_field(it, "tmdb_id");
-        let imdb_id = str_field(it, "imdb_id");
+        let mut tmdb_id = id_field(it, "tmdb_id");
+        if tmdb_id.is_empty() {
+            tmdb_id = provider_id_ci(it, "tmdb");
+        }
+        let mut imdb_id = str_field(it, "imdb_id");
+        if imdb_id.is_empty() {
+            imdb_id = provider_id_ci(it, "imdb");
+        }
         let title = str_field(it, "name");
         let year = it
             .get("year")
@@ -133,6 +157,7 @@ fn parse_hero_slides(raw: &Value, sess: &Session) -> Vec<HeroSlideDto> {
             fallback_url,
             logo_url,
             id,
+            server: sess.server.clone(),
             item_type,
             tmdb_id,
             imdb_id,
@@ -1063,7 +1088,7 @@ pub fn show_hero_with_slot(
     let pre_main_bg_img = pre_main_bg.map(CachedMatch::into_image);
     let pre_main_tone = pre_main_bg_img.as_ref().map(|d| d.dominant_tone_colors());
     let pre_main_ratings =
-        try_cached_external_ratings(&slide.item_type, &slide.tmdb_id, &slide.imdb_id);
+        try_cached_external_ratings(&slide.server, &slide.item_type, &slide.tmdb_id, &slide.imdb_id);
     let need_main_ratings = pre_main_ratings.is_none();
     let pre_main_logo = images::try_cached_best(&slide.logo_url, 240);
     let main_logo_exact = pre_main_logo.as_ref().is_some_and(CachedMatch::is_exact);
@@ -1126,11 +1151,13 @@ pub fn show_hero_with_slot(
         let core_r = ctx.core.clone();
         let ui_r = ctx.ui.clone();
         let want_id_r = slide.id.clone();
+        let srv_r = slide.server.clone();
         let media_type_r = slide.item_type.clone();
         let tmdb_r = slide.tmdb_id.clone();
         let imdb_r = slide.imdb_id.clone();
         std::thread::spawn(move || {
-            let ratings = fetch_external_ratings_cached(&core_r, &media_type_r, &tmdb_r, &imdb_r);
+            let ratings =
+                fetch_external_ratings_cached(&core_r, &srv_r, &media_type_r, &tmdb_r, &imdb_r);
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_r.upgrade() {
                     if ui.get_home_hero().id.as_str() == want_id_r {
@@ -1201,6 +1228,18 @@ pub fn show_hero_with_slot(
                 |_| {},
             );
         }
+        if (!next.tmdb_id.is_empty() || !next.imdb_id.is_empty())
+            && try_cached_external_ratings(&next.server, &next.item_type, &next.tmdb_id, &next.imdb_id).is_none()
+        {
+            let core_nr = ctx.core.clone();
+            let srv_nr = next.server.clone();
+            let mt_nr = next.item_type.clone();
+            let tid_nr = next.tmdb_id.clone();
+            let iid_nr = next.imdb_id.clone();
+            std::thread::spawn(move || {
+                let _ = fetch_external_ratings_cached(&core_nr, &srv_nr, &mt_nr, &tid_nr, &iid_nr);
+            });
+        }
     }
 
     if !slide.logo_url.is_empty() && !main_logo_exact {
@@ -1225,5 +1264,47 @@ pub fn show_hero_with_slot(
                 });
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_hero_slides_extracts_provider_ids_for_external_ratings() {
+        let sess = Session {
+            server: "https://emby.example.com".into(),
+            account_server: "https://emby.example.com".into(),
+            server_name: "Test".into(),
+            token: "tok".into(),
+            user_id: "u1".into(),
+            device_id: "dev1".into(),
+            source_kind: "emby".into(),
+        };
+        let raw = json!([
+            {
+                "id": "m1",
+                "name": "The Sixth Sense",
+                "type_": "Movie",
+                "provider_ids": { "Tmdb": "745", "Imdb": "tt0167404" },
+                "year": 1999,
+                "rating": 8.2
+            },
+            {
+                "id": "m2",
+                "name": "Top Level IDs",
+                "type_": "Series",
+                "tmdb_id": 1396,
+                "imdb_id": "tt0903747"
+            }
+        ]);
+        let slides = parse_hero_slides(&raw, &sess);
+        assert_eq!(slides.len(), 2);
+        assert_eq!(slides[0].tmdb_id, "745");
+        assert_eq!(slides[0].imdb_id, "tt0167404");
+        assert_eq!(slides[0].server, "https://emby.example.com");
+        assert_eq!(slides[1].tmdb_id, "1396");
+        assert_eq!(slides[1].imdb_id, "tt0903747");
     }
 }

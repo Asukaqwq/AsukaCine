@@ -941,7 +941,7 @@ fn open_internal(
             .as_ref()
             .or(pre_poster_img.as_ref())
             .map(|d| d.dominant_tone_colors());
-        let pre_ratings = super::try_cached_external_ratings(&item_type, &tmdb_id, &imdb_id);
+        let pre_ratings = super::try_cached_external_ratings(&sess.server, &item_type, &tmdb_id, &imdb_id);
         let need_ratings = pre_ratings.is_none();
 
         let logo_url = if !direct_logo_url.is_empty() {
@@ -1038,11 +1038,13 @@ fn open_internal(
             let core_r = ctx.core.clone();
             let ui_r = ctx.ui.clone();
             let want_r = effective_item_id.clone();
+            let srv_r = sess.server.clone();
             let mt_r = item_type.clone();
             let tid_r = tmdb_id.clone();
             let iid_r = imdb_id.clone();
             std::thread::spawn(move || {
-                let rs = super::fetch_external_ratings_cached(&core_r, &mt_r, &tid_r, &iid_r);
+                let rs =
+                    super::fetch_external_ratings_cached(&core_r, &srv_r, &mt_r, &tid_r, &iid_r);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_r.upgrade() {
                         if ui.get_detail_item_id().as_str() == want_r {

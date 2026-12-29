@@ -34,6 +34,10 @@ pub struct Item {
     pub has_primary: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub primary_tag: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_backdrop: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_type: Option<String>,
     pub runtime_secs: f64,
     pub resume_secs: f64,
 
@@ -70,6 +74,14 @@ pub struct Item {
     pub backdrop_url: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub logo_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmdb_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub imdb_id: String,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 impl lp_blocklist::BlockItem for Item {
@@ -266,13 +278,15 @@ pub(crate) fn any_id(v: &Value) -> String {
 
 pub(crate) fn from_raw(r: RawItem) -> Item {
     let has_primary = r.image_tags.contains_key("Primary");
+    let has_backdrop = !r.backdrop_image_tags.is_empty();
     let primary_tag = r
         .image_tags
         .get("Primary")
         .and_then(Value::as_str)
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
-    let is_folder = r.is_folder.unwrap_or(false) || r.collection_type.is_some();
+    let collection_type = non_empty(r.collection_type);
+    let is_folder = r.is_folder.unwrap_or(false) || collection_type.is_some();
 
     let mut video_height = None;
     let mut bitrate = None;
@@ -318,6 +332,18 @@ pub(crate) fn from_raw(r: RawItem) -> Item {
         })
         .collect();
 
+    let provider_ids = r.provider_ids.unwrap_or_default();
+    let tmdb_id = provider_ids
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("tmdb"))
+        .and_then(|(_, v)| v.trim().parse::<i64>().ok())
+        .filter(|&n| n > 0);
+    let imdb_id = provider_ids
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("imdb"))
+        .map(|(_, v)| v.trim().to_string())
+        .unwrap_or_default();
+
     Item {
         id: r.id,
         name: r.name.unwrap_or_default(),
@@ -326,6 +352,8 @@ pub(crate) fn from_raw(r: RawItem) -> Item {
         is_folder,
         has_primary,
         primary_tag,
+        has_backdrop,
+        collection_type,
         runtime_secs: r.run_time_ticks.unwrap_or(0) as f64 / 1e7,
         resume_secs: resume_ticks as f64 / 1e7,
         series_name: non_empty(r.series_name),
@@ -340,7 +368,7 @@ pub(crate) fn from_raw(r: RawItem) -> Item {
         genres: r.genres.unwrap_or_default(),
         year: r.production_year,
         rating: r.community_rating,
-        provider_ids: r.provider_ids.unwrap_or_default(),
+        provider_ids,
         presentation_unique_key: non_empty(r.presentation_unique_key),
         path: non_empty(r.path),
         series_id: non_empty(r.series_id),
@@ -351,5 +379,7 @@ pub(crate) fn from_raw(r: RawItem) -> Item {
         poster_url: String::new(),
         backdrop_url: String::new(),
         logo_url: String::new(),
+        tmdb_id,
+        imdb_id,
     }
 }

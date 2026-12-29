@@ -1003,6 +1003,7 @@ private fun ViewsRow(views: List<View>, nav: NavController) {
     val c = Lp.colors
     val app = LocalApp.current
     val coverEpoch by app.viewCoverEpoch.collectAsState()
+    val localReady by app.localReady.collectAsState()
     val wide = xyz.linplayer.app.ui.components.isTabletLandscape()
     val cardW = if (wide) 196.dp else 164.dp
     val cardH = if (wide) 122.dp else 102.dp
@@ -1028,7 +1029,7 @@ private fun ViewsRow(views: List<View>, nav: NavController) {
                         Modifier.align(Alignment.Center).size(26.dp), tint = c.fg3,
                     )
                     NetImage(
-                        app.viewImageUrl(v, 480, coverEpoch), v.name,
+                        if (localReady >= 0) app.viewImageUrl(v, 480, coverEpoch) else null, v.name,
                         Modifier.fillMaxSize(), 14.dp, ContentScale.Crop,
                     )
                     Box(

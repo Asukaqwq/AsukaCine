@@ -165,20 +165,34 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-pub(crate) fn write_image(bytes: Vec<u8>, cached: bool, raw: bool) -> Response<Full<Bytes>> {
+pub(crate) fn write_image_ex(
+    bytes: Vec<u8>,
+    cached: bool,
+    raw: bool,
+    no_store: bool,
+) -> Response<Full<Bytes>> {
     let ct = lp_imgcache::sniff(&bytes);
     let len = bytes.len();
+    let cc = if no_store {
+        "no-store"
+    } else {
+        "public, max-age=604800"
+    };
     let mut b = Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", ct)
         .header("Content-Length", len.to_string())
-        .header("Cache-Control", "public, max-age=604800")
+        .header("Cache-Control", cc)
         .header("Access-Control-Allow-Origin", "*")
         .header("X-LP-Cache", if cached { "hit" } else { "miss" });
     if raw {
         b = b.header("X-LP-Raw", "1");
     }
     b.body(Full::new(Bytes::from(bytes))).unwrap()
+}
+
+pub(crate) fn write_image(bytes: Vec<u8>, cached: bool, raw: bool) -> Response<Full<Bytes>> {
+    write_image_ex(bytes, cached, raw, false)
 }
 
 impl LocalServer {
@@ -518,6 +532,29 @@ impl LocalServer {
         Ok(out)
     }
 
+    pub(crate) fn evict_cached_variants(&self, origin: &str, src: &str, keep_key: &str) {
+        const EVICT_RUNGS: &[u32] = &[
+            120, 180, 220, 240, 330, 450, 480, 600, 720, 800, 1080, 1440, 1920,
+        ];
+        let mut keys = HashSet::new();
+        let raw_key = self.canonical_key(origin, src);
+        keys.insert(src.to_string());
+        keys.insert(raw_key);
+        for &r in EVICT_RUNGS {
+            let r_str = r.to_string();
+            if let Ok(alt_up) = with_size(src, "", &r_str) {
+                let alt_key = self.canonical_key(origin, &alt_up);
+                keys.insert(alt_up);
+                keys.insert(alt_key);
+            }
+        }
+        for k in keys {
+            if k != keep_key {
+                lp_imgcache::remove_2l(&k);
+            }
+        }
+    }
+
     pub(crate) async fn fetch_singleflight(
         &self,
         origin: &str,
@@ -526,17 +563,23 @@ impl LocalServer {
         headers: &[(String, String)],
         want_h: u32,
         raw: bool,
+        force_refresh: bool,
     ) -> Result<Vec<u8>, UpstreamErr> {
+        let flight_key = if force_refresh {
+            format!("{key}#refresh")
+        } else {
+            key.to_string()
+        };
         let (call, is_leader) = {
             let mut g = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(existing) = g.get(key) {
+            if let Some(existing) = g.get(&flight_key) {
                 (Arc::clone(existing), false)
             } else {
                 let c = Arc::new(InflightCall {
                     notify: Arc::new(Notify::new()),
                     result: StdMutex::new(None),
                 });
-                g.insert(key.to_string(), Arc::clone(&c));
+                g.insert(flight_key.clone(), Arc::clone(&c));
                 (c, true)
             }
         };
@@ -551,18 +594,19 @@ impl LocalServer {
         }
 
         let res = self
-            .do_fetch_gated(origin, key, upstream, headers, want_h, raw)
+            .do_fetch_gated(origin, key, upstream, headers, want_h, raw, force_refresh)
             .await;
 
         *call.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(res.clone());
         self.inflight
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(key);
+            .remove(&flight_key);
         call.notify.notify_waiters();
         res
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn do_fetch_gated(
         &self,
         origin: &str,
@@ -571,14 +615,17 @@ impl LocalServer {
         headers: &[(String, String)],
         want_h: u32,
         raw: bool,
+        force_refresh: bool,
     ) -> Result<Vec<u8>, UpstreamErr> {
         let _permit = tokio::time::timeout(FETCH_TIMEOUT, self.gate.acquire())
             .await
             .map_err(|_| UpstreamErr::Network("等待回源名额超时".into()))?
             .map_err(|_| UpstreamErr::Network("服务已关闭".into()))?;
 
-        if let Some(b) = lp_imgcache::get_2l(key) {
-            return Ok(b.to_vec());
+        if !force_refresh {
+            if let Some(b) = lp_imgcache::get_2l(key) {
+                return Ok(b.to_vec());
+            }
         }
         let rem = self.cooldown_remaining(origin);
         if !rem.is_zero() {
@@ -695,10 +742,15 @@ impl LocalServer {
         }
 
         match self
-            .fetch_singleflight(&origin, &key, &upstream, &headers, want_h, raw)
+            .fetch_singleflight(&origin, &key, &upstream, &headers, want_h, raw, force_refresh)
             .await
         {
-            Ok(b) => write_image(b, false, raw),
+            Ok(b) => {
+                if force_refresh {
+                    self.evict_cached_variants(&origin, src, &key);
+                }
+                write_image_ex(b, false, raw, force_refresh)
+            }
             Err(UpstreamErr::Status(404 | 410, _)) | Err(UpstreamErr::NotFound) => {
                 text_resp(StatusCode::NOT_FOUND, "上游图片不存在")
             }
@@ -713,5 +765,135 @@ impl LocalServer {
             }
             Err(e) => text_resp(StatusCode::BAD_GATEWAY, &e.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn force_refresh_bypasses_imgcache_and_evicts_other_rungs() {
+        let tmp = std::env::temp_dir().join(format!("lp-localserve-refresh-{}", fastrand::u64(..)));
+        let _ = std::fs::create_dir_all(&tmp);
+        lp_paths::set_root(tmp.to_string_lossy().as_ref());
+
+        // 1x1 valid PNGs with distinct trailing bytes so we can distinguish v1 vs v2
+        let png_v1: Vec<u8> = vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82, 0x01,
+        ];
+        let mut png_v2 = png_v1.clone();
+        *png_v2.last_mut().unwrap() = 0x02;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let (up_addr, up_tx) = lp_httpx::runtime().block_on(async {
+            let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = ln.local_addr().unwrap();
+            let (tx, mut rx) = oneshot::channel::<()>();
+            let hits_c = Arc::clone(&hits);
+            let b1 = png_v1.clone();
+            let b2 = png_v2.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = &mut rx => break,
+                        acc = ln.accept() => {
+                            let Ok((stream, _)) = acc else { break };
+                            let h = Arc::clone(&hits_c);
+                            let p1 = b1.clone();
+                            let p2 = b2.clone();
+                            tokio::spawn(async move {
+                                let io = TokioIo::new(stream);
+                                let svc = service_fn(move |_req: Request<Incoming>| {
+                                    let n = h.fetch_add(1, Ordering::SeqCst);
+                                    let body = if n == 0 { p1.clone() } else { p2.clone() };
+                                    async move {
+                                        Ok::<_, Infallible>(
+                                            Response::builder()
+                                                .status(StatusCode::OK)
+                                                .header("Content-Type", "image/png")
+                                                .body(Full::new(Bytes::from(body)))
+                                                .unwrap(),
+                                        )
+                                    }
+                                });
+                                let _ = http1::Builder::new().serve_connection(io, svc).await;
+                            });
+                        }
+                    }
+                }
+            });
+            (addr, tx)
+        });
+
+        let srv = LocalServer::start().unwrap();
+        let origin = format!("http://{up_addr}");
+        srv.replace_allowlist(vec![(origin.clone(), vec![])]);
+
+        let src = format!("{origin}/Items/view1/Images/Primary?quality=90");
+        // 预先在另一高度档位写入旧缓存（模拟 MediaHubPage h=720 已缓存旧图）
+        let other_rung_key = with_size(&src, "", "720").unwrap();
+        lp_imgcache::put_2l(&other_rung_key, Arc::from(png_v1.as_slice()));
+
+        let client = lp_httpx::client_for_url(lp_httpx::Lane::Emby, &srv.base_url());
+        let enc_src: String = url::form_urlencoded::byte_serialize(src.as_bytes()).collect();
+        let u_normal = format!("{}/img?src={enc_src}&h=480", srv.base_url());
+        let u_refresh = format!("{}/img?src={enc_src}&h=480&refresh=1&v=1", srv.base_url());
+        let tok = srv.token.clone();
+
+        lp_httpx::runtime().block_on(async {
+            // 1) 首次拉取（h=480）命中上游 v1
+            let r1 = client
+                .get(&u_normal)
+                .header("X-LP-Token", &tok)
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            assert_eq!(r1.as_ref(), png_v1.as_slice());
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+            // 2) 带 refresh=1 必须绕过 L1/L2 缓存回源拿到 v2，并清除 h=720 旧缓存
+            let r2 = client
+                .get(&u_refresh)
+                .header("X-LP-Token", &tok)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                r2.headers()
+                    .get("cache-control")
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-store")
+            );
+            let b2 = r2.bytes().await.unwrap();
+            assert_eq!(b2.as_ref(), png_v2.as_slice());
+            assert_eq!(hits.load(Ordering::SeqCst), 2);
+            assert!(lp_imgcache::get_2l(&other_rung_key).is_none());
+
+            // 3) 后续普通请求（h=480）命中刚更新的 v2
+            let r3 = client
+                .get(&u_normal)
+                .header("X-LP-Token", &tok)
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            assert_eq!(r3.as_ref(), png_v2.as_slice());
+            assert_eq!(hits.load(Ordering::SeqCst), 2);
+        });
+
+        srv.close();
+        let _ = up_tx.send(());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
