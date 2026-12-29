@@ -1,0 +1,12 @@
+[package]
+name = "lp-httpx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fastrand = { workspace = true }
+httpdate = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }

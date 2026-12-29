@@ -25,6 +25,9 @@ param(
     [ValidateSet("all", "win", "win-ui", "android", "android-apk")]
     [string]$Target = "all",
 
+    [ValidateSet("go", "rust")]
+    [string]$Core = "go",
+
     [string]$Abi = "arm64-v8a",
 
     [switch]$SkipTests,
@@ -116,6 +119,14 @@ function Warn-SecretsIfMissing {
 
 function Build-WinCore {
     Warn-SecretsIfMissing
+    if ($Core -eq "rust") {
+        $rustArgs = @("-Target", "windows", "-CopyToStage")
+        if ($Public) { $rustArgs += "-Public" }
+        if ($SkipTests) { $rustArgs += "-SkipTests" }
+        & (Join-Path $PSScriptRoot "build-core-rust.ps1") @rustArgs
+        Assert-LastExit "编译 Windows Rust lpcore.dll"
+        return
+    }
     $bash = Find-GitBash
     $bashRoot = Convert-ToBashPath $Root
     Write-Host "`n=== [Windows Core] 编译 lpcore.dll ===" -ForegroundColor Cyan
@@ -211,6 +222,13 @@ function Init-AndroidEnv {
 function Build-AndroidCore {
     Warn-SecretsIfMissing
     $null = Init-AndroidEnv
+    if ($Core -eq "rust") {
+        $rustArgs = @("-Target", "android", "-Abi", $Abi, "-CopyToStage", "-SkipTests")
+        if ($Public) { $rustArgs += "-Public" }
+        & (Join-Path $PSScriptRoot "build-core-rust.ps1") @rustArgs
+        Assert-LastExit "编译 Android Rust liblpcore.so"
+        return
+    }
     $bash = Find-GitBash
     $bashRoot = Convert-ToBashPath $Root
     Write-Host "`n=== [Android Core] 编译 liblpcore.so ($Abi) ===" -ForegroundColor Cyan

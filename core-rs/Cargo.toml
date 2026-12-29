@@ -1,0 +1,54 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/lp-paths",
+    "crates/lp-bus",
+    "crates/lp-secrets",
+    "crates/lp-config",
+    "crates/lp-httpx",
+    "crates/lp-system",
+    "crates/lp-ffi",
+]
+
+[workspace.package]
+version = "1.1.7"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[workspace.dependencies]
+aes = "0.8"
+base64 = "0.22"
+cbc = { version = "0.1", features = ["alloc"] }
+fastrand = "2"
+httpdate = "1"
+jni-sys = "0.4"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "http2", "gzip", "deflate", "brotli", "json", "stream", "socks"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
+url = "2"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+lp-paths = { path = "crates/lp-paths" }
+lp-bus = { path = "crates/lp-bus" }
+lp-secrets = { path = "crates/lp-secrets" }
+lp-config = { path = "crates/lp-config" }
+lp-httpx = { path = "crates/lp-httpx" }
+lp-system = { path = "crates/lp-system" }
+
+[profile.release]
+# 保留 panic = "unwind"：SPEC §5.10 要求核心层用 catch_unwind 拦住命令 panic，避免击穿 FFI 杀宿主进程。
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
