@@ -7,6 +7,11 @@ members = [
     "crates/lp-config",
     "crates/lp-httpx",
     "crates/lp-system",
+    "crates/lp-blocklist",
+    "crates/lp-imgcache",
+    "crates/lp-net",
+    "crates/lp-account",
+    "crates/lp-prefs",
     "crates/lp-ffi",
 ]
 
@@ -18,14 +23,23 @@ license = "AGPL-3.0-only"
 [workspace.dependencies]
 aes = "0.8"
 base64 = "0.22"
+bytes = "1"
 cbc = { version = "0.1", features = ["alloc"] }
 fastrand = "2"
+flate2 = "1"
+hex = "0.4"
+http = "1"
+http-body-util = "0.1"
 httpdate = "1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 jni-sys = "0.4"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "http2", "gzip", "deflate", "brotli", "json", "stream", "socks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
 url = "2"
 windows-sys = { version = "0.59", features = [
@@ -45,6 +59,11 @@ lp-secrets = { path = "crates/lp-secrets" }
 lp-config = { path = "crates/lp-config" }
 lp-httpx = { path = "crates/lp-httpx" }
 lp-system = { path = "crates/lp-system" }
+lp-blocklist = { path = "crates/lp-blocklist" }
+lp-imgcache = { path = "crates/lp-imgcache" }
+lp-net = { path = "crates/lp-net" }
+lp-account = { path = "crates/lp-account" }
+lp-prefs = { path = "crates/lp-prefs" }
 
 [profile.release]
 # 保留 panic = "unwind"：SPEC §5.10 要求核心层用 catch_unwind 拦住命令 panic，避免击穿 FFI 杀宿主进程。

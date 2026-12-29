@@ -13,6 +13,12 @@ use lp_bus::{BusError, E_INTERNAL, E_INVALID, E_NETWORK, E_NOTFOUND};
 
 const REPO: &str = "Asukaqwq/AsukaCine";
 
+pub const GITHUB_PROXIES: &[&str] = &[
+    "https://gh-proxy.com",
+    "https://ghproxy.net",
+    "https://github.akams.cn",
+];
+
 fn github_api_base() -> String {
     std::env::var("LP_UPDATE_API")
         .ok()

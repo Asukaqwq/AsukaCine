@@ -49,9 +49,37 @@ unsafe fn copy_cstr(ptr: *const c_char) -> String {
         .into_owned()
 }
 
-fn register_all_commands() {
+fn register_all_commands(version: &str) {
     lp_system::register_commands();
-    // Phase 1–4 模块命令将依次在此注册，与 core/commands/register.go 保持唯一真值入口。
+    lp_account::register_commands(version);
+    lp_prefs::register_commands(version);
+    // Phase 2–4 模块命令将依次在此注册，与 core/commands/register.go 保持唯一真值入口。
+}
+
+fn start_localserve_and_sync(sync_allowlist: bool) {
+    match lp_net::localserve::LocalServer::start() {
+        Ok(srv) => {
+            let base_url = srv.base_url();
+            let token = srv.token.clone();
+            lp_net::localserve::set_default(Some(srv));
+            let actor_src = lp_config::current().prefs_of().actor_avatar_source;
+            lp_net::actor_avatar::set_actor_avatar_source_default(&actor_src);
+            if sync_allowlist {
+                lp_account::sync_image_allowlist();
+            }
+            lp_bus::emit(
+                "localserve.ready",
+                &serde_json::json!({
+                    "baseUrl": base_url,
+                    "token": token,
+                }),
+                "",
+            );
+        }
+        Err(e) => {
+            lp_bus::logf("error", &format!("本地数据通道起不来(图片将全部为空): {e}"));
+        }
+    }
 }
 
 fn init_core(cfg_json: &str) {
@@ -61,6 +89,19 @@ fn init_core(cfg_json: &str) {
     if !host_cfg.data_dir.is_empty() {
         lp_paths::set_root(&host_cfg.data_dir);
     }
+
+    // 按平台设置图片 L1 内存缓存上限（L2 磁盘 4 GiB 缓存保持不变）。
+    if host_cfg.platform.to_ascii_lowercase().starts_with("android") {
+        lp_imgcache::set_mem_limit(24 * 1024 * 1024);
+    } else if host_cfg.player_only {
+        lp_imgcache::set_mem_limit(16 * 1024 * 1024);
+    } else {
+        lp_imgcache::set_mem_limit(32 * 1024 * 1024);
+    }
+
+    // 挂接 CF 优选路由改写与内存清理钩子。
+    lp_config::register_cf_resolver(lp_net::cf::local_url_for);
+    lp_system::register_trim_memory_hook(lp_imgcache::mem_clear);
 
     let ver = if host_cfg.version.trim().is_empty() {
         DEFAULT_VERSION.to_string()
@@ -76,9 +117,6 @@ fn init_core(cfg_json: &str) {
     // 3. 尽量早钉独显偏好。
     lp_system::gpupref::pin_high_performance_gpu();
 
-    // 4. 注册全部命令。
-    register_all_commands();
-
     if let Err(e) = lp_paths::ensure_dirs() {
         lp_bus::logf("error", &format!("建数据目录失败: {e}"));
     }
@@ -87,6 +125,7 @@ fn init_core(cfg_json: &str) {
         if let Err(e) = lp_config::load() {
             lp_bus::logf("error", &format!("配置加载失败(不会退回空配置): {e}"));
         }
+        register_all_commands(&ver);
         let cfg = lp_config::current();
         lp_httpx::tlspolicy::set_insecure_hosts(&cfg.insecure_hosts());
         let proxy = cfg.proxy_conf().proxy_url();
@@ -106,7 +145,7 @@ fn init_core(cfg_json: &str) {
         return;
     }
 
-    // 5. 绿色包同级升级接管必须排在 config::load 之前。
+    // 4. 绿色包同级升级接管必须排在 config::load 之前。
     if !host_cfg.platform.eq_ignore_ascii_case("android") {
         if let Some((from, n)) = lp_paths::adopt_previous_install() {
             lp_bus::logf(
@@ -119,6 +158,7 @@ fn init_core(cfg_json: &str) {
     if let Err(e) = lp_config::load() {
         lp_bus::logf("error", &format!("配置加载失败(不会退回空配置): {e}"));
     }
+    lp_blocklist::load();
 
     let cfg = lp_config::current();
     lp_httpx::tlspolicy::set_insecure_hosts(&cfg.insecure_hosts());
@@ -135,7 +175,13 @@ fn init_core(cfg_json: &str) {
         lp_bus::logf("info", "已启用出网代理(回环地址不走代理)");
     }
 
-    // 6. 快捷方式体检排在 config::load 之后异步执行。
+    // 5. 注册全部命令（含恢复持久化的 CF 优选反代，故排在 config::load 之后）。
+    register_all_commands(&ver);
+
+    // 6. 启动本地图片通道并同步白名单。
+    start_localserve_and_sync(true);
+
+    // 7. 快捷方式体检排在 config::load 之后异步执行。
     let _ = std::thread::Builder::new()
         .name("lp-shortcut-repair".into())
         .spawn(lp_system::shortcut::repair_shortcuts_if_moved);
@@ -231,6 +277,12 @@ pub unsafe extern "C" fn lp_free(p: *mut c_char) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_shutdown() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
+        lp_prefs::shutdown_cf_proxies();
+        lp_net::cf::clear();
+        if let Some(srv) = lp_net::localserve::default() {
+            srv.close();
+        }
+        lp_net::localserve::set_default(None);
         lp_bus::shutdown();
     }));
 }
@@ -334,6 +386,8 @@ mod tests {
         assert_eq!(results[&102]["data"]["coreRuntime"], Value::String("rust".into()));
         assert_eq!(results[&103]["ok"], Value::Bool(true));
         assert!(results[&103]["data"]["config"].as_str().unwrap().contains("config.json"));
+        // Phase 0 (20 system) + Phase 1 (21 account + 37 prefs) = 78 条标准命令
+        assert_eq!(lp_bus::commands().len(), 78);
 
         let mut alloc = 0i64;
         let mut freed = 0i64;

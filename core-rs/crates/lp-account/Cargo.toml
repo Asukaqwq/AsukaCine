@@ -1,0 +1,19 @@
+[package]
+name = "lp-account"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+lp-bus = { workspace = true }
+lp-config = { workspace = true }
+lp-httpx = { workspace = true }
+lp-net = { workspace = true }
+lp-paths = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }

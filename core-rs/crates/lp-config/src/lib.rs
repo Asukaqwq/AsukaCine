@@ -6,8 +6,11 @@
 //! 3. 写入采用同目录临时文件 + `sync_all` + 原子替换，绝不就地截断。
 
 pub mod account;
+pub mod backup;
 pub mod prefs;
 pub mod proxy;
+pub mod psource;
+pub mod transfer;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -17,8 +20,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub use account::{Account, RemoteLine, ServerLine, norm_line_url, register_cf_resolver};
+pub use backup::{BackupPreview, apply_backup, decode_backup, encode_backup, preview_backup};
 pub use prefs::{AITranslatePrefs, ASRPrefs, Prefs, SkipRange, clamp_search_history};
 pub use proxy::ProxyConfig;
+pub use psource::PluginSource;
+pub use transfer::{decode_transfer, encode_transfer, merge_accounts};
 
 fn d_true() -> bool {
     true
@@ -463,5 +469,47 @@ mod tests {
             proxy_media: true,
         };
         assert_eq!(p.proxy_url(), "socks4a://u%40name:p%3Aw@127.0.0.1:1080");
+    }
+
+    #[test]
+    fn transfer_qr_and_backup_roundtrip_preserve_accounts_and_drop_dead_paths() {
+        let mut a = Account {
+            server: "https://emby.example.com".into(),
+            token: "tok-123".into(),
+            user_id: "u1".into(),
+            user_name: "alice".into(),
+            name: "测试服".into(),
+            ..Account::default()
+        };
+        a.set_rest_value("source_kind", Value::String("emby".into()));
+        let qr = encode_transfer(&[a.clone()], 1700000000);
+        assert!(qr.starts_with("LPSYNC1:"));
+        let decoded = decode_transfer(&qr).unwrap();
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].server, "https://emby.example.com");
+        assert_eq!(decoded[0].token, "tok-123");
+        assert_eq!(decoded[0].name, "测试服");
+
+        let mut cfg = AppConfig::default();
+        cfg.accounts.push(a);
+        cfg.theme = "dark".into();
+        let mut p = Prefs::default();
+        p.ui_font = "/nonexistent/path/font.ttf".into();
+        p.detail_blur = 65;
+        cfg.set_prefs(p).unwrap();
+
+        let bak = encode_backup(&cfg, 1700000001, true, true).unwrap();
+        let container = decode_backup(&bak).unwrap();
+        let prev = preview_backup(&container);
+        assert_eq!(prev.accounts, 1);
+        assert!(prev.has_settings);
+
+        let mut dst = AppConfig::default();
+        let (n, restored) = apply_backup(&mut dst, &container, true, true);
+        assert_eq!(n, 1);
+        assert!(restored);
+        assert_eq!(dst.theme, "dark");
+        assert_eq!(dst.prefs_of().detail_blur, 65);
+        assert_eq!(dst.prefs_of().ui_font, "");
     }
 }
