@@ -291,22 +291,51 @@ pub fn fetch_external_ratings(media_type: &str, tmdb_id: &str, imdb_id: &str) ->
 
     lp_httpx::runtime().block_on(async move {
         let notify = loop {
-            let existing = {
+            let waiter = {
                 let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(n) = g.inflight.get(&cache_key) {
-                    Some(Arc::clone(n))
+                    let n_arc = Arc::clone(n);
+                    Some((Arc::clone(&n_arc), n_arc.notified_owned()))
                 } else {
                     let n = Arc::new(Notify::new());
                     g.inflight.insert(cache_key.clone(), Arc::clone(&n));
                     break n;
                 }
             };
-            if let Some(n) = existing {
-                n.notified().await;
+            if let Some((n, fut)) = waiter {
+                let mut fut = std::pin::pin!(fut);
+                fut.as_mut().enable();
+                let still_inflight = state()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .inflight
+                    .get(&cache_key)
+                    .is_some_and(|cur| Arc::ptr_eq(cur, &n));
+                if still_inflight {
+                    fut.await;
+                }
                 if let Some(hit) = read_cache(&cache_key) {
                     return hit;
                 }
             }
+        };
+
+        struct InflightGuard {
+            key: String,
+            notify: Arc<Notify>,
+        }
+        impl Drop for InflightGuard {
+            fn drop(&mut self) {
+                {
+                    let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+                    g.inflight.remove(&self.key);
+                }
+                self.notify.notify_waiters();
+            }
+        }
+        let _guard = InflightGuard {
+            key: cache_key.clone(),
+            notify,
         };
 
         let result = async {
@@ -344,11 +373,6 @@ pub fn fetch_external_ratings(media_type: &str, tmdb_id: &str, imdb_id: &str) ->
         }
         .await;
 
-        {
-            let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
-            g.inflight.remove(&cache_key);
-        }
-        notify.notify_waiters();
         result
     })
 }

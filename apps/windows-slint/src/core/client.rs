@@ -353,4 +353,11 @@ fn pump_loop(inner: Arc<Inner>) {
             _ => {}
         }
     }
+    // 退出时清空挂起回调通道，防止调用线程在 shutdown/EOF 后永久阻塞于 rx.recv()
+    if let Ok(mut pending) = inner.pending.lock() {
+        pending.clear();
+    }
+    if let Ok(mut partials) = inner.partials.lock() {
+        partials.clear();
+    }
 }

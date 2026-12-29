@@ -570,28 +570,65 @@ impl LocalServer {
         } else {
             key.to_string()
         };
-        let (call, is_leader) = {
-            let mut g = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(existing) = g.get(&flight_key) {
-                (Arc::clone(existing), false)
-            } else {
-                let c = Arc::new(InflightCall {
-                    notify: Arc::new(Notify::new()),
-                    result: StdMutex::new(None),
-                });
-                g.insert(flight_key.clone(), Arc::clone(&c));
-                (c, true)
+        let call = loop {
+            let (call, is_leader, notified) = {
+                let mut g = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(existing) = g.get(&flight_key) {
+                    let c = Arc::clone(existing);
+                    let n = c.notify.clone().notified_owned();
+                    (c, false, Some(n))
+                } else {
+                    let c = Arc::new(InflightCall {
+                        notify: Arc::new(Notify::new()),
+                        result: StdMutex::new(None),
+                    });
+                    g.insert(flight_key.clone(), Arc::clone(&c));
+                    (c, true, None)
+                }
+            };
+
+            if is_leader {
+                break call;
+            }
+            let mut notified = std::pin::pin!(notified.unwrap());
+            notified.as_mut().enable();
+            if let Some(res) = call.result.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                return res;
+            }
+            notified.await;
+            if let Some(res) = call.result.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                return res;
             }
         };
 
-        if !is_leader {
-            loop {
-                if let Some(res) = call.result.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                    return res;
+        struct InflightGuard<'a> {
+            inflight: &'a StdMutex<HashMap<String, Arc<InflightCall>>>,
+            key: String,
+            call: Arc<InflightCall>,
+            done: bool,
+        }
+        impl Drop for InflightGuard<'_> {
+            fn drop(&mut self) {
+                if !self.done {
+                    let mut rg = self.call.result.lock().unwrap_or_else(|e| e.into_inner());
+                    if rg.is_none() {
+                        *rg = Some(Err(UpstreamErr::Network("请求已取消".into())));
+                    }
+                    drop(rg);
+                    self.inflight
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&self.key);
+                    self.call.notify.notify_waiters();
                 }
-                call.notify.notified().await;
             }
         }
+        let mut guard = InflightGuard {
+            inflight: &self.inflight,
+            key: flight_key.clone(),
+            call: Arc::clone(&call),
+            done: false,
+        };
 
         let res = self
             .do_fetch_gated(origin, key, upstream, headers, want_h, raw, force_refresh)
@@ -602,6 +639,7 @@ impl LocalServer {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&flight_key);
+        guard.done = true;
         call.notify.notify_waiters();
         res
     }
@@ -895,5 +933,71 @@ mod tests {
         srv.close();
         let _ = up_tx.send(());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn singleflight_leader_cancellation_does_not_deadlock_followers() {
+        let srv = LocalServer::start().unwrap();
+        let (up_addr, up_tx) = lp_httpx::runtime().block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (tx, mut rx) = oneshot::channel::<()>();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = &mut rx => break,
+                        acc = listener.accept() => {
+                            let Ok((stream, _)) = acc else { break };
+                            tokio::spawn(async move {
+                                let io = TokioIo::new(stream);
+                                let svc = service_fn(|_req: Request<Incoming>| async move {
+                                    // 刻意延迟，让首个 leader 请求超时取消
+                                    tokio::time::sleep(Duration::from_millis(600)).await;
+                                    Ok::<_, Infallible>(
+                                        Response::builder()
+                                            .status(StatusCode::OK)
+                                            .header("Content-Type", "image/png")
+                                            .body(Full::new(Bytes::from_static(b"\x89PNG\r\n\x1a\n12345678")))
+                                            .unwrap(),
+                                    )
+                                });
+                                let _ = http1::Builder::new().serve_connection(io, svc).await;
+                            });
+                        }
+                    }
+                }
+            });
+            (addr, tx)
+        });
+
+        let origin = format!("http://{up_addr}");
+        let url = format!("{origin}/slow.png");
+        let inner = Arc::clone(&srv);
+        lp_httpx::runtime().block_on(async {
+            let i1 = Arc::clone(&inner);
+            let o1 = origin.clone();
+            let u1 = url.clone();
+            let leader = tokio::spawn(async move {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(80),
+                    i1.fetch_singleflight(&o1, &u1, &u1, &[], 0, true, false),
+                )
+                .await;
+            });
+
+            // 稍等让 leader 进入 inflight，再发 follower
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let res = tokio::time::timeout(
+                Duration::from_secs(2),
+                inner.fetch_singleflight(&origin, &url, &url, &[], 0, true, false),
+            )
+            .await;
+            let _ = leader.await;
+            assert!(res.is_ok(), "follower must not deadlock after leader cancellation");
+            assert!(inner.inflight.lock().unwrap().is_empty());
+        });
+
+        srv.close();
+        let _ = up_tx.send(());
     }
 }

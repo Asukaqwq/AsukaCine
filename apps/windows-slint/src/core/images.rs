@@ -1628,7 +1628,9 @@ fn fetch_once_conn(
     // 按当前显示器真实 DPI 缩放倍率计算物理目标高度（使显示尺寸与纹理像素保持 1.15×~1.45× 黄金区间）：
     // 既避免 125%~200% 高分屏下把 600×905 海报硬压到 330px 再放大发糊，又避免 4K 原图无 Mipmap 缩小起锯齿。
     let target_h = ((rung as f32) * display_scale()).round().clamp(240.0, 1600.0) as u32;
+    let mut downscaled = false;
     if orig_h > target_h.saturating_mul(115) / 100 && orig_w > 0 && orig_h > 0 {
+        downscaled = true;
         if orig_h > target_h.saturating_mul(4) {
             let mid_h = target_h.saturating_mul(2);
             let mid_w = ((orig_w as f64) * (mid_h as f64) / (orig_h as f64))
@@ -1648,7 +1650,8 @@ fn fetch_once_conn(
     FetchOutcome::Ok {
         img: DecodedImage { buf },
         cache_hit,
-        is_raw,
+        // 已被按小档位缩小的图不能再以 #raw 入库，否则后续头图/详情高分请求会命中糊图
+        is_raw: is_raw && !downscaled,
     }
 }
 

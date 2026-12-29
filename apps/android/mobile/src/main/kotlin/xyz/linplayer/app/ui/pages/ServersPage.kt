@@ -333,7 +333,12 @@ fun ServersPage(nav: NavController) {
             ) {
                 // 双列 / 多列卡片网格（主媒体服务器与网盘）
                 if (primaryAccounts.isNotEmpty()) {
-                    items(primaryAccounts.chunked(gridCols)) { row ->
+                    val primaryRows = primaryAccounts.chunked(gridCols)
+                    items(
+                        items = primaryRows,
+                        key = { row -> "srv-row:${row.first().id}" },
+                        contentType = { "srv-row" },
+                    ) { row ->
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = hPad, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -917,9 +922,9 @@ private fun IconDialog(a: Account, onClose: () -> Unit, onChanged: () -> Unit) {
          它会当场再开一层,把后面整个文件吞掉(本轮实测踩过)。 */
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val path = copyToCache(ctx, uri)
-        if (path == null) { app.toast("这张图读不出来", ToastKind.Error); return@rememberLauncherForActivityResult }
         scope.launch {
+            val path = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { copyToCache(ctx, uri) }
+            if (path == null) { app.toast("这张图读不出来", ToastKind.Error); return@launch }
             runCatching {
                 app.call("account.setAccountIconFile", args("server_id" to a.id, "file_path" to path))
             }.onSuccess { onChanged(); app.toast("图标已换", ToastKind.Ok); onClose() }

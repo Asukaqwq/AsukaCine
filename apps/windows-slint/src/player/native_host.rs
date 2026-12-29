@@ -50,6 +50,7 @@ pub struct VideoSurfaceHost {
     parent: isize,
     video_hwnd: isize,
     bound: bool,
+    binding: bool,
     last_bounds: Cell<(i32, i32, i32, i32)>,
 }
 
@@ -59,6 +60,7 @@ impl VideoSurfaceHost {
             parent: 0,
             video_hwnd: 0,
             bound: false,
+            binding: false,
             last_bounds: Cell::new((0, 0, 0, 0)),
         }
     }
@@ -110,6 +112,9 @@ impl VideoSurfaceHost {
                 );
             }
         }
+        if self.video_hwnd != 0 && !self.bound {
+            self.binding = true;
+        }
         (self.video_hwnd, self.bound)
     }
 
@@ -120,7 +125,16 @@ impl VideoSurfaceHost {
         core.set_surface(SURFACE_KIND_HWND, video_hwnd, w.max(1), h.max(1)) == 0
     }
 
-    pub fn mark_bound(&mut self, ok: bool) {
+    /// 校验句柄是否仍是当前活跃子窗：若绑定期间窗口已被 detach，立刻解绑并拒绝把 bound 标为 true。
+    pub fn mark_bound(&mut self, core: &CoreClient, hwnd: isize, ok: bool) {
+        self.binding = false;
+        if self.video_hwnd != hwnd || hwnd == 0 {
+            if ok {
+                core.set_surface(0, 0, 0, 0);
+            }
+            self.bound = false;
+            return;
+        }
         self.bound = ok;
     }
 
@@ -201,9 +215,10 @@ impl VideoSurfaceHost {
 
     /// ☠ 必须先调用 `core.set_surface(0, ...)` 同步解绑,等 mpv 停止访问 SwapChain 后才能 DestroyWindow。
     pub fn detach(&mut self, core: &CoreClient) {
-        if self.bound {
+        if self.bound || self.binding {
             core.set_surface(0, 0, 0, 0);
             self.bound = false;
+            self.binding = false;
         }
         if self.video_hwnd != 0 {
             let hwnd = HWND(self.video_hwnd as *mut std::ffi::c_void);

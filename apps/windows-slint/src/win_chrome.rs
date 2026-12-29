@@ -695,13 +695,6 @@ pub fn is_main_minimized() -> bool {
     MAIN_MINIMIZED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-pub fn is_hwnd_foreground(hwnd_val: isize) -> bool {
-    if hwnd_val == 0 {
-        return false;
-    }
-    unsafe { GetForegroundWindow().0 as isize == hwnd_val }
-}
-
 pub fn enable_high_res_timer() -> HighResTimerGuard {
     set_high_res_timer(true);
     HighResTimerGuard
@@ -1882,7 +1875,7 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 /// Win32 原生文件夹选择器(COM IFileOpenDialog + FOS_PICKFOLDERS)。
 pub fn pick_folder(title: &str) -> Option<String> {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let co_ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         let res = (|| -> windows::core::Result<String> {
             let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
             let opts = dialog.GetOptions()?;
@@ -1896,7 +1889,9 @@ pub fn pick_folder(title: &str) -> Option<String> {
             CoTaskMemFree(Some(ptr.0.cast()));
             Ok(text)
         })();
-        CoUninitialize();
+        if co_ok {
+            CoUninitialize();
+        }
         res.ok().filter(|s| !s.is_empty())
     }
 }
@@ -1904,7 +1899,7 @@ pub fn pick_folder(title: &str) -> Option<String> {
 /// Win32 原生文件打开选择器。filter_spec 例如 `("字幕文件", "*.srt;*.ass;*.ssa;*.vtt;*.sub")`。
 pub fn pick_file(title: &str, filter_name: &str, filter_spec: &str) -> Option<String> {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let co_ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         let res = (|| -> windows::core::Result<String> {
             let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
             let opts = dialog.GetOptions()?;
@@ -1933,7 +1928,9 @@ pub fn pick_file(title: &str, filter_name: &str, filter_spec: &str) -> Option<St
             CoTaskMemFree(Some(ptr.0.cast()));
             Ok(text)
         })();
-        CoUninitialize();
+        if co_ok {
+            CoUninitialize();
+        }
         res.ok().filter(|s| !s.is_empty())
     }
 }
@@ -1946,7 +1943,7 @@ pub fn save_file(
     filter_spec: &str,
 ) -> Option<String> {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let co_ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         let res = (|| -> windows::core::Result<String> {
             let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL)?;
             let opts = dialog.GetOptions()?;
@@ -1969,7 +1966,9 @@ pub fn save_file(
             CoTaskMemFree(Some(ptr.0.cast()));
             Ok(text)
         })();
-        CoUninitialize();
+        if co_ok {
+            CoUninitialize();
+        }
         res.ok().filter(|s| !s.is_empty())
     }
 }

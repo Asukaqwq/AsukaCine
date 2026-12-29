@@ -668,10 +668,16 @@ pub fn open_view(ctx: &AppCtx, parent_id: String, sort_by: String) {
 
 pub fn query_current(ctx: &AppCtx, start_index: usize, append: bool) {
     let Some(ui) = ctx.ui.upgrade() else {
+        if append {
+            LIBRARY_PAGE_BUSY.store(false, std::sync::atomic::Ordering::Release);
+        }
         return;
     };
     let parent_id = ui.get_library_active_view().to_string();
     if parent_id.is_empty() {
+        if append {
+            LIBRARY_PAGE_BUSY.store(false, std::sync::atomic::Ordering::Release);
+        }
         return;
     }
     let sort_by = ui.get_library_sort_by().to_string();

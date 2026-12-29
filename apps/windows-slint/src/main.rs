@@ -426,15 +426,34 @@ fn main() -> Result<()> {
                 }
             }
             "download.progress" => {
-                let ui_weak = c.ui.clone();
-                let c2 = c.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_weak.upgrade() {
-                        if ui.get_current_route().as_str() == "downloads" {
-                            downloads::refresh(&c2);
+                // 节流至 >=500ms 且走轻量 refresh_poll，避免高频下载进度事件触发全量重建风暴
+                static LAST_DL_EV_MS: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let prev = LAST_DL_EV_MS.load(std::sync::atomic::Ordering::Relaxed);
+                if now_ms.saturating_sub(prev) >= 500
+                    && LAST_DL_EV_MS
+                        .compare_exchange(
+                            prev,
+                            now_ms,
+                            std::sync::atomic::Ordering::AcqRel,
+                            std::sync::atomic::Ordering::Relaxed,
+                        )
+                        .is_ok()
+                {
+                    let ui_weak = c.ui.clone();
+                    let c2 = c.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_weak.upgrade() {
+                            if ui.get_current_route().as_str() == "downloads" {
+                                downloads::refresh_poll(&c2);
+                            }
                         }
-                    }
-                });
+                    });
+                }
             }
             "prefs.asrDownloadProgress" => {
                 settings::handle_asr_download_progress(&c, &ev.data);
@@ -567,7 +586,10 @@ fn main() -> Result<()> {
                         p["window_x"] = json!(x);
                         p["window_y"] = json!(y);
                     }
-                    let _ = c.core.prefs_set_prefs(p);
+                    let core_pref = c.core.clone();
+                    std::thread::spawn(move || {
+                        let _ = core_pref.prefs_set_prefs(p);
+                    });
                 }
                 let _ = ui.hide();
                 c.main_visible.store(false, std::sync::atomic::Ordering::Relaxed);

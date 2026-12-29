@@ -3,13 +3,15 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::body::Incoming;
+use http_body_util::{BodyExt, Either, Full};
+use hyper::body::{Body, Frame, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
@@ -17,7 +19,7 @@ use hyper_util::rt::TokioIo;
 use reqwest::{Client, redirect};
 use serde::Serialize;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 const CF_IPV4_CIDRS: &[(&str, u32)] = &[
     ("173.245.48.0", 20),
@@ -336,7 +338,30 @@ pub fn start_proxy(
     })
 }
 
-async fn proxy_once(state: Arc<RwLock<ProxyInner>>, req: Request<Incoming>) -> Response<Full<Bytes>> {
+struct StreamChannelBody {
+    rx: mpsc::Receiver<Result<Bytes, std::io::Error>>,
+}
+
+impl Body for StreamChannelBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        match self.rx.poll_recv(cx) {
+            Poll::Ready(Some(Ok(b))) => Poll::Ready(Some(Ok(Frame::data(b)))),
+            Poll::Ready(Some(Err(e))) => Poll::Ready(Some(Err(e))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+type ProxyBody = Either<Full<Bytes>, StreamChannelBody>;
+
+async fn proxy_once(state: Arc<RwLock<ProxyInner>>, req: Request<Incoming>) -> Response<ProxyBody> {
     let (client, scheme, host, port) = {
         let g = state.read().unwrap_or_else(|e| e.into_inner());
         (g.client.clone(), g.scheme.clone(), g.host.clone(), g.port)
@@ -356,7 +381,7 @@ async fn proxy_once(state: Arc<RwLock<ProxyInner>>, req: Request<Incoming>) -> R
             return Response::builder()
                 .status(StatusCode::BAD_REQUEST)
                 .header("Connection", "close")
-                .body(Full::new(Bytes::from(format!("读请求体失败: {e}"))))
+                .body(Either::Left(Full::new(Bytes::from(format!("读请求体失败: {e}")))))
                 .unwrap();
         }
     };
@@ -378,10 +403,9 @@ async fn proxy_once(state: Arc<RwLock<ProxyInner>>, req: Request<Incoming>) -> R
     }
 
     match out_req.send().await {
-        Ok(resp) => {
+        Ok(mut resp) => {
             let status = resp.status();
             let hdrs = resp.headers().clone();
-            let data = resp.bytes().await.unwrap_or_default();
             let mut builder = Response::builder().status(status);
             for (k, v) in &hdrs {
                 if k.as_str().eq_ignore_ascii_case("connection")
@@ -391,17 +415,39 @@ async fn proxy_once(state: Arc<RwLock<ProxyInner>>, req: Request<Incoming>) -> R
                 }
                 builder = builder.header(k, v);
             }
-            // 必须声明 Connection: close，避免 mpv/ffmpeg 管线化 Range 卡死。
+            // 流式转发响应体（有界背压通道），避免大视频整片读入内存 OOM；客户端断开时自动终止上游拉取。
+            let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+            tokio::spawn(async move {
+                loop {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => {
+                            if !chunk.is_empty() && tx.send(Ok(chunk)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            let _ = tx
+                                .send(Err(std::io::Error::new(
+                                    std::io::ErrorKind::Other,
+                                    e.to_string(),
+                                )))
+                                .await;
+                            break;
+                        }
+                    }
+                }
+            });
+            // 必须声明 Connection: close，避免 mpv/ffmpeg 管线化 Range 卡死；保留上游原始 Content-Length 不重复追加。
             builder
                 .header("Connection", "close")
-                .header("Content-Length", data.len().to_string())
-                .body(Full::new(data))
+                .body(Either::Right(StreamChannelBody { rx }))
                 .unwrap()
         }
         Err(e) => Response::builder()
             .status(StatusCode::BAD_GATEWAY)
             .header("Connection", "close")
-            .body(Full::new(Bytes::from(format!("反代上游连不上: {e}"))))
+            .body(Either::Left(Full::new(Bytes::from(format!("反代上游连不上: {e}")))))
             .unwrap(),
     }
 }

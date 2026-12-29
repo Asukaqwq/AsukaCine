@@ -131,14 +131,26 @@ impl Store {
         Self::new(lp_paths::history_file())
     }
 
-    pub fn load_document(&self) -> Document {
-        let Ok(b) = fs::read(&self.path) else {
-            return Document::default();
+    pub fn load_document_strict(&self) -> Result<Document, String> {
+        let b = match fs::read(&self.path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Document::default()),
+            Err(e) => return Err(format!("读取观看历史失败: {e}")),
         };
         if b.is_empty() {
-            return Document::default();
+            return Ok(Document::default());
         }
-        serde_json::from_slice::<Document>(&b).unwrap_or_default()
+        serde_json::from_slice::<Document>(&b).map_err(|e| {
+            let bak = self.path.with_extension("json.corrupt");
+            if !bak.exists() {
+                let _ = fs::copy(&self.path, &bak);
+            }
+            format!("解析观看历史失败(已拒绝覆盖，备份至 {}): {e}", bak.display())
+        })
+    }
+
+    pub fn load_document(&self) -> Document {
+        self.load_document_strict().unwrap_or_default()
     }
 
     pub fn load_scope(&self, scope_key: &str) -> Vec<Record> {
@@ -166,7 +178,7 @@ impl Store {
             drop.insert(id.as_str());
         }
         let mut kept: Vec<Record> = self
-            .load_document()
+            .load_document_strict()?
             .records
             .into_iter()
             .filter(|e| !drop.contains(e.record_id.as_str()))
@@ -183,7 +195,7 @@ impl Store {
             .unwrap_or_else(|e| e.into_inner())
             .remove(record_id);
         let kept: Vec<Record> = self
-            .load_document()
+            .load_document_strict()?
             .records
             .into_iter()
             .filter(|e| e.record_id != record_id)
@@ -211,9 +223,19 @@ impl Store {
         };
         let mut b = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
         b.push(b'\n');
-        let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, b).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
+        let tmp = self
+            .path
+            .with_extension(format!("json.tmp.{}.{}", std::process::id(), now_ms()));
+        {
+            use std::io::Write;
+            let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+            f.write_all(&b).map_err(|e| e.to_string())?;
+            let _ = f.sync_all();
+        }
+        fs::rename(&tmp, &self.path).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            e.to_string()
+        })
     }
 
     pub fn resolve_resume_ticks(
@@ -369,5 +391,26 @@ impl Store {
             target.last_position_ticks = position_ticks;
         }
         self.save_record(target, &[])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corrupt_history_refuses_overwrite_and_creates_backup() {
+        let dir = std::env::temp_dir().join(format!("lp_hist_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("watch_history.json");
+        fs::write(&path, b"{ broken json").unwrap();
+
+        let store = Store::new(path.clone());
+        assert!(store.load_document_strict().is_err());
+        assert!(store.delete_record("r1").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{ broken json");
+        assert!(path.with_extension("json.corrupt").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

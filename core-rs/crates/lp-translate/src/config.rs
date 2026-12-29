@@ -200,10 +200,13 @@ pub fn mask_api_key(k: &str) -> String {
     if k.is_empty() {
         return String::new();
     }
-    if k.len() <= 8 {
+    let chars: Vec<char> = k.chars().collect();
+    if chars.len() <= 8 {
         return "****".into();
     }
-    format!("{}****{}", &k[..4], &k[k.len() - 4..])
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}****{tail}")
 }
 
 fn is_local_endpoint(u: &str) -> bool {
@@ -230,5 +233,16 @@ pub fn target_lang_label(lang: &str) -> String {
         "ja" => "日本語".into(),
         "ko" => "한국어".into(),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mask_api_key_handles_unicode_without_panic() {
+        assert_eq!(mask_api_key("测试密钥一二三四五六"), "测试密钥****三四五六");
+        assert_eq!(mask_api_key("短密钥"), "****");
     }
 }

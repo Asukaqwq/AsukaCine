@@ -2,6 +2,9 @@ package xyz.linplayer.app.data
 
 import android.net.Uri
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
@@ -79,6 +82,12 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
     /** 本地图片通道就绪版本号：冷启动时 localserve.ready 晚于首帧到达也能自动触发视图重组出图。 */
     private val _localReady = MutableStateFlow(if (core.localBaseUrl.isNotEmpty()) 1 else 0)
     val localReady: StateFlow<Int> = _localReady.asStateFlow()
+    private var localReadySnap by mutableIntStateOf(if (core.localBaseUrl.isNotEmpty()) 1 else 0)
+
+    private fun localBaseUrlNow(): String {
+        @Suppress("UNUSED_EXPRESSION") localReadySnap
+        return core.localBaseUrl
+    }
 
     /** 最近一次播放进度/退播同步事件：供详情页从播放器返回时 0ms 精准同步当前集、进度与已看状态。 */
     private val _lastPlayback = MutableStateFlow<PlaybackSyncEvent?>(null)
@@ -113,7 +122,10 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         scope.launch {
             core.events.collect { ev ->
                 when (ev.name) {
-                    "localserve.ready" -> _localReady.value += 1
+                    "localserve.ready" -> {
+                        _localReady.value += 1
+                        localReadySnap += 1
+                    }
                     "data.invalidate" -> notifyInvalidate((ev.data as? JsonObject).str("scope") ?: "all")
                     "account.status" -> notifyInvalidate("accounts")
                 }
@@ -240,7 +252,7 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
      */
     /** 数据源条目的图(海报地址是插件给的完整 URL,核心层已登记白名单,原样回源)。 */
     fun proxiedImage(url: String?, height: Int = 330): String? {
-        val base = core.localBaseUrl
+        val base = localBaseUrlNow()
         if (url.isNullOrEmpty() || base.isEmpty()) return null
         return "$base/img?src=${Uri.encode(url)}&h=${ladder(height)}"
     }
@@ -258,7 +270,7 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         if (itemId.startsWith("http://") || itemId.startsWith("https://") || itemId.startsWith("lp-actor://")) return proxiedImage(itemId, height)
         val sess = _session.value ?: return null
         if (sess.isUhd) return null
-        val base = core.localBaseUrl
+        val base = localBaseUrlNow()
         if (base.isEmpty()) return null
         // 极影视等兼容服对 Backdrop/0 返回 404，标准 Emby/Jellyfin 均支持不带 /0 的 Backdrop
         val seg = kind
@@ -283,7 +295,7 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
         if (srv.isNullOrEmpty() || (!srv.startsWith("http://") && !srv.startsWith("https://"))) {
             return imageUrl(itemId, kind, height, tag = tag, refreshEpoch = refreshEpoch)
         }
-        val base = core.localBaseUrl
+        val base = localBaseUrlNow()
         if (base.isEmpty()) return null
         val tagPart = tag?.trim()?.takeIf { it.isNotEmpty() }?.let { "&tag=${Uri.encode(it)}" }.orEmpty()
         val upstream = "$srv/Items/$itemId/Images/$kind?quality=90$tagPart"
@@ -473,9 +485,11 @@ suspend fun AppState.cachedBlock(
         if (hit != null) {
             if (!hit.isFresh) {
                 MetaCache.scheduleBgRefresh(bg, fullKey) {
+                    if (cacheScope() != sc) return@scheduleBgRefresh
                     val fresh = runCatching { call(command, args) }.getOrNull() ?: return@scheduleBgRefresh
+                    if (cacheScope() != sc) return@scheduleBgRefresh
                     MetaCache.put(fullKey, fresh)
-                    if (cacheScope() == sc && fresh != hit.value) onFresh?.invoke(fresh)
+                    if (fresh != hit.value) onFresh?.invoke(fresh)
                 }
             }
             return Block.Ok(hit.value)

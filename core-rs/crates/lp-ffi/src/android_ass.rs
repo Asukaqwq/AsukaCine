@@ -204,9 +204,9 @@ impl AssState {
                     return -1;
                 }
                 ass_set_extract_fonts(self.lib, 1);
-                if !fonts_dir.is_null() && *fonts_dir != 0 {
-                    ass_set_fonts_dir(self.lib, fonts_dir);
-                }
+            }
+            if !fonts_dir.is_null() && *fonts_dir != 0 {
+                ass_set_fonts_dir(self.lib, fonts_dir);
             }
             if self.rend.is_null() {
                 self.rend = ass_renderer_init(self.lib);

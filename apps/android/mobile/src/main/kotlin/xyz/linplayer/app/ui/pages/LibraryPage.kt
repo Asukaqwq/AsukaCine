@@ -196,14 +196,16 @@ fun LibraryPage(nav: NavController, entry: NavBackStackEntry) {
             put("query", args(*q.toList().toTypedArray()))
         }
         val cmdArgs = args(*a.toList().toTypedArray())
+        val reqFilterKey = filterKey
         val r = if (offset == 0) {
             app.cachedBlock(
-                "lib_p0:${route.viewId}:$filterKey",
+                "lib_p0:${route.viewId}:$reqFilterKey",
                 30_000L,
                 "emby.listItemsPage",
                 cmdArgs,
                 forceRefresh = forceRefresh,
                 onFresh = { fresh ->
+                    if (filterKey != reqFilterKey) return@cachedBlock
                     val p = Page.from(fresh)
                     items = p.items.distinctBy { it.id }
                     total = p.total

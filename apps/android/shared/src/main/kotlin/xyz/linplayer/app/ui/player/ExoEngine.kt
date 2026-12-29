@@ -478,7 +478,7 @@ private fun LibassLayer(player: ExoPlayer, m: Modifier, videoW: Int, videoH: Int
     LaunchedEffect(buffers, player, assActive, playWhenReady, seekTick) {
         val bufs = buffers ?: return@LaunchedEffect
         if (!assActive) return@LaunchedEffect
-        var back = 1
+        var back = 1 - front
         var force = true      // 位图刚建出来,第一帧必须画
         var last = -1L
         while (true) {

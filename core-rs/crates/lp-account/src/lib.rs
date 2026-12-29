@@ -137,9 +137,22 @@ fn sync_image_allowlist_for(c: &AppConfig) {
             hdrs.push(("X-Emby-Token".to_string(), a.token.clone()));
         }
         entries.push((a.server.clone(), hdrs.clone()));
+        if let Some(cf_local) = lp_net::cf::local_url_for(&a.server) {
+            entries.push((cf_local.clone(), hdrs.clone()));
+            aliases.insert(cf_local, a.server.clone());
+        }
+        let active = a.active_line_url();
+        if !active.is_empty() && active != a.server {
+            entries.push((active.clone(), hdrs.clone()));
+            aliases.insert(active, a.server.clone());
+        }
         for l in &a.lines {
             entries.push((l.url.clone(), hdrs.clone()));
             aliases.insert(l.url.clone(), a.server.clone());
+            if let Some(cf_local) = lp_net::cf::local_url_for(&l.url) {
+                entries.push((cf_local.clone(), hdrs.clone()));
+                aliases.insert(cf_local, a.server.clone());
+            }
         }
     }
     s.replace_allowlist(entries);

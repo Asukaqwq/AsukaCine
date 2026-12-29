@@ -47,7 +47,7 @@ jobs:
           V="${{ inputs.version }}"
           if [ -z "$V" ]; then
             BASE=$(sed -n 's/^version = "\([^"]*\)"/\1/p' apps/windows-slint/Cargo.toml | head -n 1)
-            BASE="${BASE:-2.0.0}"
+            BASE="${BASE:-2.0.1}"
             V="$BASE-build${{ github.run_number }}"
           fi
           echo "version=$V" >> "$GITHUB_OUTPUT"

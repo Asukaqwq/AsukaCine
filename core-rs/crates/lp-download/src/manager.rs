@@ -780,11 +780,15 @@ impl Manager {
         }
         let client = lp_httpx::client_for_url(lp_httpx::Lane::Emby, &it.url);
         let mut req = client.get(&it.url);
+        let mut range_sent = false;
+        let range_nonzero = it.supports_range && (seg.start + existing > 0);
         if it.supports_range {
             if seg.end >= 0 {
                 req = req.header(RANGE, format!("bytes={}-{}", seg.start + existing, seg.end));
+                range_sent = true;
             } else if existing > 0 {
                 req = req.header(RANGE, format!("bytes={existing}-"));
+                range_sent = true;
             }
         }
 
@@ -806,6 +810,14 @@ impl Manager {
         if status >= 400 {
             return (0, Some(status_err(status)));
         }
+        if (range_nonzero || (range_sent && seg.end >= 0 && seg.start > 0)) && status != 206 {
+            return (
+                0,
+                Some(SegErr::retry(format!(
+                    "上游忽略 Range 请求(HTTP {status})，拒绝拼接防损坏"
+                ))),
+            );
+        }
 
         let mut file = match OpenOptions::new().create(true).append(true).open(part) {
             Ok(f) => f,
@@ -816,6 +828,9 @@ impl Manager {
         let mut downloaded = existing;
         let mut wrote = 0i64;
         loop {
+            if seg.end >= 0 && downloaded >= seg.length() {
+                return (wrote, None);
+            }
             let chunk_res = tokio::select! {
                 _ = wait_true(&mut cancel_rx) => return (wrote, Some(SegErr::perm("已暂停"))),
                 _ = wait_true(&mut seg_rx) => return (wrote, Some(SegErr::perm("已取消"))),
@@ -824,13 +839,25 @@ impl Manager {
             match chunk_res {
                 Ok(Some(chunk)) => {
                     if !chunk.is_empty() {
-                        if let Err(e) = file.write_all(&chunk) {
+                        let slice: &[u8] = if seg.end >= 0 {
+                            let remain = (seg.length() - downloaded).max(0) as usize;
+                            if remain == 0 {
+                                return (wrote, None);
+                            }
+                            &chunk[..chunk.len().min(remain)]
+                        } else {
+                            &chunk
+                        };
+                        if let Err(e) = file.write_all(slice) {
                             return (wrote, Some(SegErr::perm(e.to_string())));
                         }
-                        let n = chunk.len() as i64;
+                        let n = slice.len() as i64;
                         downloaded += n;
                         wrote += n;
                         self.update_downloaded(id, index, downloaded);
+                        if seg.end >= 0 && downloaded >= seg.length() {
+                            return (wrote, None);
+                        }
                     }
                 }
                 Ok(None) => {

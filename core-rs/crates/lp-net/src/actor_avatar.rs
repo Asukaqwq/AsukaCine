@@ -684,6 +684,7 @@ impl LocalServer {
         mut force_refresh: bool,
     ) -> Result<Arc<ActorIndexCache>, UpstreamErr> {
         loop {
+            let mut leader_notify: Option<Arc<Notify>> = None;
             let waiter = {
                 let mut st = self.actor_state.lock().await;
                 if !force_refresh {
@@ -694,17 +695,67 @@ impl LocalServer {
                     }
                 }
                 if let Some(n) = st.inflight.get(source) {
-                    Some(Arc::clone(n))
+                    let n_arc = Arc::clone(n);
+                    Some((Arc::clone(&n_arc), n_arc.notified_owned()))
                 } else {
-                    st.inflight.insert(source.to_string(), Arc::new(Notify::new()));
+                    let n = Arc::new(Notify::new());
+                    st.inflight.insert(source.to_string(), Arc::clone(&n));
+                    leader_notify = Some(n);
                     None
                 }
             };
-            if let Some(n) = waiter {
-                n.notified().await;
+            if let Some((n, fut)) = waiter {
+                let mut fut = std::pin::pin!(fut);
+                fut.as_mut().enable();
+                let still_inflight = {
+                    let st = self.actor_state.lock().await;
+                    st.inflight
+                        .get(source)
+                        .is_some_and(|cur| Arc::ptr_eq(cur, &n))
+                };
+                if still_inflight {
+                    fut.await;
+                }
                 force_refresh = false;
                 continue;
             }
+
+            struct ActorInflightGuard {
+                state: Arc<Mutex<ActorAvatarState>>,
+                key: String,
+                notify: Arc<Notify>,
+                done: bool,
+            }
+            impl Drop for ActorInflightGuard {
+                fn drop(&mut self) {
+                    if self.done {
+                        return;
+                    }
+                    let st = Arc::clone(&self.state);
+                    let key = std::mem::take(&mut self.key);
+                    let n = Arc::clone(&self.notify);
+                    if let Ok(mut g) = st.try_lock() {
+                        if g.inflight.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &n)) {
+                            g.inflight.remove(&key);
+                        }
+                        n.notify_waiters();
+                    } else if let Ok(h) = tokio::runtime::Handle::try_current() {
+                        h.spawn(async move {
+                            let mut g = st.lock().await;
+                            if g.inflight.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &n)) {
+                                g.inflight.remove(&key);
+                            }
+                            n.notify_waiters();
+                        });
+                    }
+                }
+            }
+            let mut guard = ActorInflightGuard {
+                state: Arc::clone(&self.actor_state),
+                key: source.to_string(),
+                notify: leader_notify.unwrap(),
+                done: false,
+            };
 
             let (index_url, base_url) = if is_direct_idx {
                 let b = Url::parse(source)
@@ -754,10 +805,16 @@ impl LocalServer {
                 if cache_it {
                     st.indexes.insert(source.to_string(), Arc::clone(&arc));
                 }
-                if let Some(n) = st.inflight.remove(source) {
-                    n.notify_waiters();
+                if st
+                    .inflight
+                    .get(source)
+                    .is_some_and(|cur| Arc::ptr_eq(cur, &guard.notify))
+                {
+                    st.inflight.remove(source);
                 }
             }
+            guard.done = true;
+            guard.notify.notify_waiters();
             if let Some(e) = ret_err {
                 return Err(e);
             }
@@ -804,6 +861,7 @@ impl LocalServer {
     ) -> Arc<ActorIndexCache> {
         let key = clean_root.to_string_lossy().to_string();
         loop {
+            let mut leader_notify: Option<Arc<Notify>> = None;
             let waiter = {
                 let mut st = self.actor_state.lock().await;
                 if !force_refresh {
@@ -814,17 +872,67 @@ impl LocalServer {
                     }
                 }
                 if let Some(n) = st.inflight.get(&key) {
-                    Some(Arc::clone(n))
+                    let n_arc = Arc::clone(n);
+                    Some((Arc::clone(&n_arc), n_arc.notified_owned()))
                 } else {
-                    st.inflight.insert(key.clone(), Arc::new(Notify::new()));
+                    let n = Arc::new(Notify::new());
+                    st.inflight.insert(key.clone(), Arc::clone(&n));
+                    leader_notify = Some(n);
                     None
                 }
             };
-            if let Some(n) = waiter {
-                n.notified().await;
+            if let Some((n, fut)) = waiter {
+                let mut fut = std::pin::pin!(fut);
+                fut.as_mut().enable();
+                let still_inflight = {
+                    let st = self.actor_state.lock().await;
+                    st.inflight
+                        .get(&key)
+                        .is_some_and(|cur| Arc::ptr_eq(cur, &n))
+                };
+                if still_inflight {
+                    fut.await;
+                }
                 force_refresh = false;
                 continue;
             }
+
+            struct LocalInflightGuard {
+                state: Arc<Mutex<ActorAvatarState>>,
+                key: String,
+                notify: Arc<Notify>,
+                done: bool,
+            }
+            impl Drop for LocalInflightGuard {
+                fn drop(&mut self) {
+                    if self.done {
+                        return;
+                    }
+                    let st = Arc::clone(&self.state);
+                    let key = std::mem::take(&mut self.key);
+                    let n = Arc::clone(&self.notify);
+                    if let Ok(mut g) = st.try_lock() {
+                        if g.inflight.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &n)) {
+                            g.inflight.remove(&key);
+                        }
+                        n.notify_waiters();
+                    } else if let Ok(h) = tokio::runtime::Handle::try_current() {
+                        h.spawn(async move {
+                            let mut g = st.lock().await;
+                            if g.inflight.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &n)) {
+                                g.inflight.remove(&key);
+                            }
+                            n.notify_waiters();
+                        });
+                    }
+                }
+            }
+            let mut guard = LocalInflightGuard {
+                state: Arc::clone(&self.actor_state),
+                key: key.clone(),
+                notify: leader_notify.unwrap(),
+                done: false,
+            };
 
             let root_clone = clean_root.to_path_buf();
             let loaded = tokio::task::spawn_blocking(move || {
@@ -851,10 +959,16 @@ impl LocalServer {
             {
                 let mut st = self.actor_state.lock().await;
                 st.indexes.insert(key.clone(), Arc::clone(&arc));
-                if let Some(n) = st.inflight.remove(&key) {
-                    n.notify_waiters();
+                if st
+                    .inflight
+                    .get(&key)
+                    .is_some_and(|cur| Arc::ptr_eq(cur, &guard.notify))
+                {
+                    st.inflight.remove(&key);
                 }
             }
+            guard.done = true;
+            guard.notify.notify_waiters();
             return arc;
         }
     }

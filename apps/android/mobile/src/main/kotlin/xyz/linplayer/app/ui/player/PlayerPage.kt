@@ -606,19 +606,25 @@ fun PlayerPage(nav: NavController, entry: NavBackStackEntry) {
         }
     }
     val latestPrevEp by rememberUpdatedState(prevEp)
+    val latestSwitchToEpisode by rememberUpdatedState { ep: xyz.linplayer.app.data.Item, msg: String ->
+        switchToEpisode(ep, toastMsg = msg)
+    }
+    val latestStopFromNotification by rememberUpdatedState(stopFromNotification)
     DisposableEffect(prevEp != null, nextEp != null) {
         PlaybackService.setEpisodeNav(
             hasPrev = prevEp != null,
             hasNext = nextEp != null,
             onPrev = {
-                latestPrevEp?.let { switchToEpisode(it, toastMsg = "上一集 · S${it.seasonNo ?: 1}E${it.episodeNo ?: 1}") }
+                latestPrevEp?.let { latestSwitchToEpisode(it, "上一集 · S${it.seasonNo ?: 1}E${it.episodeNo ?: 1}") }
             },
             onNext = {
-                latestNextEp?.let { switchToEpisode(it, toastMsg = "下一集 · S${it.seasonNo ?: 1}E${it.episodeNo ?: 1}") }
+                latestNextEp?.let { latestSwitchToEpisode(it, "下一集 · S${it.seasonNo ?: 1}E${it.episodeNo ?: 1}") }
             },
-            onStop = stopFromNotification,
+            onStop = { latestStopFromNotification() },
         )
-        onDispose { }
+        onDispose {
+            PlaybackService.setEpisodeNav(false, false, null, null, null)
+        }
     }
     LaunchedEffect(exo, activeTitle, paused, duration) {
         if (exo != null) {

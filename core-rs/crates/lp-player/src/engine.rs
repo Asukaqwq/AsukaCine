@@ -24,6 +24,8 @@ pub const MPV_DOWN_MSG: &str = "mpv 播放器引擎未就绪";
 struct MpvState {
     h: Option<MpvHandle>,
     rctx: Option<RenderCtxHandle>,
+    drain_thread: Option<std::thread::JoinHandle<()>>,
+    status_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 static MPV: OnceLock<Mutex<MpvState>> = OnceLock::new();
@@ -39,7 +41,14 @@ pub(crate) static ADVANCE_CALLS: AtomicI64 = AtomicI64::new(0);
 static STATUS_WAKE: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
 
 fn mpv_lock() -> &'static Mutex<MpvState> {
-    MPV.get_or_init(|| Mutex::new(MpvState { h: None, rctx: None }))
+    MPV.get_or_init(|| {
+        Mutex::new(MpvState {
+            h: None,
+            rctx: None,
+            drain_thread: None,
+            status_thread: None,
+        })
+    })
 }
 
 fn status_wake() -> &'static (Mutex<u64>, Condvar) {
@@ -144,16 +153,15 @@ pub fn ensure_mpv() -> i32 {
     let _ = mpv.request_log_messages(h, "error");
     DRAIN_STOP.store(false, Ordering::Release);
     g.h = Some(h);
-    drop(g);
-
-    std::thread::Builder::new()
+    g.drain_thread = std::thread::Builder::new()
         .name("lp-mpv-events".into())
         .spawn(move || drain_events(h))
         .ok();
-    std::thread::Builder::new()
+    g.status_thread = std::thread::Builder::new()
         .name("lp-mpv-status".into())
         .spawn(pump_status)
         .ok();
+    drop(g);
     0
 }
 
@@ -209,6 +217,9 @@ fn pump_status() {
             idle_ticks = 0;
             let (m, cv) = status_wake();
             let g = m.lock().unwrap_or_else(|e| e.into_inner());
+            if DRAIN_STOP.load(Ordering::Acquire) {
+                return;
+            }
             drop(cv.wait(g));
             continue;
         }
@@ -363,14 +374,34 @@ pub fn close() {
     MPV_PLAYING.store(false, Ordering::Release);
     DRAIN_STOP.store(true, Ordering::Release);
     wake_status();
-    let h = {
+    let (h, rc, drain_th, status_th) = {
         let mut g = mpv_lock().lock().unwrap_or_else(|e| e.into_inner());
-        g.h.take()
+        RCTX_SET.store(false, Ordering::Release);
+        (
+            g.h.take(),
+            g.rctx.take(),
+            g.drain_thread.take(),
+            g.status_thread.take(),
+        )
     };
-    if let Some(h) = h {
-        if let Ok(mpv) = api() {
+    if let Ok(mpv) = api() {
+        // 按 libmpv C API 契约：先释放 render context，再唤醒并等待事件线程退出，最后销毁 mpv handle。
+        if let Some(rc) = rc {
+            mpv.rc_free(rc);
+        }
+        if let Some(h) = h {
             mpv.wakeup(h);
+            if let Some(th) = drain_th {
+                if th.thread().id() != std::thread::current().id() {
+                    let _ = th.join();
+                }
+            }
             mpv.terminate_destroy(h);
+        }
+    }
+    if let Some(th) = status_th {
+        if th.thread().id() != std::thread::current().id() {
+            let _ = th.join();
         }
     }
 }

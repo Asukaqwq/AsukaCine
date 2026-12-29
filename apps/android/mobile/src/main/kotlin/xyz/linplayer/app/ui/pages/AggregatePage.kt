@@ -833,7 +833,11 @@ fun AggregatePage(nav: NavController) {
                                 EmptyState("暂无继续观看记录", "在「${g.serverName}」播放影片后会自动同步到这里。", LpIcons.clock)
                             }
                         } else {
-                            items(expandedResumeItems.chunked(resumeGridCols)) { row ->
+                            items(
+                                items = expandedResumeItems.chunked(resumeGridCols),
+                                key = { row -> "exp-res-row:${g.serverId}:${row.first().id}" },
+                                contentType = { "exp-res-row" },
+                            ) { row ->
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -887,7 +891,11 @@ fun AggregatePage(nav: NavController) {
                                 EmptyState("暂无收藏", "「${fg.serverName}」下还没有收藏任何影片。", LpIcons.heart)
                             }
                         } else {
-                            items(fg.items.chunked(posterGridCols)) { row ->
+                            items(
+                                items = fg.items.chunked(posterGridCols),
+                                key = { row -> "exp-fav-row:${fg.serverId}:${row.first().id}" },
+                                contentType = { "exp-fav-row" },
+                            ) { row ->
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -934,7 +942,11 @@ fun AggregatePage(nav: NavController) {
                                 EmptyState("暂无继续观看记录", "在「$sname」播放视频后会自动同步到这里。", LpIcons.clock)
                             }
                         } else {
-                            items(listForSrv.chunked(resumeGridCols)) { row ->
+                            items(
+                                items = listForSrv.chunked(resumeGridCols),
+                                key = { row -> "exp-src-row:${sid}:${row.first().fileId}" },
+                                contentType = { "exp-src-row" },
+                            ) { row ->
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),

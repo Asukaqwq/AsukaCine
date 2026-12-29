@@ -4,7 +4,7 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
-use jni_sys::{JNI_VERSION_1_6, JNIEnv, JavaVM, jclass, jint, jlong, jobject, jstring};
+use jni_sys::{JNI_VERSION_1_6, JNIEnv, JavaVM, jchar, jclass, jint, jlong, jobject, jsize, jstring};
 
 use crate::{
     lp_abi_version, lp_call, lp_cancel, lp_free, lp_init, lp_next_event, lp_set_surface,
@@ -26,13 +26,33 @@ unsafe fn jstring_to_cstring(env: *mut JNIEnv, js: jstring) -> Option<CString> {
     }
     unsafe {
         let fns = &(**env).v1_6;
-        let ptr = (fns.GetStringUTFChars)(env, js, std::ptr::null_mut());
+        let len = (fns.GetStringLength)(env, js);
+        if len <= 0 {
+            return Some(CString::default());
+        }
+        let ptr: *const jchar = (fns.GetStringChars)(env, js, std::ptr::null_mut());
         if ptr.is_null() {
             return None;
         }
-        let bytes = CStr::from_ptr(ptr).to_bytes().to_vec();
-        (fns.ReleaseStringUTFChars)(env, js, ptr);
-        CString::new(bytes).ok()
+        let slice = std::slice::from_raw_parts(ptr, len as usize);
+        let text = String::from_utf16_lossy(slice);
+        (fns.ReleaseStringChars)(env, js, ptr);
+        // 剔除嵌入 NUL，避免 CString::new 失败
+        let clean = if text.as_bytes().contains(&0) {
+            text.replace('\0', "")
+        } else {
+            text
+        };
+        CString::new(clean).ok()
+    }
+}
+
+unsafe fn cstr_to_jstring(env: *mut JNIEnv, p: *const c_char) -> jstring {
+    unsafe {
+        let text = CStr::from_ptr(p).to_string_lossy();
+        let u16s: Vec<u16> = text.encode_utf16().collect();
+        let fns = &(**env).v1_6;
+        (fns.NewString)(env, u16s.as_ptr(), u16s.len() as jsize)
     }
 }
 
@@ -119,7 +139,7 @@ pub unsafe extern "C" fn Java_xyz_linplayer_app_core_Native_nextEvent(
         if p.is_null() {
             return std::ptr::null_mut();
         }
-        let s = ((**env).v1_6.NewStringUTF)(env, p);
+        let s = cstr_to_jstring(env, p);
         lp_free(p);
         s
     }))

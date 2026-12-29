@@ -362,8 +362,10 @@ impl EmbyClient {
         let tmdb_id = tmdb_str.parse::<i64>().ok().filter(|&n| n > 0);
         let premiere_date = j["PremiereDate"]
             .as_str()
-            .filter(|pd| pd.len() >= 10)
-            .map(|pd| pd[..10].replace('-', "/"))
+            .and_then(|pd| {
+                let head: String = pd.chars().take(10).collect();
+                (head.chars().count() >= 10).then(|| head.replace('-', "/"))
+            })
             .unwrap_or_default();
 
         let tags: Vec<String> = j["Tags"]

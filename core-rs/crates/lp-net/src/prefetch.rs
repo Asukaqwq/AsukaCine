@@ -116,8 +116,9 @@ impl Live {
 // ---------------------------------------------------------------- 环形磁盘缓存（头 + 尾 2 段钉住）
 
 struct DiskInner {
-    file: Option<File>,
+    file: Option<Arc<File>>,
     slots: HashMap<i64, i64>,
+    writing_slots: HashSet<i64>,
 }
 
 struct DiskCache {
@@ -229,8 +230,9 @@ impl DiskCache {
         want = want.max(1);
         Ok(Self {
             inner: Mutex::new(DiskInner {
-                file: Some(file),
+                file: Some(Arc::new(file)),
                 slots: HashMap::new(),
+                writing_slots: HashSet::new(),
             }),
             ring: want,
             path,
@@ -276,11 +278,23 @@ impl DiskCache {
     }
 
     fn put(&self, c: i64, data: &[u8]) -> bool {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let slot = self.slot_of(c);
-        g.slots.remove(&slot);
-        let Some(ref f) = g.file else { return false };
-        if file_write_at(f, data, (slot * CHUNK_SIZE) as u64).is_err() {
+        let file = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.writing_slots.contains(&slot) {
+                return false;
+            }
+            g.slots.remove(&slot);
+            let Some(f) = g.file.as_ref().cloned() else {
+                return false;
+            };
+            g.writing_slots.insert(slot);
+            f
+        };
+        let res = file_write_at(&file, data, (slot * CHUNK_SIZE) as u64);
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.writing_slots.remove(&slot);
+        if res.is_err() || g.file.is_none() {
             return false;
         }
         g.slots.insert(slot, c);
@@ -288,15 +302,36 @@ impl DiskCache {
     }
 
     fn get(&self, c: i64, len: usize) -> Option<Vec<u8>> {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let slot = self.slot_of(c);
+        let file = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.writing_slots.contains(&slot) || g.slots.get(&slot).copied() != Some(c) {
+                return None;
+            }
+            Arc::clone(g.file.as_ref()?)
+        };
+        let mut buf = vec![0u8; len];
+        file_read_at(&file, &mut buf, (slot * CHUNK_SIZE) as u64).ok()?;
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.slots.get(&slot).copied() != Some(c) {
             return None;
         }
-        let f = g.file.as_ref()?;
-        let mut buf = vec![0u8; len];
-        file_read_at(f, &mut buf, (slot * CHUNK_SIZE) as u64).ok()?;
         Some(buf)
+    }
+
+    async fn put_async(self: &Arc<Self>, c: i64, data: Vec<u8>) -> bool {
+        let disk = Arc::clone(self);
+        tokio::task::spawn_blocking(move || disk.put(c, &data))
+            .await
+            .unwrap_or(false)
+    }
+
+    async fn get_async(self: &Arc<Self>, c: i64, len: usize) -> Option<Vec<u8>> {
+        let disk = Arc::clone(self);
+        tokio::task::spawn_blocking(move || disk.get(c, len))
+            .await
+            .ok()
+            .flatten()
     }
 
     fn close(&self) {
@@ -336,7 +371,7 @@ struct Origin {
     resign_mu: tokio::sync::Mutex<()>,
     on_invalid: Option<ResignFn>,
     on_invalid_headers: Option<ResignWithHeadersFn>,
-    disk: DiskCache,
+    disk: Arc<DiskCache>,
     live_map: Mutex<HashMap<i64, Arc<Live>>>,
     thrash: Mutex<ThrashState>,
     direct_bypass: AtomicBool,
@@ -490,16 +525,23 @@ fn max_age_from_header(val: &str) -> Option<Duration> {
     None
 }
 
-fn build_no_redirect_client(url: &str) -> Client {
-    let allow_insecure = lp_httpx::tlspolicy::allows_url(url);
-    let proxy = lp_httpx::proxy_url();
+struct CachedNoRedirectClients {
+    proxy: String,
+    strict: Client,
+    lax: Client,
+}
+
+static NO_REDIRECT_CLIENTS: std::sync::OnceLock<Mutex<Option<CachedNoRedirectClients>>> =
+    std::sync::OnceLock::new();
+
+fn build_no_redirect_client_raw(allow_insecure: bool, proxy: &str) -> Result<Client, String> {
     let mut b = Client::builder()
         .redirect(redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(DEFAULT_CHUNK_TIMEOUT)
         .danger_accept_invalid_certs(allow_insecure);
     if !proxy.is_empty() {
-        let p_owned = proxy.clone();
+        let p_owned = proxy.to_string();
         b = b.proxy(reqwest::Proxy::custom(move |u| {
             if lp_httpx::is_loopback_url(u.as_str()) {
                 None::<String>
@@ -510,7 +552,33 @@ fn build_no_redirect_client(url: &str) -> Client {
     } else {
         b = b.no_proxy();
     }
-    b.build().expect("构建预取 Client 失败")
+    b.build().map_err(|e| format!("构建预取 Client 失败: {e}"))
+}
+
+fn no_redirect_client(url: &str) -> Result<Client, String> {
+    let allow_insecure = lp_httpx::tlspolicy::allows_url(url);
+    let proxy = lp_httpx::proxy_url();
+    let cache = NO_REDIRECT_CLIENTS.get_or_init(|| Mutex::new(None));
+    let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let need_rebuild = match g.as_ref() {
+        Some(c) => c.proxy != proxy,
+        None => true,
+    };
+    if need_rebuild {
+        let strict = build_no_redirect_client_raw(false, &proxy)?;
+        let lax = build_no_redirect_client_raw(true, &proxy)?;
+        *g = Some(CachedNoRedirectClients {
+            proxy,
+            strict,
+            lax,
+        });
+    }
+    let entry = g.as_ref().unwrap();
+    Ok(if allow_insecure {
+        entry.lax.clone()
+    } else {
+        entry.strict.clone()
+    })
 }
 
 /// 手动跟随最多 10 跳 3xx，同时捕获每跳最小的 `Cache-Control: max-age` 与自定义 Header 透传。
@@ -523,7 +591,7 @@ async fn send_following_redirects(
     let mut cur = start_url.to_string();
     let mut min_ttl: Option<Duration> = None;
     for _ in 0..10 {
-        let client = build_no_redirect_client(&cur);
+        let client = no_redirect_client(&cur)?;
         let mut req = client.get(&cur);
         if !ua.is_empty() {
             req = req.header("User-Agent", ua);
@@ -595,7 +663,7 @@ fn start_internal(
             return Err("上游没给文件大小,无法代理(调用方回退直连)".into());
         }
 
-        let disk = DiskCache::new(total_size, cache_limit, threads)?;
+        let disk = Arc::new(DiskCache::new(total_size, cache_limit, threads)?);
         let (resolved, resolved_exp) = if final_url != up_str {
             let exp = ttl.map(|d| {
                 if d > RESOLVE_MARGIN {
@@ -851,7 +919,8 @@ impl Origin {
                         lp_httpx::cooldown::record_cooldown(&u, ra, Duration::from_secs(15));
                         return None;
                     }
-                    if st != 206 && !(200..300).contains(&st) {
+                    let range_required = start > 0 || (want as i64) < self.total_size;
+                    if (range_required && st != 206) || (!range_required && st != 206 && st != 200) {
                         bad_addr = true;
                     } else {
                         self.note_resolved(&u, &final_url, ttl);
@@ -860,8 +929,16 @@ impl Origin {
                             if self.over() || cancel.load(Ordering::Acquire) {
                                 return None;
                             }
+                            if live.len() >= want {
+                                break;
+                            }
                             match tokio::time::timeout(DEFAULT_CHUNK_TIMEOUT, resp.chunk()).await {
-                                Ok(Ok(Some(chunk))) => live.feed(&mut skip, &chunk),
+                                Ok(Ok(Some(chunk))) => {
+                                    live.feed(&mut skip, &chunk);
+                                    if live.len() >= want {
+                                        break;
+                                    }
+                                }
                                 Ok(Ok(None)) => break,
                                 Ok(Err(_)) => break,
                                 Err(_) => {
@@ -1245,7 +1322,7 @@ impl StreamState {
             let data = self.o.fetch_chunk(c, &live, cancel_ref).await;
             let ok = match data {
                 Some(_) if partial => true,
-                Some(ref bytes) => self.o.disk.put(c, bytes),
+                Some(bytes) => self.o.disk.put_async(c, bytes).await,
                 None => false,
             };
             self.o.live_end(c, &live, registered);
@@ -1267,7 +1344,7 @@ impl StreamState {
                 return None;
             }
             if self.o.disk.has(c) {
-                if let Some(b) = self.o.disk.get(c, self.o.chunk_len(c)) {
+                if let Some(b) = self.o.disk.get_async(c, self.o.chunk_len(c)).await {
                     if within < b.len() {
                         return Some(b[within..].to_vec());
                     }

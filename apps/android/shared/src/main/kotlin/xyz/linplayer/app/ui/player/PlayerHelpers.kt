@@ -83,14 +83,32 @@ suspend fun loadExternalAss(app: AppState, subs: JsonElement?) = withContext(Dis
     val ordered = list.sortedByDescending { it.bool("is_default") }
     for (o in ordered) {
         val u = o.str("url")?.takeIf { it.isNotBlank() } ?: continue
+        val maxBytes = 4 shl 20
         val bytes = runCatching {
             val c = URL(u).openConnection() as HttpURLConnection
-            c.connectTimeout = 8000
-            c.readTimeout = 15000
-            c.setRequestProperty("User-Agent", "LinPlayer/" + BuildConfig.VERSION_NAME)
-            c.inputStream.use { st -> st.readBytes() }
+            try {
+                c.connectTimeout = 8000
+                c.readTimeout = 15000
+                c.setRequestProperty("User-Agent", "LinPlayer/" + BuildConfig.VERSION_NAME)
+                if (c.responseCode !in 200..299) return@runCatching null
+                c.inputStream.use { st ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16384)
+                    var total = 0
+                    while (true) {
+                        val n = st.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > maxBytes) return@runCatching null
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                }
+            } finally {
+                c.disconnect()
+            }
         }.getOrNull() ?: continue
-        if (bytes.isEmpty() || bytes.size > (4 shl 20)) continue
+        if (bytes.isEmpty()) continue
         val head = String(bytes, 0, minOf(bytes.size, 512), Charsets.UTF_8)
         if (!head.contains("[Script Info]") && !head.contains("[V4+ Styles]") &&
             !head.contains("[V4 Styles]")

@@ -472,12 +472,14 @@ fn refresh_inner(ctx: &AppCtx, fetch_threads: bool) {
         let mut prefilled_groups: Vec<(DownloadGroupDto, Option<images::DecodedImage>)> =
             Vec::with_capacity(groups.len());
         let mut missing_poster_urls: Vec<(usize, String)> = Vec::new();
-        for (idx, grp) in groups.into_iter().enumerate() {
+        let mut missing_group_keys: Vec<String> = Vec::new();
+        for grp in groups {
             let cached = if !grp.poster_url.is_empty() {
                 if let Some(dec) = images::try_cached(&grp.poster_url, 360) {
                     Some(dec)
                 } else {
-                    missing_poster_urls.push((idx, grp.poster_url.clone()));
+                    missing_poster_urls.push((missing_group_keys.len(), grp.poster_url.clone()));
+                    missing_group_keys.push(grp.group_key.clone());
                     None
                 }
             } else {
@@ -620,13 +622,17 @@ fn refresh_inner(ctx: &AppCtx, fetch_threads: bool) {
 
         if !missing_poster_urls.is_empty() {
             let ui_weak = ctx.ui.clone();
+            let keys = std::sync::Arc::new(missing_group_keys);
             images::batch_load_for_indices_scoped(
                 &ctx.core,
                 Scope::Global,
                 Priority::Primary,
                 missing_poster_urls,
                 360,
-                move |idx, decoded| {
+                move |k_idx, decoded| {
+                    let Some(target_key) = keys.get(k_idx).cloned() else {
+                        return;
+                    };
                     let ui_weak = ui_weak.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         let Some(ui) = ui_weak.upgrade() else {
@@ -638,10 +644,15 @@ fn refresh_inner(ctx: &AppCtx, fetch_threads: bool) {
                         else {
                             return;
                         };
-                        if let Some(mut row) = vec_model.row_data(idx) {
-                            row.poster = decoded.to_slint();
-                            row.has_poster = true;
-                            vec_model.set_row_data(idx, row);
+                        for i in 0..vec_model.row_count() {
+                            if let Some(mut row) = vec_model.row_data(i) {
+                                if row.group_key.as_str() == target_key.as_str() {
+                                    row.poster = decoded.to_slint();
+                                    row.has_poster = true;
+                                    vec_model.set_row_data(i, row);
+                                    break;
+                                }
+                            }
                         }
                     });
                 },

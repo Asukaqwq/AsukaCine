@@ -313,8 +313,9 @@ fn fetch_tmdb(cat: &Category, key: &str) -> Result<Vec<Entry>, String> {
             .filter(|s| !s.is_empty())
             .or_else(|| m["first_air_date"].as_str())
             .unwrap_or("");
-        let subtitle = if date.len() >= 4 {
-            Some(date[..4].to_string())
+        let year: String = date.chars().take(4).collect();
+        let subtitle = if year.chars().count() >= 4 {
+            Some(year)
         } else {
             None
         };

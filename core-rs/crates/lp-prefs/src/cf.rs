@@ -119,7 +119,9 @@ pub(crate) fn register_cf_commands() {
             .map_err(|e| BusError::new(E_NETWORK, e))?;
         let port = h.port;
         g.insert(line.clone(), h);
+        drop(g);
         persist_cf_pin(&line, ip);
+        lp_account::sync_image_allowlist();
         lp_bus::logf(
             "info",
             &format!("线路优选已开 {line} -> 127.0.0.1:{port}(钉 {ip})"),
@@ -139,7 +141,9 @@ pub(crate) fn register_cf_commands() {
         }
         let mut g = proxies_lock().lock().unwrap_or_else(|e| e.into_inner());
         let had = unbind_proxy_locked(&mut g, &line);
+        drop(g);
         persist_cf_pin(&line, "");
+        lp_account::sync_image_allowlist();
         Ok(json!({ "line_url": line, "was_active": had }))
     });
 

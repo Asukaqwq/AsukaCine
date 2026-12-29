@@ -36,14 +36,17 @@ object MetaCache {
     private var cacheDir: File? = null
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
     private val mem = LruCache<String, MemEntry>(128)
     private val inflight = ConcurrentHashMap<String, Boolean>()
-    // 前缀级陈旧时间戳：L2 磁盘文件按 SHA-256 命名不存原始 key，通过记录失效时刻让命中旧盘缓时自动走 SWR 刷新
+    // 键级与前缀级陈旧时间戳：L2 磁盘文件按 SHA-256 命名不存原始 key，通过记录失效时刻让命中旧盘缓时自动走 SWR 刷新
+    private val staleKeys = ConcurrentHashMap<String, Long>()
     private val stalePrefixes = ConcurrentHashMap<String, Long>()
 
     private fun isStaleByPrefix(key: String, savedAtMs: Long): Boolean {
+        val keyTs = staleKeys[key]
+        if (keyTs != null && savedAtMs <= keyTs) return true
         for ((prefix, ts) in stalePrefixes) {
             if (key.startsWith(prefix) && savedAtMs <= ts) return true
         }
@@ -217,8 +220,9 @@ object MetaCache {
         return resolvedSeason
     }
 
-    /** 仅标记某缓存键为过期（保留旧数据秒显，下次进入走后台 SWR 静默刷新），不删除磁盘缓存。 */
+    /** 仅标记某缓存键为过期（覆盖 L1 内存与 L2 磁盘，保留旧数据秒显，下次进入走后台 SWR 静默刷新）。 */
     fun markStale(key: String) {
+        staleKeys[key] = System.currentTimeMillis()
         mem.get(key)?.let { ent ->
             mem.put(key, ent.copy(savedAtMs = 0L))
         }
@@ -241,6 +245,7 @@ object MetaCache {
     /** 清空全部元数据磁盘与内存缓存（退登 / 手动清缓存）。 */
     fun clearAll() {
         mem.evictAll()
+        staleKeys.clear()
         stalePrefixes.clear()
         val dir = cacheDir ?: return
         ioScope.launch {
@@ -329,7 +334,9 @@ suspend fun AppState.fetchSeasonEpisodesCached(
             if (cachedList.isNotEmpty()) {
                 if (!hit.isFresh) {
                     MetaCache.scheduleBgRefresh(bg, fullKey, delayMs = 450L) {
+                        if (cacheScope() != sc) return@scheduleBgRefresh
                         val (freshItems, freshRaw) = fetchRemote(stream = false)
+                        if (cacheScope() != sc) return@scheduleBgRefresh
                         if (freshItems.isNotEmpty()) {
                             val freshArr = JsonArray(freshRaw)
                             MetaCache.put(fullKey, freshArr)

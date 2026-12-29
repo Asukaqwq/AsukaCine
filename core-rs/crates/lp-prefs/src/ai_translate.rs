@@ -125,10 +125,13 @@ pub fn mask_api_key(k: &str) -> String {
     if k.is_empty() {
         return String::new();
     }
-    if k.len() <= 8 {
+    let chars: Vec<char> = k.chars().collect();
+    if chars.len() <= 8 {
         return "****".into();
     }
-    format!("{}****{}", &k[..4], &k[k.len() - 4..])
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}****{tail}")
 }
 
 #[derive(Serialize)]

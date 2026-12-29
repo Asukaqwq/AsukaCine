@@ -248,12 +248,28 @@ object MkvFonts {
     fun ranged(url: String, ua: String): Ranged = Ranged { off, len ->
         runCatching {
             val c = URL(url).openConnection() as HttpURLConnection
-            c.connectTimeout = 8000
-            c.readTimeout = 20000
-            c.setRequestProperty("User-Agent", ua)
-            c.setRequestProperty("Range", "bytes=" + off + "-" + (off + len - 1))
-            if (c.responseCode != HttpURLConnection.HTTP_PARTIAL) null
-            else c.inputStream.use { st -> st.readBytes() }
+            try {
+                c.connectTimeout = 8000
+                c.readTimeout = 20000
+                c.setRequestProperty("User-Agent", ua)
+                c.setRequestProperty("Range", "bytes=" + off + "-" + (off + len - 1))
+                if (c.responseCode != HttpURLConnection.HTTP_PARTIAL) return@runCatching null
+                val cap = len.coerceAtLeast(0)
+                c.inputStream.use { st ->
+                    val out = java.io.ByteArrayOutputStream(minOf(cap, 65536))
+                    val buf = ByteArray(16384)
+                    var total = 0
+                    while (total < cap) {
+                        val n = st.read(buf, 0, minOf(buf.size, cap - total))
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        total += n
+                    }
+                    out.toByteArray()
+                }
+            } finally {
+                c.disconnect()
+            }
         }.getOrNull()
     }
 }

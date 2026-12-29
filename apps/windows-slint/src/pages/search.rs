@@ -160,14 +160,38 @@ pub fn quick_search(ctx: &AppCtx, query: String) {
             }
         });
         if !missing.is_empty() {
-            patch_model_poster_scoped(
-                ctx.ui.clone(),
+            let ui_weak = ctx.ui.clone();
+            images::batch_load_for_indices_scoped(
+                &ctx.core,
                 Scope::Global,
                 Priority::Hero,
                 missing,
-                &ctx.core,
                 160,
-                |ui| ui.get_quick_search_results(),
+                move |idx, decoded| {
+                    if QUICK_SEQ.load(Ordering::SeqCst) != ticket {
+                        return;
+                    }
+                    let ui_weak = ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if QUICK_SEQ.load(Ordering::SeqCst) != ticket {
+                            return;
+                        }
+                        let Some(ui) = ui_weak.upgrade() else {
+                            return;
+                        };
+                        let model = ui.get_quick_search_results();
+                        let Some(vec_model) =
+                            model.as_any().downcast_ref::<VecModel<MediaItemData>>()
+                        else {
+                            return;
+                        };
+                        if let Some(mut row) = vec_model.row_data(idx) {
+                            row.poster = decoded.to_slint();
+                            row.has_poster = true;
+                            vec_model.set_row_data(idx, row);
+                        }
+                    });
+                },
             );
         }
     });

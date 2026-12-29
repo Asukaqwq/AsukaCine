@@ -1007,9 +1007,9 @@ private fun BackupPanel() {
                    用户选错一个几百 MB 的文件时,不该是 OOM 崩掉。 */
                 val text = withContext(Dispatchers.IO) {
                     ctx.contentResolver.openInputStream(uri)?.use {
-                        String(it.readBytes().let { b ->
-                            if (b.size > 4 * 1024 * 1024) error("这个文件太大,不像备份文件") else b
-                        })
+                        val b = readBytesBounded(it, 4 * 1024 * 1024)
+                            ?: error("这个文件太大,不像备份文件")
+                        String(b)
                     }
                 } ?: error("读不出这个文件")
                 // 先预览并由用户二次确认再执行不可逆导入
@@ -1132,8 +1132,9 @@ private fun DanmakuSettingsPanel() {
             runCatching {
                 val xml = withContext(Dispatchers.IO) {
                     ctx.contentResolver.openInputStream(uri)?.use {
-                        val b = it.readBytes()
-                        if (b.size > 8 * 1024 * 1024) error("这个文件太大,不像屏蔽表") else String(b)
+                        val b = readBytesBounded(it, 8 * 1024 * 1024)
+                            ?: error("这个文件太大,不像屏蔽表")
+                        String(b)
                     }
                 } ?: error("读不出这个文件")
                 // 合并落库由核心层做 —— 两端各写一份合并逻辑,漏掉去重的那边会越导越长
@@ -1363,11 +1364,11 @@ private fun MpvConfPanel() {
         scope.launch {
             val body = withContext(Dispatchers.IO) {
                 runCatching {
-                    ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                    ctx.contentResolver.openInputStream(uri)?.use { readBytesBounded(it, 256 shl 10) }
                 }.getOrNull()
             }
             // 256KB 封顶:mpv.conf 再长也到不了,到了多半是选错了文件
-            if (body == null || body.size > (256 shl 10)) {
+            if (body == null) {
                 app.toast("这个文件读不了,或者根本不是配置文件", ToastKind.Error)
                 return@launch
             }
@@ -1743,8 +1744,8 @@ private fun StoragePanel() {
         scope.launch {
             runCatching {
                 val diag = runCatching { app.call("system.exportDiagnostics") }.getOrNull()
-                val text = "== 诊断 ==\n" + (diag?.toString() ?: "取不到") + "\n\n" + Logs.dump()
                 withContext(Dispatchers.IO) {
+                    val text = "== 诊断 ==\n" + (diag?.toString() ?: "取不到") + "\n\n" + Logs.dump()
                     ctx.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
                 }
             }.onSuccess { app.toast("日志已导出", ToastKind.Ok) }.onFailure { app.report(it) }
@@ -2512,4 +2513,19 @@ private fun ApiKeysPanel() {
         }
         Spacer(Modifier.height(Sp.x20))
     }
+}
+
+/** 有界读取流字节，超过 [maxBytes] 立即中止返回 null，避免误选大文件在校验前 OOM。 */
+private fun readBytesBounded(input: java.io.InputStream, maxBytes: Int): ByteArray? {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(16384)
+    var total = 0
+    while (true) {
+        val n = input.read(buf)
+        if (n <= 0) break
+        total += n
+        if (total > maxBytes) return null
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
 }

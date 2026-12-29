@@ -839,7 +839,9 @@ pub(crate) fn extract_set_cookies(headers: &reqwest::header::HeaderMap) -> Vec<S
 
 pub fn normalize_cookie(raw: &str) -> String {
     let mut s = raw.trim().replace('\r', "").replace('\n', "; ");
-    if s.len() >= 7 && s[..7].eq_ignore_ascii_case("cookie:") {
+    if s.get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("cookie:"))
+    {
         s = s[7..].trim().to_string();
     }
     let pairs = parse_cookie_pairs(&s);
@@ -914,5 +916,16 @@ pub(crate) fn merge_cookie_headers(old_header: &str, set_cookies: &[String]) -> 
         (old_header.to_string(), false)
     } else {
         (format_cookie_pairs(&pairs), true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_cookie_handles_non_ascii_without_panic() {
+        assert_eq!(normalize_cookie("中文前缀=值; a=1"), "中文前缀=值; a=1");
+        assert_eq!(normalize_cookie("Cookie: k=v"), "k=v");
     }
 }

@@ -328,11 +328,22 @@ pub fn terminate_standalone_players() {
 }
 
 fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<()> {
+    static LAUNCH_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    static LAUNCH_GEN: AtomicU64 = AtomicU64::new(0);
+    let my_gen = LAUNCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let exe = std::env::current_exe()?;
     let c = ctx.clone();
     let spec_owned = spec.clone();
-    // 把旧进程清理（taskkill）、启动参数落盘与子进程派生全部移出 UI 主线程，杜绝点击播放瞬时掉帧
+    // 把旧进程清理（taskkill）、启动参数落盘与子进程派生全部移出 UI 主线程，杜绝点击播放瞬时掉帧；
+    // 通过 LAUNCH_LOCK + LAUNCH_GEN 串行化并跳过被覆盖的连点，杜绝双击同时拉起两个独立播放窗。
     std::thread::spawn(move || {
+        let _launch_guard = LAUNCH_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if LAUNCH_GEN.load(Ordering::Acquire) != my_gen {
+            return;
+        }
         let launch = (|| -> anyhow::Result<(std::process::Child, u32, std::path::PathBuf)> {
             terminate_standalone_players();
             let cache_dir = c.data_dir.join("cache");
@@ -375,6 +386,7 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
         {
             g.push(child_pid);
         }
+        drop(_launch_guard);
         ACTIVE_PLAYER_WINDOWS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         c.main_visible.store(false, std::sync::atomic::Ordering::Relaxed);
         win_chrome::set_high_res_timer(false);
@@ -524,6 +536,8 @@ pub struct PlayerController {
     overlay: slint::Weak<PlayerOverlayWindow>,
     danmaku: Arc<RwLock<DanmakuLayout>>,
     playing: Arc<Mutex<bool>>,
+    /// 帧循环代际号：快速停播再起播时旧线程唤醒即自退，杜绝双帧循环并发竞态
+    tick_gen: Arc<AtomicU64>,
     danmaku_on: Arc<Mutex<bool>>,
     clock: Arc<Mutex<PlaybackClock>>,
     active_item: Arc<RwLock<ActivePlayItem>>,
@@ -593,6 +607,7 @@ impl PlayerController {
             overlay: overlay.as_weak(),
             danmaku: Arc::new(RwLock::new(DanmakuLayout::default())),
             playing: Arc::new(Mutex::new(false)),
+            tick_gen: Arc::new(AtomicU64::new(0)),
             danmaku_on: Arc::new(Mutex::new(true)),
             clock: Arc::new(Mutex::new(PlaybackClock {
                 base_pos: 0.0,
@@ -3076,7 +3091,7 @@ impl PlayerController {
             return;
         }
 
-        let Some((parent_hwnd, _bind_handle)) = self.prepare_surface(ctx) else {
+        let Some((parent_hwnd, bind_handle)) = self.prepare_surface(ctx) else {
             return;
         };
         // 仅当详情页预选轨道与当前播放 item_id 匹配时消费并立刻清空，绝不串台污染下一部片
@@ -3273,10 +3288,13 @@ impl PlayerController {
             });
         }
 
-        // 并发线 B（起播关键路径）：零等待直发 player_play，与后台 mpv D3D11 初始化及详情请求三路重叠
+        // 并发线 B（起播关键路径）：先等 set_surface 绑定完成再发 player_play，杜绝 --wid 竞态黑屏
         let ctx_bg = ctx.clone();
         let ctrl_bg = Arc::clone(self);
         std::thread::spawn(move || {
+            if let Some(h) = bind_handle {
+                let _ = h.join();
+            }
             let mut play_args = json!({
                 "item_id": item_id,
                 "resume_secs": resume_override,
@@ -3287,6 +3305,14 @@ impl PlayerController {
             let play_res = match ctx_bg.core.player_play(sess.to_args_with(play_args)) {
                 Ok(v) => v,
                 Err(e) => {
+                    let is_current = ctrl_bg
+                        .active_item
+                        .read()
+                        .map(|a| a.item_id == item_id)
+                        .unwrap_or(true);
+                    if !is_current {
+                        return;
+                    }
                     let msg = e.advice();
                     if let Ok(mut g) = ctrl_bg.pending_error_toast.lock() {
                         *g = Some(msg.clone());
@@ -3356,7 +3382,11 @@ impl PlayerController {
                 "id": download_id,
                 "resume_secs": 0,
             })) {
-                ctx_bg.toast(e.advice(), true);
+                let msg = e.advice();
+                if let Ok(mut g) = ctrl_bg.pending_error_toast.lock() {
+                    *g = Some(msg.clone());
+                }
+                ctx_bg.toast(msg, true);
                 let c2 = ctx_bg.clone();
                 let ctrl2 = Arc::clone(&ctrl_bg);
                 let _ = slint::invoke_from_event_loop(move || ctrl2.stop(&c2));
@@ -3482,7 +3512,11 @@ impl PlayerController {
                 "title": file_name,
                 "start_secs": saved_resume,
             })) {
-                ctx_bg.toast(e.advice(), true);
+                let msg = e.advice();
+                if let Ok(mut g) = ctrl_bg.pending_error_toast.lock() {
+                    *g = Some(msg.clone());
+                }
+                ctx_bg.toast(msg, true);
                 let c2 = ctx_bg.clone();
                 let ctrl2 = Arc::clone(&ctrl_bg);
                 let _ = slint::invoke_from_event_loop(move || ctrl2.stop(&c2));
@@ -3646,7 +3680,13 @@ impl PlayerController {
             act.source_quality_id = quality_id.clone();
             act.source_siblings = siblings.clone();
         }
-        self.persist_source_history(ctx, resume_secs, 0.0, false);
+        {
+            let ctx_hist = ctx.clone();
+            let ctrl_hist = Arc::clone(self);
+            std::thread::spawn(move || {
+                ctrl_hist.persist_source_history(&ctx_hist, resume_secs, 0.0, false);
+            });
+        }
 
         let cur_idx = siblings
             .iter()
@@ -3711,13 +3751,33 @@ impl PlayerController {
             let val = match res {
                 Ok(v) => v,
                 Err(e) => {
-                    ctx_bg.toast(e.advice(), true);
+                    let is_current = ctrl_bg
+                        .active_item
+                        .read()
+                        .map(|a| a.source_entry_id == entry_id)
+                        .unwrap_or(true);
+                    if !is_current {
+                        return;
+                    }
+                    let msg = e.advice();
+                    if let Ok(mut g) = ctrl_bg.pending_error_toast.lock() {
+                        *g = Some(msg.clone());
+                    }
+                    ctx_bg.toast(msg, true);
                     let c2 = ctx_bg.clone();
                     let ctrl2 = Arc::clone(&ctrl_bg);
                     let _ = slint::invoke_from_event_loop(move || ctrl2.stop(&c2));
                     return;
                 }
             };
+            let is_current = ctrl_bg
+                .active_item
+                .read()
+                .map(|a| a.source_entry_id == entry_id)
+                .unwrap_or(true);
+            if !is_current {
+                return;
+            }
 
             let selected_q = str_field(&val, "selected_quality_id");
             let stream_mode = str_field(&val, "stream_mode");
@@ -3900,7 +3960,7 @@ impl PlayerController {
             Some(std::thread::spawn(move || {
                 let ok = VideoSurfaceHost::bind_surface(&core_bind, video_hwnd, w, h);
                 if let Ok(mut host) = ctrl_bind.host.lock() {
-                    host.mark_bound(ok);
+                    host.mark_bound(&core_bind, video_hwnd, ok);
                 }
             }))
         } else {
@@ -4061,6 +4121,7 @@ impl PlayerController {
             // - 有滚动弹幕且未暂停时按显示器刷新率（60~240Hz）丝滑推进；
             // - 无弹幕 / 暂停时自动降频至 20Hz，且仅在弹幕/OSD/几何状态真正变化时唤醒 UI 线程，
             //   彻底消除透明播放浮层空转重绘。
+            let my_tick_gen = self.tick_gen.fetch_add(1, Ordering::AcqRel) + 1;
             let ctrl_tick = Arc::clone(self);
             std::thread::spawn(move || {
                 let mut display_hz = win_chrome::monitor_refresh_hz(parent_hwnd);
@@ -4073,7 +4134,9 @@ impl PlayerController {
                 let mut last_dm_cache: Vec<DanmakuLineData> = Vec::new();
                 let mut last_geo: Option<(bool, i32, i32, i32, i32)> = None;
 
-                while *ctrl_tick.playing.lock().unwrap() {
+                while ctrl_tick.tick_gen.load(Ordering::Acquire) == my_tick_gen
+                    && *ctrl_tick.playing.lock().unwrap()
+                {
                     let tick_start = Instant::now();
                     let poll_20hz = last_geo_sync.elapsed() >= Duration::from_millis(50);
                     if poll_20hz {
@@ -4335,7 +4398,7 @@ impl PlayerController {
                     }
 
                     let target_interval = if has_visible_dm && !is_paused {
-                        if win_chrome::is_hwnd_foreground(parent_hwnd) {
+                        if win_chrome::is_player_window_foreground(parent_hwnd) {
                             // 封顶 60Hz：高刷屏（144/240Hz）下降低 2.4~4× 浮层 Skia 合成与主线程唤醒开销
                             Duration::from_micros(
                                 (1_000_000.0 / display_hz.clamp(30.0, 60.0)).round() as u64,
@@ -5757,6 +5820,7 @@ impl PlayerController {
     /// 0ms 同步隐藏播放浮层 + 拆掉视频层 + 停掉后台几何同步循环 + 隐藏主窗口并退出事件循环，
     /// 彻底杜绝「主窗关了但播放按钮还浮在屏幕上、再点退出才关软件」的残留幽灵窗口。
     pub fn shutdown_app(&self, ctx: &AppCtx) {
+        self.tick_gen.fetch_add(1, Ordering::AcqRel);
         let was_playing = {
             let mut g = self.playing.lock().unwrap();
             let w = *g;
@@ -5851,6 +5915,7 @@ impl PlayerController {
     }
 
     fn stop_inner(&self, ctx: &AppCtx, wait_report: bool) {
+        self.tick_gen.fetch_add(1, Ordering::AcqRel);
         self.stats_visible.store(false, Ordering::SeqCst);
         let was_playing = {
             let mut g = self.playing.lock().unwrap();

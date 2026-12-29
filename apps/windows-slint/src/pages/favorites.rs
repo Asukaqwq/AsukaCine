@@ -1165,7 +1165,7 @@ fn build_source_history_slint(items: &[AggSourceHistoryRecord]) -> ModelRc<Brows
 
 /// 跨服聚合视界(UI_PC.md §7.18): 汇总多台 Emby 服务器统计与继续观看 + 夸克/本机网盘继续观看。
 pub fn load_aggregate(ctx: &AppCtx) {
-    images::begin_scope(Scope::Favorites);
+    let agg_gen = images::begin_scope(Scope::Favorites);
     let ctx = ctx.clone();
     let ui_weak = ctx.ui.clone();
     let _ = slint::invoke_from_event_loop(move || {
@@ -1288,8 +1288,14 @@ pub fn load_aggregate(ctx: &AppCtx) {
             }
         }
 
+        if images::current_generation(Scope::Favorites) != agg_gen {
+            return;
+        }
         let ui_weak = ctx.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
+            if images::current_generation(Scope::Favorites) != agg_gen {
+                return;
+            }
             if let Some(ui) = ui_weak.upgrade() {
                 let rows: Vec<AggregateOverviewCard> = cards
                     .into_iter()
