@@ -195,8 +195,13 @@ function Init-AndroidEnv {
 function Build-AndroidCore {
     Warn-SecretsIfMissing
     $null = Init-AndroidEnv
-    $rustArgs = @("-Target", "android", "-Abi", $Abi, "-CopyToStage", "-SkipTests")
-    if ($Public) { $rustArgs += "-Public" }
+    $rustArgs = @{
+        Target      = "android"
+        Abi         = $Abi
+        CopyToStage = $true
+        SkipTests   = $true
+    }
+    if ($Public) { $rustArgs["Public"] = $true }
     & (Join-Path $PSScriptRoot "build-core-rust.ps1") @rustArgs
     Assert-LastExit "编译 Android Rust liblpcore.so"
 }

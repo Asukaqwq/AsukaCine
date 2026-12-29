@@ -16,13 +16,20 @@ use crate::match_logic::{
 
 const PROGRESS_WRITE_INTERVAL_SECS: i64 = 10;
 
+fn de_null_records<'de, D>(d: D) -> Result<Vec<Record>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Vec<Record>>::deserialize(d)?.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Document {
     #[serde(default = "d_schema")]
     pub schema_version: i64,
     #[serde(default)]
     pub updated_at: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_records")]
     pub records: Vec<Record>,
 }
 

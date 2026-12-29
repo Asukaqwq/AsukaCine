@@ -14,6 +14,7 @@ pub mod transfer;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,42 @@ pub use transfer::{decode_transfer, encode_transfer, merge_accounts};
 
 fn d_true() -> bool {
     true
+}
+
+/// 兼容旧 Go `encoding/json`：将显式 `null`（如 `"lines": null`、`"accounts": null`）按类型默认值反序列化。
+pub fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// 兼容旧 Go `encoding/json`：`bool` 默认为 `true` 的字段遇到显式 `null` 时回落 `true`。
+pub fn de_null_true<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<bool>::deserialize(deserializer)?.unwrap_or(true))
+}
+
+/// 递归移除 JSON Object 中的 `null` 字段，使 Go 写出的 nil slice/map（如 `"shortcuts": null`、`"icon_sources_extra": null`）
+/// 能命中各字段精确的 `#[serde(default = "...")]` 默认值，避免整块 `prefs` 回落成空默认配置。
+pub fn strip_null_fields(v: &mut Value) {
+    match v {
+        Value::Object(map) => {
+            map.retain(|_, val| !val.is_null());
+            for val in map.values_mut() {
+                strip_null_fields(val);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                strip_null_fields(item);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -51,17 +88,17 @@ impl std::error::Error for ConfigError {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub device_id: String,
     #[serde(default)]
     pub active: Option<usize>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub theme: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "de_null_default", skip_serializing_if = "String::is_empty")]
     pub last_exe_path: String,
-    #[serde(default = "d_true")]
+    #[serde(default = "d_true", deserialize_with = "de_null_true")]
     pub companion_enabled: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub accounts: Vec<Account>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefs: Option<Value>,
@@ -99,6 +136,24 @@ impl Default for AppConfig {
 
 static CURRENT: OnceLock<RwLock<Option<AppConfig>>> = OnceLock::new();
 static SAVE_MU: OnceLock<Mutex<()>> = OnceLock::new();
+/// 记录上次加载失败的 `config.json` 路径：匹配时硬拒一切写盘操作，严禁以空配置覆盖用户原文件。
+static CORRUPT_PATH: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+
+fn corrupt_lock() -> &'static RwLock<Option<PathBuf>> {
+    CORRUPT_PATH.get_or_init(|| RwLock::new(None))
+}
+
+fn mark_corrupt(path: Option<PathBuf>) {
+    *corrupt_lock().write().unwrap_or_else(|e| e.into_inner()) = path;
+}
+
+fn is_corrupt_path(path: &std::path::Path) -> bool {
+    corrupt_lock()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_deref()
+        == Some(path)
+}
 
 fn current_lock() -> &'static RwLock<Option<AppConfig>> {
     CURRENT.get_or_init(|| RwLock::new(None))
@@ -123,21 +178,37 @@ pub fn current() -> AppConfig {
         .unwrap_or_default()
 }
 
-/// 从磁盘加载 `config.json`；文件损坏返回 `Err(ConfigError::Corrupt)` 且不覆盖内存/磁盘。
+/// 从磁盘加载 `config.json`；文件损坏返回 `Err(ConfigError::Corrupt)` 且锁死写盘，绝不覆盖磁盘原文件。
 pub fn load() -> Result<AppConfig, ConfigError> {
     let p = lp_paths::config_file();
     let bytes = match fs::read(&p) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            mark_corrupt(None);
             let cfg = AppConfig::default();
             *current_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(cfg.clone());
             return Ok(cfg);
         }
-        Err(e) => return Err(ConfigError::Io(format!("{}: {e}", p.display()))),
+        Err(e) => {
+            mark_corrupt(Some(p.clone()));
+            *current_lock().write().unwrap_or_else(|e| e.into_inner()) = None;
+            return Err(ConfigError::Io(format!("{}: {e}", p.display())));
+        }
     };
 
-    let cfg: AppConfig = serde_json::from_slice(&bytes)
-        .map_err(|e| ConfigError::Corrupt(format!("{}: {e}", p.display())))?;
+    let cfg: AppConfig = match serde_json::from_slice(&bytes) {
+        Ok(c) => c,
+        Err(e) => {
+            mark_corrupt(Some(p.clone()));
+            *current_lock().write().unwrap_or_else(|e| e.into_inner()) = None;
+            let bak = p.with_file_name("config.json.corrupt.bak");
+            if !bak.exists() {
+                let _ = fs::write(&bak, &bytes);
+            }
+            return Err(ConfigError::Corrupt(format!("{}: {e}", p.display())));
+        }
+    };
+    mark_corrupt(None);
     *current_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(cfg.clone());
     Ok(cfg)
 }
@@ -159,6 +230,7 @@ where
     F: FnOnce(&mut AppConfig) -> R,
 {
     let _g = save_lock().lock().unwrap_or_else(|e| e.into_inner());
+    ensure_writable_locked()?;
     let mut cfg = current();
     let ret = f(&mut cfg);
     write_atomic_locked(&cfg)?;
@@ -169,6 +241,7 @@ where
 impl AppConfig {
     pub fn save(&self) -> Result<(), ConfigError> {
         let _g = save_lock().lock().unwrap_or_else(|e| e.into_inner());
+        ensure_writable_locked()?;
         write_atomic_locked(self)?;
         *current_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(self.clone());
         Ok(())
@@ -353,10 +426,37 @@ impl AppConfig {
     }
 }
 
+fn ensure_writable_locked() -> Result<(), ConfigError> {
+    let p = lp_paths::config_file();
+    if is_corrupt_path(&p) {
+        return Err(ConfigError::Corrupt(
+            "上次加载 config.json 失败，拒绝写盘以免覆盖原配置".into(),
+        ));
+    }
+    if !ready()
+        && fs::metadata(&p)
+            .map(|m| m.is_file() && m.len() > 0)
+            .unwrap_or(false)
+    {
+        return Err(ConfigError::Corrupt(
+            "config.json 尚未成功加载，拒绝以空配置覆盖磁盘文件".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn write_atomic_locked(cfg: &AppConfig) -> Result<(), ConfigError> {
     let p = lp_paths::config_file();
     if let Some(parent) = p.parent() {
         fs::create_dir_all(parent).map_err(|e| ConfigError::Io(e.to_string()))?;
+    }
+    // 覆盖前保留一份最近有效备份 config.json.bak（仅当原文件含账号且可正常解析时更新）
+    if let Ok(existing) = fs::read(&p) {
+        if let Ok(prev) = serde_json::from_slice::<AppConfig>(&existing) {
+            if !prev.accounts.is_empty() {
+                let _ = fs::write(p.with_file_name("config.json.bak"), &existing);
+            }
+        }
     }
     let out = serde_json::to_vec_pretty(cfg).map_err(|e| ConfigError::Io(e.to_string()))?;
     let nanos = std::time::SystemTime::now()
@@ -416,6 +516,15 @@ mod tests {
 
         let err = load().unwrap_err();
         assert!(matches!(err, ConfigError::Corrupt(_)));
+        // 加载失败后，任何 update/save 都必须被硬拒，绝不覆盖磁盘原文件
+        assert!(matches!(
+            update(|c| c.theme = "dark".into()),
+            Err(ConfigError::Corrupt(_))
+        ));
+        assert!(matches!(
+            AppConfig::default().save(),
+            Err(ConfigError::Corrupt(_))
+        ));
         assert_eq!(fs::read_to_string(lp_paths::config_file()).unwrap(), "{broken json");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -511,5 +620,56 @@ mod tests {
         assert_eq!(dst.theme, "dark");
         assert_eq!(dst.prefs_of().detail_blur, 65);
         assert_eq!(dst.prefs_of().ui_font, "");
+    }
+
+    #[test]
+    fn go_legacy_config_with_null_slices_and_maps_loads_cleanly() {
+        let _g = CFG_TEST_MU.lock().unwrap();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("lp_cfg_go_nulls_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        lp_paths::set_root(&dir);
+        let raw = r#"{
+            "device_id": "dev-go",
+            "active": 0,
+            "accounts": [
+                {
+                    "server": "http://192.168.1.10:8096",
+                    "token": "tok-abc",
+                    "user_id": "u1",
+                    "user_name": "me",
+                    "name": "Home",
+                    "remark": null,
+                    "lines": null,
+                    "active_line": 0,
+                    "allow_insecure_tls": false
+                }
+            ],
+            "prefs": {
+                "sub_lang": null,
+                "screenshot_dir": null,
+                "shortcuts": null,
+                "icon_sources_extra": null,
+                "tmdb_api_key": "k-123",
+                "detail_blur": 55,
+                "sub_enabled": true
+            }
+        }"#;
+        fs::write(lp_paths::config_file(), raw).unwrap();
+
+        let cfg = load().unwrap();
+        assert_eq!(cfg.accounts.len(), 1);
+        assert_eq!(cfg.accounts[0].name, "Home");
+        assert!(cfg.accounts[0].lines.is_empty());
+        let p = cfg.prefs_of();
+        assert_eq!(p.tmdb_api_key, "k-123");
+        assert_eq!(p.detail_blur, 55);
+        assert!(p.sub_enabled);
+        assert!(p.shortcuts.is_empty());
+        assert!(p.icon_sources_extra.is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

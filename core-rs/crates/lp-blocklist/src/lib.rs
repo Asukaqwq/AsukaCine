@@ -45,8 +45,8 @@ pub fn load() {
     let Ok(bytes) = fs::read(&p) else {
         return;
     };
-    if let Ok(v) = serde_json::from_slice::<Vec<Entry>>(&bytes) {
-        replace(v);
+    if let Ok(v) = serde_json::from_slice::<Option<Vec<Entry>>>(&bytes) {
+        replace(v.unwrap_or_default());
     }
 }
 

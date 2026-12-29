@@ -79,7 +79,9 @@ impl ProxyConfig {
         if v.is_null() {
             return Self::default();
         }
-        let mut p: Self = serde_json::from_value(v.clone()).unwrap_or_default();
+        let mut cleaned = v.clone();
+        crate::strip_null_fields(&mut cleaned);
+        let mut p: Self = serde_json::from_value(cleaned).unwrap_or_default();
         if p.kind.is_empty() {
             p.kind = "none".to_string();
         }

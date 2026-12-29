@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthType {
     #[default]
-    #[serde(rename = "none")]
+    #[serde(rename = "none", alias = "")]
     None,
     #[serde(rename = "dandanplaySignature")]
     Signature,
@@ -157,10 +157,14 @@ pub struct BlocklistImported {
 }
 
 pub fn load_sources() -> Vec<SourceConfig> {
-    let Some(raw) = lp_config::current().danmaku_sources else {
+    let Some(mut raw) = lp_config::current().danmaku_sources else {
         return Vec::new();
     };
-    serde_json::from_value::<Vec<SourceConfig>>(raw).unwrap_or_default()
+    lp_config::strip_null_fields(&mut raw);
+    serde_json::from_value::<Option<Vec<SourceConfig>>>(raw)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 pub fn save_sources(list: &[SourceConfig]) -> Result<(), String> {

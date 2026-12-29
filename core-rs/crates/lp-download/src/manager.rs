@@ -40,6 +40,14 @@ impl Segment {
     }
 }
 
+fn de_null_vec<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(d)?.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
@@ -64,7 +72,7 @@ pub struct Item {
     pub added_at: i64,
     #[serde(default)]
     pub supports_range: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_vec")]
     pub segments: Vec<Segment>,
     #[serde(default)]
     pub received_bytes: i64,
@@ -90,7 +98,9 @@ impl Item {
 
 #[derive(Serialize, Deserialize)]
 struct IndexFile {
+    #[serde(default)]
     threads: i32,
+    #[serde(default, deserialize_with = "de_null_vec")]
     items: Vec<Item>,
 }
 

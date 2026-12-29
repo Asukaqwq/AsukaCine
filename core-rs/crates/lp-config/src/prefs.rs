@@ -597,7 +597,9 @@ impl Prefs {
         if v.is_null() {
             return Self::default();
         }
-        serde_json::from_value::<Self>(v.clone())
+        let mut cleaned = v.clone();
+        crate::strip_null_fields(&mut cleaned);
+        serde_json::from_value::<Self>(cleaned)
             .unwrap_or_default()
             .clamped()
     }

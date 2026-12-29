@@ -30,11 +30,11 @@ fn resolve_cf_local(direct: &str) -> Option<String> {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ServerLine {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::de_null_default")]
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::de_null_default")]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::de_null_default")]
     pub url: String,
     #[serde(default)]
     pub remark: Option<String>,
@@ -42,15 +42,15 @@ pub struct ServerLine {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Account {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::de_null_default")]
     pub server: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::de_null_default")]
     pub token: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::de_null_default")]
     pub user_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::de_null_default")]
     pub user_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::de_null_default")]
     pub name: String,
     #[serde(default)]
     pub remark: Option<String>,
@@ -58,11 +58,11 @@ pub struct Account {
     pub icon_url: Option<String>,
     #[serde(default)]
     pub password: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::de_null_default")]
     pub lines: Vec<ServerLine>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::de_null_default")]
     pub active_line: usize,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::de_null_default")]
     pub allow_insecure_tls: bool,
     /// 未强类型化的字段（如 `source_kind` / `source`）原样透传，保存时不丢。
     #[serde(flatten)]
