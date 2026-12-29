@@ -1,0 +1,15 @@
+[package]
+name = "lp-history"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lp-blocklist = { workspace = true }
+lp-bus = { workspace = true }
+lp-config = { workspace = true }
+lp-emby = { workspace = true }
+lp-paths = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

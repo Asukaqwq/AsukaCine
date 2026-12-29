@@ -12,6 +12,10 @@ members = [
     "crates/lp-net",
     "crates/lp-account",
     "crates/lp-prefs",
+    "crates/lp-emby",
+    "crates/lp-history",
+    "crates/lp-catalog",
+    "crates/lp-source",
     "crates/lp-ffi",
 ]
 
@@ -35,6 +39,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 jni-sys = "0.4"
+qrcode = { version = "0.14", default-features = false }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "http2", "gzip", "deflate", "brotli", "json", "stream", "socks"] }
 serde = { version = "1", features = ["derive"] }
@@ -64,6 +69,10 @@ lp-imgcache = { path = "crates/lp-imgcache" }
 lp-net = { path = "crates/lp-net" }
 lp-account = { path = "crates/lp-account" }
 lp-prefs = { path = "crates/lp-prefs" }
+lp-emby = { path = "crates/lp-emby" }
+lp-history = { path = "crates/lp-history" }
+lp-catalog = { path = "crates/lp-catalog" }
+lp-source = { path = "crates/lp-source" }
 
 [profile.release]
 # 保留 panic = "unwind"：SPEC §5.10 要求核心层用 catch_unwind 拦住命令 panic，避免击穿 FFI 杀宿主进程。

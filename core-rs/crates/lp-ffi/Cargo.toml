@@ -12,13 +12,17 @@ crate-type = ["cdylib", "rlib"]
 lp-account = { workspace = true }
 lp-blocklist = { workspace = true }
 lp-bus = { workspace = true }
+lp-catalog = { workspace = true }
 lp-config = { workspace = true }
+lp-emby = { workspace = true }
+lp-history = { workspace = true }
 lp-httpx = { workspace = true }
 lp-imgcache = { workspace = true }
 lp-net = { workspace = true }
 lp-paths = { workspace = true }
 lp-prefs = { workspace = true }
 lp-secrets = { workspace = true }
+lp-source = { workspace = true }
 lp-system = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

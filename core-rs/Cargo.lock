@@ -845,6 +845,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "lp-catalog"
+version = "1.1.7"
+dependencies = [
+ "base64 0.22.1",
+ "lp-account",
+ "lp-bus",
+ "lp-config",
+ "lp-emby",
+ "lp-history",
+ "lp-httpx",
+ "lp-paths",
+ "lp-secrets",
+ "serde",
+ "serde_json",
+ "sha2",
+ "url",
+]
+
+[[package]]
 name = "lp-config"
 version = "1.1.7"
 dependencies = [
@@ -858,6 +877,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "lp-emby"
+version = "1.1.7"
+dependencies = [
+ "lp-account",
+ "lp-blocklist",
+ "lp-bus",
+ "lp-config",
+ "lp-httpx",
+ "lp-net",
+ "lp-paths",
+ "lp-secrets",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "lp-ffi"
 version = "1.1.7"
 dependencies = [
@@ -865,14 +904,32 @@ dependencies = [
  "lp-account",
  "lp-blocklist",
  "lp-bus",
+ "lp-catalog",
  "lp-config",
+ "lp-emby",
+ "lp-history",
  "lp-httpx",
  "lp-imgcache",
  "lp-net",
  "lp-paths",
  "lp-prefs",
  "lp-secrets",
+ "lp-source",
  "lp-system",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "lp-history"
+version = "1.1.7"
+dependencies = [
+ "lp-blocklist",
+ "lp-bus",
+ "lp-config",
+ "lp-emby",
+ "lp-paths",
+ "regex",
  "serde",
  "serde_json",
 ]
@@ -949,6 +1006,29 @@ dependencies = [
  "aes",
  "base64 0.22.1",
  "cbc",
+]
+
+[[package]]
+name = "lp-source"
+version = "1.1.7"
+dependencies = [
+ "base64 0.22.1",
+ "fastrand",
+ "hex",
+ "image",
+ "lp-bus",
+ "lp-config",
+ "lp-emby",
+ "lp-httpx",
+ "lp-net",
+ "lp-paths",
+ "qrcode",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "url",
 ]
 
 [[package]]
@@ -1083,6 +1163,12 @@ name = "pxfm"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "740e594f0899d249fa3a476bb2bdb6e1854ab64aa7729113a19b16db138a0a1c"
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quick-error"

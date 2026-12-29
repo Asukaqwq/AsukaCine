@@ -53,7 +53,11 @@ fn register_all_commands(version: &str) {
     lp_system::register_commands();
     lp_account::register_commands(version);
     lp_prefs::register_commands(version);
-    // Phase 2–4 模块命令将依次在此注册，与 core/commands/register.go 保持唯一真值入口。
+    lp_emby::register_commands(version);
+    lp_history::register_commands();
+    lp_catalog::register_commands(version);
+    lp_source::register_commands();
+    // Phase 3–4 模块命令将依次在此注册，与 core/commands/register.go 保持唯一真值入口。
 }
 
 fn start_localserve_and_sync(sync_allowlist: bool) {
@@ -386,8 +390,8 @@ mod tests {
         assert_eq!(results[&102]["data"]["coreRuntime"], Value::String("rust".into()));
         assert_eq!(results[&103]["ok"], Value::Bool(true));
         assert!(results[&103]["data"]["config"].as_str().unwrap().contains("config.json"));
-        // Phase 0 (20 system) + Phase 1 (21 account + 37 prefs) = 78 条标准命令
-        assert_eq!(lp_bus::commands().len(), 78);
+        // Phase 0 (20 system) + Phase 1 (21 account + 37 prefs) + Phase 2 (35 emby + 5 history + 5 catalog + 13 source) = 136 条标准命令
+        assert_eq!(lp_bus::commands().len(), 136);
 
         let mut alloc = 0i64;
         let mut freed = 0i64;
