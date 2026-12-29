@@ -454,6 +454,12 @@ impl ImageScheduler {
         }
     }
 
+    fn clear_neg_cache(&self) {
+        if let Ok(mut st) = self.state.lock() {
+            st.neg_cache.clear();
+        }
+    }
+
     fn trim_memory_cache(&self, max_bytes: usize) {
         if let Ok(mut st) = self.state.lock() {
             while st.mem_bytes > max_bytes && !st.entries.is_empty() {
@@ -1178,6 +1184,11 @@ pub fn set_origin_alias(active_server: &str, canonical_server: &str) {
 /// 清空前端进程内解码图片与负缓存（在设置页点击「清除缓存」时与核心层磁盘缓存同步清空）。
 pub fn clear_memory_cache() {
     scheduler().clear_memory_cache();
+}
+
+/// 仅清空 404/失败负缓存（切服、导入备份或手动刷新页面时调用，保留有效已解码图片零闪烁）。
+pub fn clear_neg_cache() {
+    scheduler().clear_neg_cache();
 }
 
 /// 隐藏到托盘或看片期间按 LRU 裁剪前端已解码 RGBA 缓存（磁盘 L2 仍在，恢复时秒重建）。

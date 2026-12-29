@@ -108,7 +108,7 @@ pub struct Counts {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct RawItem {
-    #[serde(rename = "Id", default)]
+    #[serde(rename = "Id", default, deserialize_with = "lp_config::de_null_default")]
     pub id: String,
     #[serde(rename = "Name", default)]
     pub name: Option<String>,
@@ -120,9 +120,9 @@ pub(crate) struct RawItem {
     pub is_folder: Option<bool>,
     #[serde(rename = "CollectionType", default)]
     pub collection_type: Option<String>,
-    #[serde(rename = "ImageTags", default)]
+    #[serde(rename = "ImageTags", default, deserialize_with = "lp_config::de_null_default")]
     pub image_tags: HashMap<String, Value>,
-    #[serde(rename = "BackdropImageTags", default)]
+    #[serde(rename = "BackdropImageTags", default, deserialize_with = "lp_config::de_null_default")]
     pub backdrop_image_tags: Vec<String>,
     #[serde(rename = "RunTimeTicks", default)]
     pub run_time_ticks: Option<i64>,
@@ -136,7 +136,7 @@ pub(crate) struct RawItem {
     pub parent_index_number: Option<i64>,
     #[serde(rename = "Bitrate", default)]
     pub bitrate: Option<i64>,
-    #[serde(rename = "MediaSources", default)]
+    #[serde(rename = "MediaSources", default, deserialize_with = "lp_config::de_null_default")]
     pub media_sources: Vec<RawMediaSource>,
     #[serde(rename = "Genres", default)]
     pub genres: Option<Vec<String>>,
@@ -160,13 +160,13 @@ pub(crate) struct RawItem {
     pub sort_name: Option<String>,
     #[serde(rename = "Tags", default)]
     pub tags: Option<Vec<String>>,
-    #[serde(rename = "Studios", default)]
+    #[serde(rename = "Studios", default, deserialize_with = "lp_config::de_null_default")]
     pub studios: Vec<RawNamed>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct RawNamed {
-    #[serde(rename = "Name", default)]
+    #[serde(rename = "Name", default, deserialize_with = "lp_config::de_null_default")]
     pub name: String,
     #[serde(rename = "Id", default)]
     pub id: Value,
@@ -198,7 +198,7 @@ pub(crate) struct RawMediaSource {
     pub run_time_ticks: Option<i64>,
     #[serde(rename = "DirectStreamUrl", default)]
     pub direct_stream_url: Option<String>,
-    #[serde(rename = "MediaStreams", default)]
+    #[serde(rename = "MediaStreams", default, deserialize_with = "lp_config::de_null_default")]
     pub media_streams: Vec<RawMediaStream>,
 }
 
@@ -246,7 +246,7 @@ pub(crate) struct RawMediaStream {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct ItemsResponse {
-    #[serde(rename = "Items", default)]
+    #[serde(rename = "Items", default, deserialize_with = "lp_config::de_null_default")]
     pub items: Vec<RawItem>,
     #[serde(rename = "TotalRecordCount", default)]
     pub total_record_count: Option<i64>,

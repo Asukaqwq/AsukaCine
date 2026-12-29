@@ -182,6 +182,8 @@ pub struct PlaybackExitSyncItem {
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct PlaybackExitSync {
     pub updates: Vec<PlaybackExitSyncItem>,
+    #[serde(default)]
+    pub error_toast: Option<String>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -415,6 +417,7 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
             .filter(|s| !s.updates.is_empty())
             .map(|s| crate::pages::detail::prepare_playback_sync(&c, s))
             .unwrap_or((None, None));
+        let exit_error_toast = exit_sync.as_ref().and_then(|s| s.error_toast.clone());
         crate::pages::home::refresh_resume_only(&c);
         crate::pages::browse::refresh_after_playback(&c);
         let c2 = c.clone();
@@ -487,7 +490,9 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
                     crate::core::images::set_active_route(ui.get_current_route().as_str());
                     let _ = ui.show();
                     win_chrome::restore_and_focus(ui.window());
-                    if !exit_ok {
+                    if let Some(ref err_msg) = exit_error_toast {
+                        c2.toast(err_msg.clone(), true);
+                    } else if !exit_ok {
                         c2.toast("播放窗口异常退出，已自动恢复主界面", true);
                     }
                 }
@@ -538,6 +543,8 @@ pub struct PlayerController {
     drawer_ep_gen: Arc<AtomicU64>,
     /// 本次播放会话内经历的切集与退播进度记录（供主进程 0ms 原地同步详情页与本地缓存）
     exit_sync_updates: Mutex<Vec<PlaybackExitSyncItem>>,
+    /// 独立播放窗起播失败时的错误提示（经 result_path 回传主进程弹窗，避免静默弹回详情页）
+    pending_error_toast: Mutex<Option<String>>,
     /// 独立播放窗退出时回传给主进程的轻量 JSON 路径
     result_path: Mutex<Option<std::path::PathBuf>>,
 }
@@ -643,6 +650,7 @@ impl PlayerController {
             drawer_all_episodes: Arc::new(RwLock::new(Vec::new())),
             drawer_ep_gen: Arc::new(AtomicU64::new(0)),
             exit_sync_updates: Mutex::new(Vec::new()),
+            pending_error_toast: Mutex::new(None),
             result_path: Mutex::new(result_path),
         });
 
@@ -3279,7 +3287,11 @@ impl PlayerController {
             let play_res = match ctx_bg.core.player_play(sess.to_args_with(play_args)) {
                 Ok(v) => v,
                 Err(e) => {
-                    ctx_bg.toast(e.advice(), true);
+                    let msg = e.advice();
+                    if let Ok(mut g) = ctrl_bg.pending_error_toast.lock() {
+                        *g = Some(msg.clone());
+                    }
+                    ctx_bg.toast(msg, true);
                     let ctx_exit = ctx_bg.clone();
                     let ctrl_exit = Arc::clone(&ctrl_bg);
                     let _ = slint::invoke_from_event_loop(move || {
@@ -5689,7 +5701,7 @@ impl PlayerController {
         }
     }
 
-    /// 独立播放窗退出时把会话期间所有切集/终态进度原子写入 result_path 供主进程 0ms 读取。
+    /// 独立播放窗退出时把会话期间所有切集/终态进度（以及起播错误提示）原子写入 result_path 供主进程 0ms 读取。
     fn flush_exit_sync_file(&self) {
         let Some(path) = self.result_path.lock().ok().and_then(|g| g.clone()) else {
             return;
@@ -5699,10 +5711,18 @@ impl PlayerController {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
-        if updates.is_empty() {
+        let error_toast = self
+            .pending_error_toast
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        if updates.is_empty() && error_toast.is_none() {
             return;
         }
-        let payload = PlaybackExitSync { updates };
+        let payload = PlaybackExitSync {
+            updates,
+            error_toast,
+        };
         if let Ok(bytes) = serde_json::to_vec(&payload) {
             let tmp = path.with_extension("tmp");
             if std::fs::write(&tmp, &bytes).is_ok() {
@@ -5894,6 +5914,7 @@ impl PlayerController {
                 .lock()
                 .map(|mut g| PlaybackExitSync {
                     updates: std::mem::take(&mut *g),
+                    error_toast: None,
                 })
                 .unwrap_or_default();
             let has_emby = local_path.is_empty() && !played_item_id.is_empty();

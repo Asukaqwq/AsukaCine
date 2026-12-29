@@ -2946,6 +2946,7 @@ dependencies = [
 name = "lp-prefs"
 version = "1.1.7"
 dependencies = [
+ "lp-account",
  "lp-bus",
  "lp-config",
  "lp-httpx",

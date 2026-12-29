@@ -79,6 +79,18 @@ fn str_arg(a: &lp_bus::Args, k: &str) -> String {
         .to_string()
 }
 
+fn apply_restored_runtime(c: &lp_config::AppConfig) {
+    // 还原/搬迁导入后立刻重建图片通道白名单、线路别名、自签名白名单、演员头像源、外部 API Key 与代理，
+    // 避免新导入的服务器图片全打 404（并毒化客户端 5 分钟负缓存）。
+    lp_account::sync_image_allowlist();
+    let p = c.prefs_of();
+    lp_net::actor_avatar::set_actor_avatar_source_default(&p.actor_avatar_source);
+    lp_secrets::set_runtime_api_keys(&p.tmdb_api_key, &p.mdblist_api_key);
+    lp_secrets::set_runtime_dandan_creds(&p.dandanplay_app_id, &p.dandanplay_app_secret);
+    lp_httpx::set_proxy(&c.proxy_conf().proxy_url());
+    lp_bus::emit("data.invalidate", &json!({ "scope": "all" }), "");
+}
+
 pub(crate) fn register_transfer_commands() {
     lp_bus::register("prefs.configExportQr", |_ctx, _seq, _a| {
         let c = lp_config::current();
@@ -103,6 +115,7 @@ pub(crate) fn register_transfer_commands() {
         }
         c.save()
             .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
+        apply_restored_runtime(&c);
         Ok(json!({ "imported": n, "total": c.accounts.len() }))
     });
 
@@ -168,6 +181,7 @@ pub(crate) fn register_transfer_commands() {
         );
         c.save()
             .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
+        apply_restored_runtime(&c);
         Ok(serde_json::to_value(BackupImported {
             imported: n,
             total: c.accounts.len(),

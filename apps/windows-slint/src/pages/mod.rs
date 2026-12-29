@@ -169,6 +169,7 @@ impl AppCtx {
     }
 
     pub fn clear_caches(&self) {
+        images::clear_neg_cache();
         clear_external_ratings_cache();
         if let Ok(mut g) = self.home_loaded_server.write() {
             g.clear();

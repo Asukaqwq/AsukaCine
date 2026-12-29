@@ -103,6 +103,26 @@ pub fn invalidate() {
     g.cached = [None, None, None];
 }
 
+/// 将任意字符串安全编码为 RFC 7230 HTTP 头属性值（用于 `X-Emby-Authorization` 的 Device / DeviceId / Version 字段）。
+/// 保留常见可打印 ASCII 字符，将非 ASCII（如中文计算机名）及引号/控制字符做百分号编码，防止 `reqwest` 报 `builder error`。
+pub fn encode_header_param(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    let src = if trimmed.is_empty() { fallback } else { trimmed };
+    let mut out = String::with_capacity(src.len());
+    for b in src.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b' ') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    if out.trim().is_empty() {
+        fallback.to_string()
+    } else {
+        out
+    }
+}
+
 /// 判断地址是否为本机回环（永不走用户代理）。
 pub fn is_loopback_url(raw: &str) -> bool {
     let h = host_of(raw).to_ascii_lowercase();

@@ -582,6 +582,9 @@ fn load_with_mode(ctx: &AppCtx, force_refresh: bool) {
     let Some(sess) = ctx.current_session() else {
         return;
     };
+    if force_refresh {
+        images::clear_neg_cache();
+    }
     let scope_id = sess.cache_scope();
     if let Ok(mut g) = ctx.home_loaded_server.write() {
         *g = scope_id.clone();

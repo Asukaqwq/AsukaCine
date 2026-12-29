@@ -68,8 +68,8 @@ pub struct Session {
 fn device_name() -> String {
     for k in ["COMPUTERNAME", "HOSTNAME"] {
         if let Ok(v) = std::env::var(k) {
-            if !v.is_empty() {
-                return v;
+            if !v.trim().is_empty() {
+                return lp_httpx::encode_header_param(&v, "PC");
             }
         }
     }
@@ -114,10 +114,11 @@ impl EmbyLiteClient {
     }
 
     fn auth_header(&self, device_id: &str) -> String {
+        let dev = device_name();
+        let did = lp_httpx::encode_header_param(device_id, "linplayer");
+        let ver = lp_httpx::encode_header_param(&self.version, "0.0.0");
         format!(
-            r#"MediaBrowser Client="{CLIENT_NAME}", Device="{}", DeviceId="{device_id}", Version="{}""#,
-            device_name(),
-            self.version
+            r#"MediaBrowser Client="{CLIENT_NAME}", Device="{dev}", DeviceId="{did}", Version="{ver}""#
         )
     }
 

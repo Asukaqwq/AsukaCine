@@ -495,11 +495,7 @@ pub fn register_commands(version: &str) {
         cfg.upsert(acc);
         cfg.save()
             .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
-        lp_net::localserve::allow_default(
-            &res.server,
-            vec![("X-Emby-Token".into(), res.token.clone())],
-        );
-        lp_httpx::tlspolicy::set_insecure_hosts(&cfg.insecure_hosts());
+        lp_account::sync_image_allowlist();
         Ok(serde_json::to_value(res).unwrap())
     });
 
@@ -544,7 +540,7 @@ pub fn register_commands(version: &str) {
         }
         cfg.save()
             .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
-        lp_net::localserve::allow_default(&id, vec![("X-Emby-Token".into(), res.token)]);
+        lp_account::sync_image_allowlist();
         Ok(json!({ "server_id": id, "user_name": res.user_name }))
     });
 
@@ -586,6 +582,22 @@ pub fn register_commands(version: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_ascii_auth_header_and_null_emby_fields_work() {
+        let enc = lp_httpx::encode_header_param("PC的PC\"test\n", "PC");
+        assert!(reqwest::header::HeaderValue::from_str(&enc).is_ok());
+        assert!(!enc.contains('"'));
+        let c = EmbyClient::new("1.1.7");
+        let hdr = c.auth_header("dev-1");
+        assert!(reqwest::header::HeaderValue::from_str(&hdr).is_ok());
+
+        let raw = r#"{"Items":[{"Id":"1","Name":"Test","Studios":null,"ImageTags":null,"BackdropImageTags":null,"MediaSources":[{"Id":"ms1","MediaStreams":null}]}]}"#;
+        let parsed: types::ItemsResponse = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.items.len(), 1);
+        assert!(parsed.items[0].studios.is_empty());
+        assert!(parsed.items[0].media_sources[0].media_streams.is_empty());
+    }
 
     #[test]
     fn chapters_and_mdblist_parsing_match_go_rules() {

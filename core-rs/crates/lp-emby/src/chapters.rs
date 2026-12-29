@@ -147,7 +147,7 @@ impl EmbyClient {
         };
         #[derive(Deserialize)]
         struct Holder {
-            #[serde(rename = "Chapters", default)]
+            #[serde(rename = "Chapters", default, deserialize_with = "lp_config::de_null_default")]
             chapters: Vec<RawCh>,
         }
         #[derive(Deserialize)]

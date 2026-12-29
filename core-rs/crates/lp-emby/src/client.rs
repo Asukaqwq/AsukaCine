@@ -35,8 +35,8 @@ pub struct LoginResult {
 fn device_name() -> String {
     for k in ["COMPUTERNAME", "HOSTNAME"] {
         if let Ok(v) = std::env::var(k) {
-            if !v.is_empty() {
-                return v;
+            if !v.trim().is_empty() {
+                return lp_httpx::encode_header_param(&v, "PC");
             }
         }
     }
@@ -125,10 +125,11 @@ impl EmbyClient {
     }
 
     pub fn auth_header(&self, device_id: &str) -> String {
+        let dev = device_name();
+        let did = lp_httpx::encode_header_param(device_id, "linplayer");
+        let ver = lp_httpx::encode_header_param(&self.version, "0.0.0");
         format!(
-            r#"MediaBrowser Client="{CLIENT_NAME}", Device="{}", DeviceId="{device_id}", Version="{}""#,
-            device_name(),
-            self.version
+            r#"MediaBrowser Client="{CLIENT_NAME}", Device="{dev}", DeviceId="{did}", Version="{ver}""#
         )
     }
 
@@ -273,16 +274,16 @@ impl EmbyClient {
         }
         #[derive(Deserialize)]
         struct AuthResp {
-            #[serde(rename = "AccessToken", default)]
+            #[serde(rename = "AccessToken", default, deserialize_with = "lp_config::de_null_default")]
             access_token: String,
-            #[serde(rename = "User", default)]
+            #[serde(rename = "User", default, deserialize_with = "lp_config::de_null_default")]
             user: AuthUser,
         }
         #[derive(Deserialize, Default)]
         struct AuthUser {
-            #[serde(rename = "Id", default)]
+            #[serde(rename = "Id", default, deserialize_with = "lp_config::de_null_default")]
             id: String,
-            #[serde(rename = "Name", default)]
+            #[serde(rename = "Name", default, deserialize_with = "lp_config::de_null_default")]
             name: String,
             #[serde(rename = "PrimaryImageTag", default)]
             primary_image_tag: Option<String>,

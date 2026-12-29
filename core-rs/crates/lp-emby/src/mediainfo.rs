@@ -231,7 +231,7 @@ impl EmbyClient {
         }
         #[derive(Deserialize)]
         struct Wrap {
-            #[serde(rename = "MediaSources", default)]
+            #[serde(rename = "MediaSources", default, deserialize_with = "lp_config::de_null_default")]
             media_sources: Vec<RawMediaSource>,
         }
         let w: Wrap =

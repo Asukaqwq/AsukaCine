@@ -132,12 +132,12 @@ impl EmbyClient {
         };
         #[derive(Deserialize)]
         struct Wrap {
-            #[serde(rename = "Items", default)]
+            #[serde(rename = "Items", default, deserialize_with = "lp_config::de_null_default")]
             items: Vec<NameOnly>,
         }
         #[derive(Deserialize)]
         struct NameOnly {
-            #[serde(rename = "Name", default)]
+            #[serde(rename = "Name", default, deserialize_with = "lp_config::de_null_default")]
             name: String,
         }
         serde_json::from_slice::<Wrap>(&b)

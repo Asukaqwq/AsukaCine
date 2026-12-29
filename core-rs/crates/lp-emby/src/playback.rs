@@ -340,7 +340,7 @@ impl EmbyClient {
         }
         #[derive(Deserialize)]
         struct PlayInfo {
-            #[serde(rename = "MediaSources", default)]
+            #[serde(rename = "MediaSources", default, deserialize_with = "lp_config::de_null_default")]
             media_sources: Vec<RawMediaSource>,
             #[serde(rename = "PlaySessionId", default)]
             play_session_id: Option<String>,

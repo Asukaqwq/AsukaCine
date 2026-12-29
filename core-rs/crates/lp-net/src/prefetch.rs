@@ -1346,10 +1346,10 @@ mod tests {
         assert_eq!(parse_range("bytes=4096-"), Some((4096, -1)));
         assert_eq!(parse_range("bytes=-500"), None);
         assert_eq!(
-            parse_actor_sources("http://192.168.1.10:8099，http://100.64.0.1:8099\nhttp://192.168.1.10:8099"),
+            parse_actor_sources("http://avatar1.example:8099，http://avatar2.example:8099\nhttp://avatar1.example:8099"),
             vec![
-                "http://192.168.1.10:8099".to_string(),
-                "http://100.64.0.1:8099".to_string(),
+                "http://avatar1.example:8099".to_string(),
+                "http://avatar2.example:8099".to_string(),
             ]
         );
         assert_eq!(actor_fallback_cache_key(" 楪カレン "), "lp-actor:v1:楪カレン");
@@ -1390,6 +1390,15 @@ mod tests {
         fs::write(actors.join("TestActor.png"), &fake_png).unwrap();
 
         let srv = crate::localserve::LocalServer::start().unwrap();
+        assert_eq!(
+            crate::localserve::with_size(
+                "http://emby.example:8096/Items/1/Images/Primary?quality=90",
+                "",
+                "240"
+            )
+            .unwrap(),
+            "http://emby.example:8096/Items/1/Images/Primary?maxHeight=240&quality=90"
+        );
         srv.set_actor_avatar_source(&actors.to_string_lossy());
 
         let base = srv.base_url();

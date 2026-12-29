@@ -132,6 +132,8 @@ pub(crate) fn with_size(src: &str, w: &str, h: &str) -> Result<String, String> {
     if all_digits(h) {
         pairs.push(("maxHeight".to_string(), h.to_string()));
     }
+    // 按键名字典序排序，与 Go `url.Values.Encode()` 完全一致，100% 复用既有 L2 磁盘图片缓存。
+    pairs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     {
         let mut qp = u.query_pairs_mut();
         qp.clear();
