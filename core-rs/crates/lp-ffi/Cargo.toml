@@ -23,6 +23,7 @@ lp-paths = { workspace = true }
 lp-prefs = { workspace = true }
 lp-secrets = { workspace = true }
 lp-source = { workspace = true }
+lp-player = { workspace = true }
 lp-system = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

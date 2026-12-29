@@ -16,6 +16,10 @@ members = [
     "crates/lp-history",
     "crates/lp-catalog",
     "crates/lp-source",
+    "crates/lp-shaders",
+    "crates/lp-segments",
+    "crates/lp-interp",
+    "crates/lp-player",
     "crates/lp-ffi",
 ]
 
@@ -73,6 +77,10 @@ lp-emby = { path = "crates/lp-emby" }
 lp-history = { path = "crates/lp-history" }
 lp-catalog = { path = "crates/lp-catalog" }
 lp-source = { path = "crates/lp-source" }
+lp-shaders = { path = "crates/lp-shaders" }
+lp-segments = { path = "crates/lp-segments" }
+lp-interp = { path = "crates/lp-interp" }
+lp-player = { path = "crates/lp-player" }
 
 [profile.release]
 # 保留 panic = "unwind"：SPEC §5.10 要求核心层用 catch_unwind 拦住命令 panic，避免击穿 FFI 杀宿主进程。

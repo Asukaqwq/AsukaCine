@@ -57,7 +57,8 @@ fn register_all_commands(version: &str) {
     lp_history::register_commands();
     lp_catalog::register_commands(version);
     lp_source::register_commands();
-    // Phase 3–4 模块命令将依次在此注册，与 core/commands/register.go 保持唯一真值入口。
+    lp_player::register_commands();
+    // Phase 4 模块命令将依次在此注册，与 core/commands/register.go 保持唯一真值入口。
 }
 
 fn start_localserve_and_sync(sync_allowlist: bool) {
@@ -281,6 +282,7 @@ pub unsafe extern "C" fn lp_free(p: *mut c_char) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_shutdown() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
+        lp_player::close();
         lp_prefs::shutdown_cf_proxies();
         lp_net::cf::clear();
         if let Some(srv) = lp_net::localserve::default() {
@@ -291,33 +293,46 @@ pub unsafe extern "C" fn lp_shutdown() {
     }));
 }
 
-// ---------------------------------------------------------- 第 2/3 组: 视频通道（Phase 3 接 lp-player）
+// ---------------------------------------------------------- 第 2/3 组: 视频通道（接入 lp-player）
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lp_set_surface(_kind: i32, _handle: i64, _width: i32, _height: i32) -> i32 {
-    E_OK
+pub unsafe extern "C" fn lp_set_surface(kind: i32, handle: i64, width: i32, height: i32) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        lp_player::set_surface(kind, handle, width, height)
+    }))
+    .unwrap_or(E_INTERNAL)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lp_gl_init(_get_proc_address: *mut c_void, _ctx: *mut c_void) -> i32 {
-    E_OK
+pub unsafe extern "C" fn lp_gl_init(get_proc_address: *mut c_void, ctx: *mut c_void) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        lp_player::gl_init(get_proc_address, ctx)
+    }))
+    .unwrap_or(E_INTERNAL)
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_gl_wants_redraw() -> i32 {
-    0
+    catch_unwind(AssertUnwindSafe(lp_player::gl_wants_redraw)).unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lp_gl_render(_fbo: u32, _width: i32, _height: i32, _flip_y: i32) -> i32 {
-    E_OK
+pub unsafe extern "C" fn lp_gl_render(fbo: u32, width: i32, height: i32, flip_y: i32) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        lp_player::gl_render(fbo, width, height, flip_y)
+    }))
+    .unwrap_or(E_INTERNAL)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lp_gl_swapped() {}
+pub unsafe extern "C" fn lp_gl_swapped() {
+    let _ = catch_unwind(AssertUnwindSafe(lp_player::gl_swapped));
+}
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lp_gl_uninit() {}
+pub unsafe extern "C" fn lp_gl_uninit() {
+    let _ = catch_unwind(AssertUnwindSafe(lp_player::gl_uninit));
+}
 
 // ---------------------------------------------------------- 内存所有权自检
 
@@ -390,8 +405,8 @@ mod tests {
         assert_eq!(results[&102]["data"]["coreRuntime"], Value::String("rust".into()));
         assert_eq!(results[&103]["ok"], Value::Bool(true));
         assert!(results[&103]["data"]["config"].as_str().unwrap().contains("config.json"));
-        // Phase 0 (20 system) + Phase 1 (21 account + 37 prefs) + Phase 2 (35 emby + 5 history + 5 catalog + 13 source) = 136 条标准命令
-        assert_eq!(lp_bus::commands().len(), 136);
+        // Phase 0 (20) + Phase 1 (58) + Phase 2 (58) + Phase 3 (63) = 199 条标准命令
+        assert_eq!(lp_bus::commands().len(), 199);
 
         let mut alloc = 0i64;
         let mut freed = 0i64;
