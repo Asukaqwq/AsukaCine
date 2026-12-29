@@ -1,0 +1,38 @@
+[package]
+name = "lp-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "lpcore"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+lp-account = { workspace = true }
+lp-blocklist = { workspace = true }
+lp-bus = { workspace = true }
+lp-catalog = { workspace = true }
+lp-companion = { workspace = true }
+lp-config = { workspace = true }
+lp-danmaku = { workspace = true }
+lp-download = { workspace = true }
+lp-emby = { workspace = true }
+lp-history = { workspace = true }
+lp-httpx = { workspace = true }
+lp-imgcache = { workspace = true }
+lp-net = { workspace = true }
+lp-paths = { workspace = true }
+lp-player = { workspace = true }
+lp-prefs = { workspace = true }
+lp-secrets = { workspace = true }
+lp-source = { workspace = true }
+lp-sync = { workspace = true }
+lp-system = { workspace = true }
+lp-transcribe = { workspace = true }
+lp-translate = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = { workspace = true }

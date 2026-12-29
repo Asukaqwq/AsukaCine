@@ -1,0 +1,10 @@
+[package]
+name = "lp-imgcache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hex = { workspace = true }
+lp-paths = { workspace = true }
+sha2 = { workspace = true }

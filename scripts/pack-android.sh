@@ -1,19 +1,8 @@
 #!/usr/bin/env bash
-# Android 出包。照 scripts/pack-win.sh 的形状。
+# Android 纯 Rust 核心出包脚本。
 #
-#   bash scripts/pack-android.sh [abi ...]      # 默认只有 arm64-v8a(x86_64 要显式传)
-#   bash scripts/pack-android.sh tv             # TV 包 = armeabi-v7a【用户定 2026-09-14】
-#
-# ★ 32 位包一律叫 `app-tv-armeabi-v7a-release.apk`:应用内更新靠名字里的 `-tv-`
-#   认 TV 包(core/system/update.go 的 assetKeywordSetsFor),改名前先改那儿。
-#
-# ☠ **「编译通过」不是交付。** 这个脚本的判据是「装得上的、已签名的 APK」,
-#   而验签必须看**产物本身**:
-#     · `META-INF/*.RSA|*.EC|*.DSA` —— v1 证书
-#     · "APK Sig Block 42" 魔数 —— v2/v3 签名块
-#   ★ `keystore.properties` **写了 ≠ 用了**:release 变体没挂 signingConfig 会
-#     静默出 `-unsigned.apk`,它长得和正常包一模一样,直到用户去装才报
-#     「安装包无效」。所以下面第 3 步是硬闸门,不是提示。
+#   bash scripts/pack-android.sh [abi ...]      # 默认 arm64-v8a
+#   bash scripts/pack-android.sh tv             # TV 包 = armeabi-v7a
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,18 +14,33 @@ IS_TV=0
 for a in "$@"; do
   if [ "$a" = tv ]; then ABIS+=(armeabi-v7a); IS_TV=1; else ABIS+=("$a"); fi
 done
-# ★ 默认只编 arm64-v8a【用户定 2026-09-06】。x86_64 只有模拟器用得上,
-#   32 位是 TV。要别的 ABI 就当参数传进来,映射表都还在。
 [ ${#ABIS[@]} -eq 0 ] && ABIS=(arm64-v8a)
-apk_name() { [ "$1" = armeabi-v7a ] && echo "app-tv-$1-release.apk" || echo "app-$1-release.apk"; }
+apk_name() { [ "$1" = armeabi-v7a ] && echo "AsukaCine-tv-$1-release.apk" || echo "AsukaCine-$1-release.apk"; }
 
 fail=0
 bad() { fail=$((fail + 1)); echo "  ✗ $1"; }
 ok()  { echo "  ✓ $1"; }
 
-echo "== 1. native =="
+echo "== 1. native (libmpv + Rust liblpcore.so) =="
 bash scripts/fetch-libmpv-android.sh "${ABIS[@]}" >/dev/null || { bad "libmpv 拉不到"; exit 1; }
-bash scripts/build-core-android.sh "${ABIS[@]}" >/dev/null || { bad "核心层编不出来"; exit 1; }
+for abi in "${ABIS[@]}"; do
+  case "$abi" in
+    arm64-v8a)   triple="aarch64-linux-android"; clang="aarch64-linux-android24-clang"; envk="CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER" ;;
+    armeabi-v7a) triple="armv7-linux-androideabi"; clang="armv7a-linux-androideabi24-clang"; envk="CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER" ;;
+    x86_64)      triple="x86_64-linux-android"; clang="x86_64-linux-android24-clang"; envk="CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER" ;;
+    *) bad "不支持的 ABI: $abi"; exit 1 ;;
+  esac
+  NDK="${ANDROID_NDK_HOME:-$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -n 1)}"
+  TOOLBIN="$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin | head -n 1)"
+  export "$envk=$TOOLBIN/$clang"
+  export "CC_${triple//-/_}=$TOOLBIN/$clang"
+  export "AR_${triple//-/_}=$TOOLBIN/llvm-ar"
+  ( cd "$ROOT/core-rs" && cargo build --release -p lp-ffi --target "$triple" ) || { bad "Rust 核心编译失败($abi)"; exit 1; }
+  DEST="$ROOT/apps/android/shared/src/main/jniLibs/$abi/liblpcore.so"
+  mkdir -p "$(dirname "$DEST")"
+  cp -f "$ROOT/core-rs/target/$triple/release/liblpcore.so" "$DEST"
+  "$TOOLBIN/llvm-strip" --strip-unneeded "$DEST" 2>/dev/null || true
+done
 ok "liblpcore.so + libmpv.so × ${#ABIS[@]}"
 
 MOD="mobile"
@@ -48,8 +52,6 @@ abis_csv="$(IFS=,; echo "${ABIS[*]}")"
 
 mkdir -p "$OUT"
 found=0
-# ★ 只认这次要出的 ABI:release 目录里可能还躺着上一次别的 ABI 的包,
-#   按通配全拷就会把旧包当新包发出去;也不清空 $OUT —— 手机包和 TV 包是分两次出的
 for abi in "${ABIS[@]}"; do
   apk="apps/android/$MOD/build/outputs/apk/release/$MOD-$abi-release.apk"
   [ -f "$apk" ] || { bad "没出 $abi 的包:$apk"; continue; }
@@ -58,7 +60,6 @@ for abi in "${ABIS[@]}"; do
   cp -f "$apk" "$OUT/$base"
 
   echo "== 3. 验签 $base =="
-  # ☠ 名字里带 unsigned = 没挂 signingConfig。这是硬闸门
   case "$base" in
     *unsigned*) bad "$base 是未签名包 —— release 变体没挂 signingConfig" ; continue ;;
   esac
@@ -68,15 +69,12 @@ for abi in "${ABIS[@]}"; do
   else
     bad "$base 里没有 META-INF 证书"
   fi
-
-  # v2/v3 的签名块在 ZIP 的 Central Directory 之前,魔数是 "APK Sig Block 42"
   if grep -aqs "APK Sig Block 42" "$OUT/$base"; then
     ok "APK Sig Block 42 在"
   else
     bad "$base 里没有 APK Sig Block 42(v2/v3 签名缺失)"
   fi
 
-  # .so 必须已 strip:不 strip 的话包会从 21MB 涨到 105MB(栽过)
   sz=$(( $(stat -c %s "$OUT/$base") / 1024 / 1024 ))
   echo "  体积 ${sz} MB"
   [ "$sz" -le 60 ] || bad "$base ${sz}MB 超预算(先看 .so 有没有 strip)"

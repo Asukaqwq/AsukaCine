@@ -1,0 +1,18 @@
+[package]
+name = "lp-download"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fastrand.workspace = true
+lp-bus.workspace = true
+lp-config.workspace = true
+lp-emby.workspace = true
+lp-httpx.workspace = true
+lp-paths.workspace = true
+lp-player.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

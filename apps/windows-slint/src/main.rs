@@ -34,25 +34,6 @@ slint::include_modules!();
 
 const LP_VERSION: &str = env!("LP_VERSION");
 
-fn find_core_dll() -> Result<PathBuf> {
-    let exe_dir = std::env::current_exe()?
-        .parent()
-        .context("无法解析可执行文件目录")?
-        .to_path_buf();
-
-    let candidates = [
-        exe_dir.join("lpcore.dll"),
-        PathBuf::from("build/core/lpcore.dll"),
-        PathBuf::from("../../build/core/lpcore.dll"),
-    ];
-    for p in candidates {
-        if p.exists() {
-            return Ok(p);
-        }
-    }
-    anyhow::bail!("找不到 lpcore.dll,请先运行 bash scripts/build-core.sh")
-}
-
 fn resolve_data_dir() -> Result<PathBuf> {
     let exe_dir = std::env::current_exe()?
         .parent()
@@ -371,13 +352,12 @@ fn main() -> Result<()> {
     } else {
         None
     };
-    let core_dll = find_core_dll()?;
     let data_dir = resolve_data_dir()?;
     let is_player_window = player_window_arg.is_some();
     if !is_player_window {
         crate::core::metacache::init(&data_dir);
     }
-    let core = CoreClient::start_with_options(&core_dll, &data_dir, LP_VERSION, is_player_window)?;
+    let core = CoreClient::start_with_options(&data_dir, LP_VERSION, is_player_window)?;
 
     if let Some(spec_path) = player_window_arg {
         return run_player_window_mode(core, data_dir, spec_path);

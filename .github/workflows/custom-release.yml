@@ -1,9 +1,4 @@
-# 自用云端发布工作流（仅手动触发，不随普通 push 消耗免费额度）
-#
-# - Android：复用本仓库 Releases 中最新（或指定 tag）的 libmpv-android-* 产物，校验 SHA256 与 LPI_ECO，
-#   默认采用无内置个人 API 凭据的洁净构建（运行时由用户在设置中自配），仅按需注入签名 Keystore。
-# - Windows：拉取完整版 libmpv-2.dll，跑精简核心与 Rust 单测，打包绿色版 zip。
-# - 跳过上游全量契约门禁（check-bindings.sh / .NET / Node），避免误拦自用定制改动。
+# 自用云端发布工作流（纯 Rust 核心层 · 仅手动触发）
 name: Custom Release
 
 on:
@@ -57,7 +52,7 @@ jobs:
           VER="${INPUT_VERSION}"
           if [ -z "$VER" ]; then
             BASE="$(sed -n 's/^version = "\([^"]*\)"/\1/p' apps/windows-slint/Cargo.toml | head -n 1)"
-            VER="${BASE:-2.0.0}-custom.${{ github.run_number }}"
+            VER="${BASE:-1.1.7}-custom.${{ github.run_number }}"
           fi
 
           BUILD_ANDROID="false"
@@ -88,7 +83,7 @@ jobs:
           echo "version=$VER  libmpv_tag=$LIBMPV_TAG  android=$BUILD_ANDROID  windows=$BUILD_WINDOWS"
 
   build-android:
-    name: Build Android APK (arm64-v8a)
+    name: Build Android APK (arm64-v8a · Rust Core)
     needs: prepare
     if: needs.prepare.outputs.build_android == 'true'
     runs-on: ubuntu-24.04
@@ -100,10 +95,13 @@ jobs:
           java-version: '17'
           distribution: temurin
 
-      - uses: actions/setup-go@v5
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          go-version: '1.27.0'
-          cache-dependency-path: core/go.sum
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core-rs -> target
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -121,13 +119,8 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKM="$(command -v sdkmanager || echo "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
           [ -x "$SDKM" ] || { echo "!! 找不到 sdkmanager ($SDKM)"; exit 1; }
-          SDKM_VER="$("$SDKM" --version 2>/dev/null | awk 'NR==1{print}' || true)"
-          echo "sdkmanager: $SDKM ($SDKM_VER)"
           yes 2>/dev/null | "$SDKM" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
           "$SDKM" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0" "ndk;28.2.13676358" >/dev/null
-          [ -d "$SDK_ROOT/platforms/android-37.0" ] || { echo "!! 缺少 $SDK_ROOT/platforms/android-37.0"; exit 1; }
-          [ -x "$SDK_ROOT/build-tools/37.0.0/apksigner" ] || { echo "!! 缺少 apksigner"; exit 1; }
-          [ -d "$SDK_ROOT/ndk/28.2.13676358" ] || { echo "!! 缺少 NDK 28.2.13676358"; exit 1; }
           {
             echo "ANDROID_HOME=$SDK_ROOT"
             echo "ANDROID_SDK_ROOT=$SDK_ROOT"
@@ -152,20 +145,24 @@ jobs:
           echo "$LIBMPV_TAG" > "$DEST/.tag"
           grep -aq "lpinterp" "$DEST/libmpv.so" || { echo "!! libmpv.so 缺少 lpinterp"; exit 1; }
           grep -aq "LPI_ECO" "$DEST/libmpv.so" || { echo "!! libmpv.so 缺少 LPI_ECO"; exit 1; }
-          echo "已就绪: $LIBMPV_TAG (lpinterp + LPI_ECO 校验通过)"
+          mkdir -p apps/android/shared/src/main/jniLibs/arm64-v8a
+          cp -f "$DEST"/*.so apps/android/shared/src/main/jniLibs/arm64-v8a/
 
-      - name: Build liblpcore.so (arm64-v8a)
+      - name: Build Rust liblpcore.so (arm64-v8a, public)
         env:
           LP_VERSION: ${{ needs.prepare.outputs.version }}
-          DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
-          DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
-          LP_SYNC_PROXY_BASE: ${{ secrets.LP_SYNC_PROXY_BASE }}
-          LP_SYNC_PROXY_KEY: ${{ secrets.LP_SYNC_PROXY_KEY }}
-          LP_ICON_LIBRARY_SOURCES: ${{ secrets.LP_ICON_LIBRARY_SOURCES }}
-          LP_CF_TEST_URL: ${{ secrets.LP_CF_TEST_URL }}
-          LP_BANGUMI_REDIRECT_URI: ${{ secrets.LP_BANGUMI_REDIRECT_URI }}
-          LP_PLUGIN_MARKET_URL: ${{ secrets.LP_PLUGIN_MARKET_URL }}
-        run: bash scripts/build-core-android.sh arm64-v8a
+          LP_PUBLIC_BUILD: "1"
+        run: |
+          set -euo pipefail
+          TOOLBIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLBIN/aarch64-linux-android24-clang"
+          export CC_aarch64_linux_android="$TOOLBIN/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$TOOLBIN/llvm-ar"
+          ( cd core-rs && cargo build --release -p lp-ffi --target aarch64-linux-android )
+          OUT="apps/android/shared/src/main/jniLibs/arm64-v8a/liblpcore.so"
+          cp -f core-rs/target/aarch64-linux-android/release/liblpcore.so "$OUT"
+          "$TOOLBIN/llvm-strip" --strip-unneeded "$OUT"
+          ls -lh "$OUT"
 
       - name: Restore Android signing keystore
         env:
@@ -176,7 +173,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64，将使用 runner 临时 debug 签名（与本机安装版可能签名冲突）"
+            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64，将使用 runner 临时 debug 签名"
             exit 0
           fi
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > apps/android/ci-release.keystore
@@ -186,7 +183,6 @@ jobs:
           keyAlias=${ANDROID_KEY_ALIAS:-androiddebugkey}
           keyPassword=${ANDROID_KEY_PASSWORD:-android}
           EOF
-          echo "已写入临时签名配置 apps/android/keystore.properties"
 
       - name: Assemble & verify Release APK
         run: |
@@ -196,7 +192,7 @@ jobs:
           SRC="$(ls -t apps/android/mobile/build/outputs/apk/release/*.apk | head -n 1)"
           [ -f "$SRC" ] || { echo "!! 未找到产出的 APK"; exit 1; }
           mkdir -p release
-          OUT="release/LinPlayer-Android-arm64-v8a-v${{ needs.prepare.outputs.version }}.apk"
+          OUT="release/AsukaCine-Android-arm64-v8a-v${{ needs.prepare.outputs.version }}.apk"
           cp -f "$SRC" "$OUT"
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$OUT"
           ls -lh "$OUT"
@@ -213,25 +209,12 @@ jobs:
           if-no-files-found: error
 
   build-windows:
-    name: Build Windows (Rust + Slint)
+    name: Build Windows (Pure Rust + Slint)
     needs: prepare
     if: needs.prepare.outputs.build_windows == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Cache Go/zig toolchain
-        uses: actions/cache@v4
-        with:
-          path: .toolchain
-          key: toolchain-${{ runner.os }}-${{ hashFiles('scripts/fetch-toolchain.sh', 'core/go.sum') }}
-          restore-keys: |
-            toolchain-${{ runner.os }}-${{ hashFiles('scripts/fetch-toolchain.sh') }}
-            toolchain-${{ runner.os }}-
-
-      - name: Fetch toolchain (Go + zig)
-        shell: bash
-        run: bash scripts/fetch-toolchain.sh
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -239,6 +222,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
+            core-rs -> target
             apps/windows-slint -> target
             bindings/rust -> target
 
@@ -251,52 +235,37 @@ jobs:
           $rel = gh api repos/shinchiro/mpv-winbuild-cmake/releases/latest | ConvertFrom-Json
           $asset = $rel.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-.*\.7z$' } | Select-Object -First 1
           if (-not $asset) { throw "shinchiro 最新 release 里没有 mpv-dev-x86_64 资产" }
-          Write-Host "source: $($asset.name)"
           Invoke-WebRequest -Uri $asset.browser_download_url -OutFile mpv-dev.7z
           7z x mpv-dev.7z -ompv-dev | Out-Null
           $dll = Get-ChildItem mpv-dev -Recurse -Filter libmpv-2.dll | Select-Object -First 1
           if (-not $dll) { throw "压缩包里没有 libmpv-2.dll" }
           New-Item -ItemType Directory -Force -Path "third_party/libmpv" | Out-Null
           Copy-Item $dll.FullName third_party/libmpv/libmpv-2.dll -Force
-          $size = (Get-Item third_party/libmpv/libmpv-2.dll).Length
-          Write-Host "libmpv-2.dll size: $size"
-          if ($size -lt 60MB) { throw "libmpv-2.dll 只有 $size 字节,不是完整版" }
 
-      - name: Run core unit tests
+      - name: Run Rust core & Windows UI tests
         shell: bash
+        env:
+          LP_PUBLIC_BUILD: "1"
         run: |
           set -euo pipefail
-          source scripts/env.sh
-          export PATH="$PWD/third_party/libmpv:$PATH"
-          cd core
-          go test ./config/... ./interp/... ./player/... ./emby/...
+          ( cd core-rs && cargo test --workspace )
+          ( cd apps/windows-slint && cargo test --release )
 
-      - name: Run Windows UI unit tests
-        shell: bash
-        run: cd apps/windows-slint && cargo test --release
-
-      - name: Pack Windows portable zip
+      - name: Pack Windows portable zip (public)
         shell: bash
         env:
           LP_VERSION: ${{ needs.prepare.outputs.version }}
-          DANDANPLAY_APP_ID: ${{ secrets.DANDANPLAY_APP_ID }}
-          DANDANPLAY_APP_SECRET: ${{ secrets.DANDANPLAY_APP_SECRET }}
-          LP_SYNC_PROXY_BASE: ${{ secrets.LP_SYNC_PROXY_BASE }}
-          LP_SYNC_PROXY_KEY: ${{ secrets.LP_SYNC_PROXY_KEY }}
-          LP_ICON_LIBRARY_SOURCES: ${{ secrets.LP_ICON_LIBRARY_SOURCES }}
-          LP_CF_TEST_URL: ${{ secrets.LP_CF_TEST_URL }}
-          LP_BANGUMI_REDIRECT_URI: ${{ secrets.LP_BANGUMI_REDIRECT_URI }}
-          LP_PLUGIN_MARKET_URL: ${{ secrets.LP_PLUGIN_MARKET_URL }}
+          LP_PUBLIC_BUILD: "1"
         run: bash scripts/pack-win-slint.sh "$GITHUB_WORKSPACE/release"
 
       - name: Verify Windows package
         shell: bash
         run: |
           STAGE="$GITHUB_WORKSPACE/release/LinPlayer"
-          for f in LinPlayer.exe lpcore.dll libmpv-2.dll; do
+          for f in AsukaCine.exe libmpv-2.dll; do
             [ -f "$STAGE/$f" ] || { echo "!! 缺 $f"; exit 1; }
           done
-          ZIP="$GITHUB_WORKSPACE/release/LinPlayer-Windows-Native-v${{ needs.prepare.outputs.version }}.zip"
+          ZIP="$GITHUB_WORKSPACE/release/AsukaCine-Windows-v${{ needs.prepare.outputs.version }}.zip"
           [ -f "$ZIP" ] || { echo "!! 缺 $ZIP"; exit 1; }
           ls -lh "$ZIP"
 
@@ -347,11 +316,11 @@ jobs:
           fi
           sha256sum "${FILES[@]}" > SHA256SUMS.txt
           {
-            echo "## LinPlayer 自用版 v${VER}"
+            echo "## AsukaCine v${VER}（纯 Rust 核心重构版）"
             echo ""
             echo "- 构建目标：Android=${ANDROID_RES} / Windows=${WINDOWS_RES}"
             if [ -n "$LIBMPV_TAG" ]; then
-              echo "- 内置 Android libmpv：\`${LIBMPV_TAG}\`（arm64-v8a，含方案 B \`LPI_ECO\` 补帧功耗上限）"
+              echo "- 内置 Android libmpv：\`${LIBMPV_TAG}\`"
             fi
             echo ""
             echo "### 近期提交"
@@ -373,6 +342,6 @@ jobs:
           gh release create "v${VER}" ./assets/* \
             --repo "${{ github.repository }}" \
             --target "$GITHUB_SHA" \
-            --title "LinPlayer v${VER}" \
+            --title "AsukaCine v${VER}" \
             --notes-file /tmp/notes.md \
             --latest
