@@ -9,7 +9,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v1.1.7-E63946?style=flat" alt="Version">
+  <img src="https://img.shields.io/badge/Version-v2.0.0-E63946?style=flat" alt="Version">
+  <img src="https://img.shields.io/badge/Core-Pure%20Rust-DEA584?style=flat" alt="Pure Rust Core">
   <img src="https://img.shields.io/badge/Windows-x64%20Native-0078D4?style=flat" alt="Windows">
   <img src="https://img.shields.io/badge/Android-arm64--v8a-3DDC84?style=flat" alt="Android">
   <img src="https://img.shields.io/badge/Telemetry-Zero-16A34A?style=flat" alt="Zero Telemetry">
@@ -22,7 +23,17 @@
 
 **AsukaCine** 是一款面向自建媒体库与个人影院场景设计的原生跨平台播放器，覆盖 **Windows 桌面端**、**Android 手机/平板**与 **Android TV**。
 
-项目采用统一的 **纯 Rust 核心层（`core-rs` / `lpcore`）** 驱动各端原生 UI（Windows 端 **Rust + Slint** 进程内直连零 DLL，Android 端 **Kotlin + Jetpack Compose** 通过 JNI 加载 `liblpcore.so`），以 **Infuse 风格全出血沉浸画布、实机低功耗与高帧率实时补帧、多源媒体库聚合、零遥测隐私纯粹** 为核心设计目标，让每一次点播都专注在画面本身。
+自 **v2.0** 起，项目彻底移除旧版 Go 核心层，全面切换为统一的 **纯 Rust 核心层（`core-rs` / `lpcore`，26 个模块化 Crate，完整覆盖 255 条 RPC 命令）** 驱动各端原生 UI：Windows 端采用 **Rust + Slint** 进程内静态直连（无需独立 `lpcore.dll`），Android 端采用 **Kotlin + Jetpack Compose** 通过 JNI 加载 `liblpcore.so` 与原生 `libass` 字幕桥接。整体围绕 **Infuse 风格全出血沉浸画布、实机低功耗与高帧率实时补帧、多源媒体库聚合、零遥测隐私纯粹** 构建。
+
+---
+
+## v2.0 架构升级与主要变化
+
+- **纯 Rust 核心重构（移除 Go 运行时）**：以纯 Rust 重写全部后端、网络代理、缓存预取、播放控制与生态模块，消除 Go GC 堆驻留与双运行时内存管理开销；封面 L1 内存缓存按平台限额（桌面 32 MB / 独立播放窗 16 MB / 安卓 24 MB）并以 `Arc<[u8]>` 共享引用。
+- **Windows 端单进程直连**：`lp-ffi` 以 `rlib` 直接静态链接进 `AsukaCine.exe`，移除 `lpcore.dll` 动态库与跨 C ABI 字符串编解码开销；绿色包仅需 `AsukaCine.exe` 与 `libmpv-2.dll` 两个文件。
+- **双端精简瘦身**：移除未使用的插件子系统与冗余旧页面模块，清理无用依赖，显著缩减 Android 安装包体积。
+- **无缝兼容 v1.x 用户数据**：完整兼容旧版 Go 核心生成的 `userdata/config.json`（含历史 `null` 字段与损坏保护）及 L2 磁盘封面缓存命名规则，覆盖升级或导入 `.lpbak` 备份后自动同步代理白名单、无须重登或重下封面。
+- **跨平台连接与播放稳定性增强**：规范编码含非 ASCII 字符（如中文设备名）的 Emby HTTP 认证头，增强 NAS 媒体服 JSON 空字段容错，并支持独立播放窗错误状态回传主界面提示。
 
 ---
 
@@ -61,8 +72,8 @@
 
 | 平台 | 应用标识 | 交付形式 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **Windows 10 / 11 (x64)** | `AsukaCine.exe` | 绿色压缩包（`.zip`） | 解压即用，配置与缓存保存在同目录 `userdata/` |
-| **Android 手机 / 平板 (arm64-v8a)** | `io.asuka.cine` | 安装包（`.apk`） | 独立包名，可与其他播放器共存，支持直接导入 `.lpbak` 备份 |
+| **Windows 10 / 11 (x64)** | `AsukaCine.exe` | 绿色压缩包（`.zip`） | 仅含 `AsukaCine.exe` 与 `libmpv-2.dll`（无需 `lpcore.dll`），解压即用，数据保存在同目录 `userdata/`；从 v1.x 升级时覆盖程序文件并保留 `userdata/` 即可 |
+| **Android 手机 / 平板 (arm64-v8a)** | `io.asuka.cine` | 安装包（`.apk`） | 独立包名，可直接覆盖 v1.x 升级，支持与其他播放器共存及导入 `.lpbak` 备份 |
 | **Android TV** | `io.asuka.cine.tv` | 安装包（`.apk`） | 适配遥控器焦点漫游与电视横幅展示 |
 
 > 每次发布均在 [Releases](https://github.com/Asukaqwq/AsukaCine/releases) 提供对应安装包与 `SHA256SUMS.txt` 校验文件。
@@ -86,13 +97,14 @@ TMDB 与 MDBList 等第三方元数据/评分 API Key 可直接在应用「设�
 
 ```powershell
 # 全量构建无内置凭据的纯净双端发布包（Windows + Android）
+$env:LP_VERSION = "2.0.0"
 powershell -ExecutionPolicy Bypass -File .\scripts\build-local.ps1 -Target all -Public
 
-# 仅构建 Windows 界面并运行 Rust 单元测试
-powershell -ExecutionPolicy Bypass -File .\scripts\build-local.ps1 -Target win-ui
+# 仅构建 Windows 界面（进程内含纯 Rust 核心）并运行单元测试
+powershell -ExecutionPolicy Bypass -File .\scripts\build-local.ps1 -Target win-ui -Public
 
-# 仅构建 Android Release APK 并执行 V2 验签
-powershell -ExecutionPolicy Bypass -File .\scripts\build-local.ps1 -Target android-apk
+# 仅构建 Android 纯 Rust 核心 + Release APK 并执行 V2 验签
+powershell -ExecutionPolicy Bypass -File .\scripts\build-local.ps1 -Target android -Public
 ```
 
 ---
