@@ -24,6 +24,7 @@ pub use engine::{
     close, command, gl_init, gl_render, gl_swapped, gl_uninit, gl_wants_redraw, prop, prop_f,
     set_prop, set_surface,
 };
+pub use load::get_play_url;
 pub use playback::{current, register_cancel_hook};
 pub use prefs_cmds::{save_prefs, session_from};
 pub use subtitle::{

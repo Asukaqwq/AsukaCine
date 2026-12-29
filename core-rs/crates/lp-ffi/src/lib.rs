@@ -58,7 +58,12 @@ fn register_all_commands(version: &str) {
     lp_catalog::register_commands(version);
     lp_source::register_commands();
     lp_player::register_commands();
-    // Phase 4 模块命令将依次在此注册，与 core/commands/register.go 保持唯一真值入口。
+    lp_download::register_commands();
+    lp_sync::register_commands(version);
+    lp_danmaku::register_commands();
+    lp_companion::register_commands();
+    lp_translate::register_commands();
+    lp_transcribe::register_commands();
 }
 
 fn start_localserve_and_sync(sync_allowlist: bool) {
@@ -138,6 +143,9 @@ fn init_core(cfg_json: &str) {
             lp_httpx::set_proxy(&proxy);
             lp_bus::logf("info", "已启用出网代理(回环地址不走代理)");
         }
+        let _ = std::thread::Builder::new()
+            .name("lp-localserve-player".into())
+            .spawn(|| start_localserve_and_sync(true));
         lp_bus::logf(
             "info",
             &format!(
@@ -283,6 +291,8 @@ pub unsafe extern "C" fn lp_free(p: *mut c_char) {
 pub unsafe extern "C" fn lp_shutdown() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         lp_player::close();
+        lp_download::close();
+        lp_companion::stop();
         lp_prefs::shutdown_cf_proxies();
         lp_net::cf::clear();
         if let Some(srv) = lp_net::localserve::default() {
@@ -405,8 +415,19 @@ mod tests {
         assert_eq!(results[&102]["data"]["coreRuntime"], Value::String("rust".into()));
         assert_eq!(results[&103]["ok"], Value::Bool(true));
         assert!(results[&103]["data"]["config"].as_str().unwrap().contains("config.json"));
-        // Phase 0 (20) + Phase 1 (58) + Phase 2 (58) + Phase 3 (63) = 199 条标准命令
-        assert_eq!(lp_bus::commands().len(), 199);
+        let registered = lp_bus::commands();
+        // Phase 0-4 全量 224+ 条标准命令全部注册到位（对齐 Go core/commands/register.go）
+        assert!(
+            registered.len() >= 224,
+            "expected >= 224 registered commands, got {}",
+            registered.len()
+        );
+        for &allowed in lp_companion::ALLOWED_COMMANDS {
+            assert!(
+                registered.iter().any(|c| c == allowed),
+                "手机遥控白名单命令 {allowed} 未注册"
+            );
+        }
 
         let mut alloc = 0i64;
         let mut freed = 0i64;

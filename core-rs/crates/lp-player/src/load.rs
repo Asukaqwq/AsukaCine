@@ -17,7 +17,7 @@ pub(crate) fn set_play_url(u: &str) {
         .unwrap_or_else(|e| e.into_inner()) = u.to_string();
 }
 
-pub(crate) fn get_play_url() -> String {
+pub fn get_play_url() -> String {
     PLAY_URL
         .get_or_init(|| Mutex::new(String::new()))
         .lock()

@@ -20,6 +20,12 @@ members = [
     "crates/lp-segments",
     "crates/lp-interp",
     "crates/lp-player",
+    "crates/lp-danmaku",
+    "crates/lp-download",
+    "crates/lp-sync",
+    "crates/lp-companion",
+    "crates/lp-translate",
+    "crates/lp-transcribe",
     "crates/lp-ffi",
 ]
 
@@ -32,6 +38,7 @@ license = "AGPL-3.0-only"
 aes = "0.8"
 base64 = "0.22"
 bytes = "1"
+bzip2-rs = "0.1"
 cbc = { version = "0.1", features = ["alloc"] }
 fastrand = "2"
 flate2 = "1"
@@ -49,6 +56,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
+tar = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
 url = "2"
 windows-sys = { version = "0.59", features = [
@@ -81,6 +89,12 @@ lp-shaders = { path = "crates/lp-shaders" }
 lp-segments = { path = "crates/lp-segments" }
 lp-interp = { path = "crates/lp-interp" }
 lp-player = { path = "crates/lp-player" }
+lp-danmaku = { path = "crates/lp-danmaku" }
+lp-download = { path = "crates/lp-download" }
+lp-sync = { path = "crates/lp-sync" }
+lp-companion = { path = "crates/lp-companion" }
+lp-translate = { path = "crates/lp-translate" }
+lp-transcribe = { path = "crates/lp-transcribe" }
 
 [profile.release]
 # 保留 panic = "unwind"：SPEC §5.10 要求核心层用 catch_unwind 拦住命令 panic，避免击穿 FFI 杀宿主进程。

@@ -1,0 +1,19 @@
+[package]
+name = "lp-translate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hex.workspace = true
+lp-bus.workspace = true
+lp-config.workspace = true
+lp-httpx.workspace = true
+lp-paths.workspace = true
+lp-player.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
