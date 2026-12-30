@@ -24,7 +24,9 @@ use crate::playback::{
     play_local, play_resolve, resume_for, stop_with_options,
 };
 use crate::prefs_cmds::{save_prefs, session_from, set_shader_scope};
-use crate::subtitle::{cache_subtitle, extract_subtitle_by_track_id, sub_id_of};
+use crate::subtitle::{
+    cache_subtitle, extract_subtitle_by_track_id, prepare_external_sub_for_mpv, sub_id_of,
+};
 use crate::warm::{cached_kind, cached_spans};
 
 const AUDIO_FILTER_VOICE: &str =
@@ -885,12 +887,24 @@ pub fn register_transport() {
             title = "外挂字幕".into();
         }
         let txt = str_arg(&a, "text");
+        let mut from_text = false;
         if !txt.trim().is_empty() {
             let fmt = str_arg(&a, "format");
             u = cache_subtitle(&txt, &fmt).map_err(|e| BusError::new(E_INTERNAL, e))?;
+            from_text = true;
         }
         if u.is_empty() {
             return Err(BusError::new(E_INVALID, "缺少 url 或 text"));
+        }
+        if !from_text {
+            let lang_hint = str_arg(&a, "lang");
+            u = prepare_external_sub_for_mpv(
+                &u,
+                (!lang_hint.is_empty()).then_some(lang_hint.as_str()),
+                &title,
+                &HashMap::new(),
+                "",
+            );
         }
         let sel = if a.get("select").and_then(Value::as_bool) == Some(false) {
             "auto"

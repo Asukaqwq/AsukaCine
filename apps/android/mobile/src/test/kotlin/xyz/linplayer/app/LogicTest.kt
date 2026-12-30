@@ -52,6 +52,7 @@ import xyz.linplayer.app.ui.player.turningTo
 import xyz.linplayer.app.ui.pages.arOf
 import xyz.linplayer.app.ui.player.lockAxis
 import xyz.linplayer.app.ui.player.videoRect
+import xyz.linplayer.app.ui.player.decodeSubtitleBytesToUtf8
 import xyz.linplayer.app.ui.player.parseMpvTrackOption
 import xyz.linplayer.app.ui.player.splitMedia3Dialogue
 import xyz.linplayer.app.ui.theme.pickTone
@@ -842,5 +843,17 @@ class LogicTest {
             Triple("6", null, "音轨 6"),
             parse("""{"id":"6","kind":"audio","title":"   ","lang":"","codec":""}""", "音轨"),
         )
+    }
+
+    @Test fun `外挂ASS字幕GBK与UTF16转UTF8不乱码`() {
+        val ass = "[Script Info]\r\nTitle: 测试\r\n[Events]\r\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,严禁违规，会被警察带走\r\n"
+        val gbk = ass.toByteArray(java.nio.charset.Charset.forName("GB18030"))
+        assertEquals(ass, String(decodeSubtitleBytesToUtf8(gbk, "chi"), Charsets.UTF_8))
+
+        val utf16le = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + ass.toByteArray(Charsets.UTF_16LE)
+        assertEquals(ass, String(decodeSubtitleBytesToUtf8(utf16le), Charsets.UTF_8))
+
+        val utf8Bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + ass.toByteArray(Charsets.UTF_8)
+        assertEquals(ass, String(decodeSubtitleBytesToUtf8(utf8Bom), Charsets.UTF_8))
     }
 }

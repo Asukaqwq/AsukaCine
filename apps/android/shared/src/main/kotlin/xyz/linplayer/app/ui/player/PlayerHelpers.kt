@@ -77,6 +77,73 @@ suspend fun failureDiag(app: AppState): String {
     return if (tail.isEmpty()) head else head + "\n" + tail
 }
 
+/**
+ * 将外部字幕字节（UTF-8 / UTF-16 / GB18030 / Big5 / Shift_JIS / EUC-KR / Windows-1252）
+ * 规范化为无 BOM 的 UTF-8 字节，避免安卓端 libass 缺少 iconv 时把 GBK ASS 渲染成 Latin-1 乱码。
+ */
+fun decodeSubtitleBytesToUtf8(raw: ByteArray, langHint: String? = null): ByteArray {
+    if (raw.isEmpty()) return raw
+    if (raw.size >= 3 && raw[0] == 0xEF.toByte() && raw[1] == 0xBB.toByte() && raw[2] == 0xBF.toByte()) {
+        val body = raw.copyOfRange(3, raw.size)
+        if (strictDecode(body, Charsets.UTF_8) != null) return body
+    }
+    if (raw.size >= 2 && raw[0] == 0xFF.toByte() && raw[1] == 0xFE.toByte()) {
+        return String(raw, 2, raw.size - 2, Charsets.UTF_16LE).toByteArray(Charsets.UTF_8)
+    }
+    if (raw.size >= 2 && raw[0] == 0xFE.toByte() && raw[1] == 0xFF.toByte()) {
+        return String(raw, 2, raw.size - 2, Charsets.UTF_16BE).toByteArray(Charsets.UTF_8)
+    }
+    if (raw.any { it == 0.toByte() }) {
+        val sample = minOf(raw.size, 512) and 1.inv()
+        if (sample >= 4 && raw.size % 2 == 0) {
+            var evenNul = 0
+            var oddNul = 0
+            val pairs = sample / 2
+            var i = 0
+            while (i < sample) {
+                if (raw[i] == 0.toByte()) evenNul++
+                if (raw[i + 1] == 0.toByte()) oddNul++
+                i += 2
+            }
+            if (oddNul * 5 >= pairs * 2 && evenNul * 10 <= pairs) {
+                return String(raw, Charsets.UTF_16LE).toByteArray(Charsets.UTF_8)
+            }
+            if (evenNul * 5 >= pairs * 2 && oddNul * 10 <= pairs) {
+                return String(raw, Charsets.UTF_16BE).toByteArray(Charsets.UTF_8)
+            }
+        }
+        return raw
+    }
+    if (strictDecode(raw, Charsets.UTF_8) != null) return raw
+
+    val low = langHint?.lowercase().orEmpty()
+    val candidates = when {
+        "cht" in low || "hant" in low || "big5" in low || "tw" in low || "hk" in low ->
+            listOf("Big5", "GB18030", "Shift_JIS", "EUC-KR", "windows-1252")
+        "jpn" in low || low == "ja" || "jp" in low ->
+            listOf("Shift_JIS", "GB18030", "Big5", "EUC-KR", "windows-1252")
+        "kor" in low || low == "ko" || "kr" in low ->
+            listOf("EUC-KR", "GB18030", "Big5", "Shift_JIS", "windows-1252")
+        else ->
+            listOf("GB18030", "Big5", "Shift_JIS", "EUC-KR", "windows-1252")
+    }
+    for (name in candidates) {
+        val cs = runCatching { java.nio.charset.Charset.forName(name) }.getOrNull() ?: continue
+        val text = strictDecode(raw, cs) ?: continue
+        return text.toByteArray(Charsets.UTF_8)
+    }
+    val fallback = runCatching { java.nio.charset.Charset.forName("GB18030") }.getOrDefault(Charsets.UTF_8)
+    return String(raw, fallback).toByteArray(Charsets.UTF_8)
+}
+
+private fun strictDecode(bytes: ByteArray, charset: java.nio.charset.Charset): String? = runCatching {
+    charset.newDecoder()
+        .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        .decode(java.nio.ByteBuffer.wrap(bytes))
+        .toString()
+}.getOrNull()
+
 suspend fun loadExternalAss(app: AppState, subs: JsonElement?) = withContext(Dispatchers.IO) {
     if (!Libass.available) return@withContext
     val list = subs.arr().mapNotNull { it.obj() }
@@ -84,7 +151,7 @@ suspend fun loadExternalAss(app: AppState, subs: JsonElement?) = withContext(Dis
     for (o in ordered) {
         val u = o.str("url")?.takeIf { it.isNotBlank() } ?: continue
         val maxBytes = 4 shl 20
-        val bytes = runCatching {
+        val rawBytes = runCatching {
             val c = URL(u).openConnection() as HttpURLConnection
             try {
                 c.connectTimeout = 8000
@@ -108,7 +175,8 @@ suspend fun loadExternalAss(app: AppState, subs: JsonElement?) = withContext(Dis
                 c.disconnect()
             }
         }.getOrNull() ?: continue
-        if (bytes.isEmpty()) continue
+        if (rawBytes.isEmpty()) continue
+        val bytes = decodeSubtitleBytesToUtf8(rawBytes, o.str("lang"))
         val head = String(bytes, 0, minOf(bytes.size, 512), Charsets.UTF_8)
         if (!head.contains("[Script Info]") && !head.contains("[V4+ Styles]") &&
             !head.contains("[V4 Styles]")

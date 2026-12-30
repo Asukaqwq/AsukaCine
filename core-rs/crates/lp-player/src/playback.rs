@@ -44,6 +44,8 @@ pub struct HistoryContext {
 struct CurrentState {
     target: Option<PlaybackTarget>,
     pending_subs: Vec<ExternalSub>,
+    pending_sub_headers: HashMap<String, String>,
+    pending_sub_ua: String,
     history_ctx: Option<HistoryContext>,
 }
 
@@ -55,6 +57,8 @@ fn cur_lock() -> &'static Mutex<CurrentState> {
         Mutex::new(CurrentState {
             target: None,
             pending_subs: Vec::new(),
+            pending_sub_headers: HashMap::new(),
+            pending_sub_ua: String::new(),
             history_ctx: None,
         })
     })
@@ -87,12 +91,57 @@ pub fn current() -> Option<PlaybackTarget> {
 
 pub(crate) fn on_file_loaded() {
     run_cancel_hooks();
-    let subs = {
+    let (subs, sub_headers, sub_ua) = {
         let mut g = cur_lock().lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut g.pending_subs)
+        (
+            std::mem::take(&mut g.pending_subs),
+            std::mem::take(&mut g.pending_sub_headers),
+            std::mem::take(&mut g.pending_sub_ua),
+        )
     };
-    for s in &subs {
-        if let Err(e) = command(&["sub-add", &s.url, "auto", &s.title]) {
+    let prepared: Vec<String> = if cfg!(target_os = "android") && subs.len() > 1 {
+        std::thread::scope(|sc| {
+            let handles: Vec<_> = subs
+                .iter()
+                .map(|s| {
+                    let h = &sub_headers;
+                    let ua = sub_ua.as_str();
+                    sc.spawn(move || {
+                        crate::subtitle::prepare_external_sub_for_mpv(
+                            &s.url,
+                            s.lang.as_deref(),
+                            &s.title,
+                            h,
+                            ua,
+                        )
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .enumerate()
+                .map(|(i, jh)| jh.join().unwrap_or_else(|_| subs[i].url.clone()))
+                .collect()
+        })
+    } else {
+        subs.iter()
+            .map(|s| {
+                crate::subtitle::prepare_external_sub_for_mpv(
+                    &s.url,
+                    s.lang.as_deref(),
+                    &s.title,
+                    &sub_headers,
+                    &sub_ua,
+                )
+            })
+            .collect()
+    };
+    for (s, src) in subs.iter().zip(prepared.iter()) {
+        let res = match s.lang.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+            Some(lang) => command(&["sub-add", src, "auto", &s.title, lang]),
+            None => command(&["sub-add", src, "auto", &s.title]),
+        };
+        if let Err(e) = res {
             lp_bus::logf("warn", &format!("挂外挂字幕失败 {}: {e}", s.title));
         }
     }
@@ -363,6 +412,8 @@ fn play_inner(
         let mut g = cur_lock().lock().unwrap_or_else(|e| e.into_inner());
         g.history_ctx = wh_ctx;
         g.pending_subs = target.external_subs.clone();
+        g.pending_sub_headers = target.headers.clone();
+        g.pending_sub_ua.clear();
         g.target = Some(target.clone());
     }
 
@@ -464,6 +515,8 @@ pub fn stop_with_options(s: &Session, pos: f64, fast_exit: bool) {
     let t = {
         let mut g = cur_lock().lock().unwrap_or_else(|e| e.into_inner());
         g.pending_subs.clear();
+        g.pending_sub_headers.clear();
+        g.pending_sub_ua.clear();
         g.target.take()
     };
     clear_danmaku();
@@ -506,6 +559,8 @@ pub fn play_local(path: &str, resume_secs: f64) -> Result<Value, String> {
     g.target = None;
     g.history_ctx = None;
     g.pending_subs.clear();
+    g.pending_sub_headers.clear();
+    g.pending_sub_ua.clear();
     Ok(json!({"resume_secs": resume_secs}))
 }
 
@@ -514,6 +569,8 @@ pub fn clear_playback_context() {
     g.target = None;
     g.history_ctx = None;
     g.pending_subs.clear();
+    g.pending_sub_headers.clear();
+    g.pending_sub_ua.clear();
 }
 
 pub fn play_source_with_proxy(
@@ -538,6 +595,8 @@ pub fn play_source_with_proxy(
     set_shader_scope("");
     apply_playback_defaults(&prefs, false, false);
 
+    let sub_headers_orig = headers.clone();
+    let sub_ua_orig = ua.to_string();
     let mut play_target = url.to_string();
     let mut play_headers = headers;
     let mut play_ua = ua.to_string();
@@ -571,6 +630,8 @@ pub fn play_source_with_proxy(
         g.target = None;
         g.history_ctx = None;
         g.pending_subs = subs;
+        g.pending_sub_headers = sub_headers_orig;
+        g.pending_sub_ua = sub_ua_orig;
     }
 
     lp_bus::logf(

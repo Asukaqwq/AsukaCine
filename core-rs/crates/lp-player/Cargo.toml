@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 base64 = { workspace = true }
+chardetng = { workspace = true }
+encoding_rs = { workspace = true }
 hex = { workspace = true }
 lp-bus = { workspace = true }
 lp-config = { workspace = true }

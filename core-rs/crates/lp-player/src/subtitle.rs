@@ -307,7 +307,7 @@ pub fn sub_cache_dir() -> PathBuf {
 
 pub fn cache_subtitle(text: &str, format: &str) -> Result<String, String> {
     let f = match format.trim().to_ascii_lowercase().as_str() {
-        "ass" => "ass",
+        "ass" | "ssa" => "ass",
         "vtt" => "vtt",
         _ => "srt",
     };
@@ -321,6 +321,295 @@ pub fn cache_subtitle(text: &str, format: &str) -> Result<String, String> {
         fs::write(&p, text).map_err(|e| format!("写字幕缓存失败: {e}"))?;
     }
     Ok(p.to_string_lossy().to_string())
+}
+
+#[cfg(target_os = "android")]
+const SUB_FETCH_MAX_BYTES: usize = 8 * 1024 * 1024;
+#[cfg(target_os = "android")]
+const SUB_LOCAL_MAX_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(target_os = "android")]
+const SUB_FETCH_TIMEOUT: Duration = Duration::from_secs(8);
+
+fn tld_from_lang_hint(lang_hint: Option<&str>) -> Option<&'static [u8]> {
+    let s = lang_hint?.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return None;
+    }
+    if s.contains("cht")
+        || s.contains("hant")
+        || s.contains("big5")
+        || s.contains("tw")
+        || s.contains("hk")
+        || s == "tc"
+    {
+        return Some(b"tw");
+    }
+    if s.contains("chi")
+        || s.contains("zho")
+        || s.contains("zh")
+        || s.contains("chs")
+        || s.contains("hans")
+        || s.contains("gb")
+        || s.contains("cn")
+        || s == "sc"
+    {
+        return Some(b"cn");
+    }
+    if s.contains("jpn") || s == "ja" || s.contains("jp") {
+        return Some(b"jp");
+    }
+    if s.contains("kor") || s == "ko" || s.contains("kr") {
+        return Some(b"kr");
+    }
+    None
+}
+
+fn detect_bomless_utf16(raw: &[u8]) -> Option<&'static encoding_rs::Encoding> {
+    let sample_len = raw.len().min(512) & !1;
+    if sample_len < 4 || raw.len() % 2 != 0 {
+        return None;
+    }
+    let pairs = sample_len / 2;
+    let mut even_nul = 0usize;
+    let mut odd_nul = 0usize;
+    for chunk in raw[..sample_len].chunks_exact(2) {
+        if chunk[0] == 0 {
+            even_nul += 1;
+        }
+        if chunk[1] == 0 {
+            odd_nul += 1;
+        }
+    }
+    // ASS / SRT / VTT 头部含大量 ASCII 字符，UTF-16LE 表现为奇数字节密集为 0x00，UTF-16BE 反之。
+    if odd_nul * 5 >= pairs * 2 && even_nul * 10 <= pairs {
+        Some(encoding_rs::UTF_16LE)
+    } else if even_nul * 5 >= pairs * 2 && odd_nul * 10 <= pairs {
+        Some(encoding_rs::UTF_16BE)
+    } else {
+        None
+    }
+}
+
+/// 将任意常见字符集（UTF-8 / UTF-16 / GB18030 / GBK / Big5 / Shift-JIS / EUC-KR / Windows-1252）
+/// 的文本字幕字节解码为规范 UTF-8。遇到图形/二进制字幕（非 UTF-16 含 0x00）返回 `None`。
+pub fn decode_subtitle_to_utf8(
+    raw: &[u8],
+    lang_hint: Option<&str>,
+) -> Option<(String, &'static str)> {
+    if raw.is_empty() {
+        return Some((String::new(), "utf-8"));
+    }
+    if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        if let Ok(s) = std::str::from_utf8(&raw[3..]) {
+            if !s.as_bytes().contains(&0) {
+                return Some((s.to_string(), "utf-8-bom"));
+            }
+        }
+    }
+    if raw.starts_with(&[0xFF, 0xFE]) {
+        let (s, _) = encoding_rs::UTF_16LE.decode_without_bom_handling(&raw[2..]);
+        return Some((s.into_owned(), "utf-16le"));
+    }
+    if raw.starts_with(&[0xFE, 0xFF]) {
+        let (s, _) = encoding_rs::UTF_16BE.decode_without_bom_handling(&raw[2..]);
+        return Some((s.into_owned(), "utf-16be"));
+    }
+
+    if raw.contains(&0) {
+        let enc = detect_bomless_utf16(raw)?;
+        let (s, _) = enc.decode_without_bom_handling(raw);
+        return Some((s.into_owned(), enc.name()));
+    }
+
+    if let Ok(s) = std::str::from_utf8(raw) {
+        return Some((s.to_string(), "utf-8"));
+    }
+
+    let mut det = chardetng::EncodingDetector::new();
+    let probe = &raw[..raw.len().min(256 * 1024)];
+    det.feed(probe, probe.len() == raw.len());
+    let tld = tld_from_lang_hint(lang_hint);
+    let mut enc = det.guess(tld, true);
+
+    // 短 GBK/GB18030 字幕在大量 ASCII ASS 标签包裹下偶发被保守猜成 windows-1252：
+    // 若 GB18030 可零替换字符完整解码且包含汉字，则优先采信 GB18030。
+    if enc == encoding_rs::WINDOWS_1252 {
+        if let Some(decoded) =
+            encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(raw)
+        {
+            let cjk = decoded
+                .chars()
+                .filter(|&c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+                .take(2)
+                .count();
+            if cjk >= 2 {
+                return Some((decoded.into_owned(), "gb18030"));
+            }
+        }
+        // 带中文语言线索时也允许容错回落 GB18030（兼容个别含生僻/损坏字节的旧字幕）
+        if matches!(tld, Some(b"cn")) {
+            enc = encoding_rs::GB18030;
+        }
+    }
+
+    // GB18030 严格兼容全部 GBK 码位且额外支持四字节扩展汉字，统一用 GB18030 解码更稳妥
+    if enc == encoding_rs::GBK {
+        enc = encoding_rs::GB18030;
+    }
+
+    let (text, _) = enc.decode_without_bom_handling(raw);
+    Some((text.into_owned(), enc.name()))
+}
+
+pub fn sniff_subtitle_format(text: &str, url_or_path: &str) -> &'static str {
+    let head: String = text.chars().take(1024).collect();
+    if head.contains("[Script Info]")
+        || head.contains("[V4+ Styles]")
+        || head.contains("[V4 Styles]")
+    {
+        return "ass";
+    }
+    if head.trim_start().starts_with("WEBVTT") {
+        return "vtt";
+    }
+    let clean = url_or_path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url_or_path)
+        .to_ascii_lowercase();
+    if clean.ends_with(".ass") || clean.ends_with(".ssa") {
+        "ass"
+    } else if clean.ends_with(".vtt") {
+        "vtt"
+    } else {
+        "srt"
+    }
+}
+
+#[cfg(target_os = "android")]
+fn is_bitmap_sub_path(url_or_path: &str) -> bool {
+    let clean = url_or_path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url_or_path)
+        .to_ascii_lowercase();
+    clean.ends_with(".sup") || clean.ends_with(".idx")
+}
+
+#[cfg(target_os = "android")]
+fn fetch_sub_bytes(
+    url: &str,
+    headers: &HashMap<String, String>,
+    ua: &str,
+) -> Result<Vec<u8>, String> {
+    let client = lp_httpx::client_for_url(lp_httpx::Lane::Api, url);
+    let url_owned = url.to_string();
+    let headers_owned = headers.clone();
+    let ua_owned = ua.to_string();
+    lp_httpx::runtime().block_on(async move {
+        let mut req = client.get(&url_owned).timeout(SUB_FETCH_TIMEOUT);
+        if !ua_owned.trim().is_empty() {
+            req = req.header(reqwest::header::USER_AGENT, ua_owned.trim());
+        }
+        for (k, v) in &headers_owned {
+            if !k.trim().is_empty() && !v.is_empty() {
+                req = req.header(k.trim(), v.as_str());
+            }
+        }
+        let mut resp = req.send().await.map_err(|e| format!("拉取外挂字幕失败: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("外挂字幕 HTTP {}", resp.status().as_u16()));
+        }
+        if let Some(len) = resp.content_length() {
+            if len as usize > SUB_FETCH_MAX_BYTES {
+                return Err(format!("外挂字幕体积超过上限 ({len} B)"));
+            }
+        }
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("读取外挂字幕流失败: {e}"))?
+        {
+            if buf.len().saturating_add(chunk.len()) > SUB_FETCH_MAX_BYTES {
+                return Err("外挂字幕体积超过 8 MiB 上限".into());
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        Ok(buf)
+    })
+}
+
+/// 安卓端 `libmpv.so` 未编入 `libiconv / uchardet`，无法自行将 GBK / GB18030 / UTF-16 等
+/// 外挂字幕转码为 UTF-8。此函数在安卓端 `sub-add` 之前拉取/读取外挂文本字幕并转码缓存为 UTF-8；
+/// 任何失败均安全回退原地址，不影响正常挂载。Windows 端 `libmpv-2.dll` 原生带 iconv/uchardet，直通返回。
+pub fn prepare_external_sub_for_mpv(
+    url_or_path: &str,
+    lang_hint: Option<&str>,
+    title: &str,
+    headers: &HashMap<String, String>,
+    ua: &str,
+) -> String {
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (lang_hint, title, headers, ua);
+        return url_or_path.to_string();
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        let raw_ref = url_or_path.trim();
+        if raw_ref.is_empty() || is_bitmap_sub_path(raw_ref) {
+            return url_or_path.to_string();
+        }
+        let low = raw_ref.to_ascii_lowercase();
+        let is_http = low.starts_with("http://") || low.starts_with("https://");
+        let bytes = if is_http {
+            match fetch_sub_bytes(raw_ref, headers, ua) {
+                Ok(b) => b,
+                Err(e) => {
+                    lp_bus::logf("warn", &format!("外挂字幕预转码拉取跳过({title}): {e}"));
+                    return url_or_path.to_string();
+                }
+            }
+        } else {
+            let p = Path::new(raw_ref);
+            let Ok(meta) = fs::metadata(p) else {
+                return url_or_path.to_string();
+            };
+            if !meta.is_file() || meta.len() as usize > SUB_LOCAL_MAX_BYTES {
+                return url_or_path.to_string();
+            }
+            match fs::read(p) {
+                Ok(b) => b,
+                Err(_) => return url_or_path.to_string(),
+            }
+        };
+
+        let Some((utf8, enc_name)) = decode_subtitle_to_utf8(&bytes, lang_hint) else {
+            return url_or_path.to_string();
+        };
+        // 本地文件本身已是无 BOM UTF-8 时直接挂载原路径，零额外落盘
+        if !is_http && enc_name == "utf-8" {
+            return url_or_path.to_string();
+        }
+        let fmt = sniff_subtitle_format(&utf8, raw_ref);
+        match cache_subtitle(&utf8, fmt) {
+            Ok(cached) => {
+                if enc_name != "utf-8" {
+                    lp_bus::logf(
+                        "info",
+                        &format!("外挂字幕已转码 UTF-8 ({enc_name} -> utf-8, .{fmt}): {title}"),
+                    );
+                }
+                cached
+            }
+            Err(e) => {
+                lp_bus::logf("warn", &format!("外挂字幕缓存失败({title}): {e}"));
+                url_or_path.to_string()
+            }
+        }
+    }
 }
 
 pub fn sub_id_of() -> i32 {
@@ -1410,4 +1699,57 @@ pub fn register_subtitle_commands() {
         out.insert("last_error".into(), json!(last_mpv_error()));
         Ok(Value::Object(out))
     });
+}
+
+#[cfg(test)]
+mod encoding_tests {
+    use super::*;
+
+    #[test]
+    fn decodes_gbk_and_gb18030_ass_to_utf8_without_mojibake() {
+        let ass = "[Script Info]\r\nTitle: 测试字幕\r\n[V4+ Styles]\r\nStyle: Default,Microsoft YaHei,20\r\n[Events]\r\nDialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,严禁违规行为，被发现会罚款，严重情况会被警察带走\r\n";
+        let (gbk_bytes, _, had_err) = encoding_rs::GB18030.encode(ass);
+        assert!(!had_err);
+        assert!(std::str::from_utf8(&gbk_bytes).is_err());
+
+        let (decoded, enc) = decode_subtitle_to_utf8(&gbk_bytes, Some("chi")).unwrap();
+        assert_eq!(decoded, ass);
+        assert_eq!(enc.to_ascii_lowercase(), "gb18030");
+        assert_eq!(sniff_subtitle_format(&decoded, "http://emby/Subtitles/3/Stream"), "ass");
+
+        // 即使没有语言线索，也能从短 GBK 文本正确识别而非误判 Latin-1
+        let (decoded_no_hint, _) = decode_subtitle_to_utf8(&gbk_bytes, None).unwrap();
+        assert_eq!(decoded_no_hint, ass);
+    }
+
+    #[test]
+    fn decodes_utf16le_utf8_bom_big5_and_skips_binary() {
+        let ass = "[Script Info]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,你好世界\n";
+        let mut utf16le = vec![0xFFu8, 0xFE];
+        for u in ass.encode_utf16() {
+            utf16le.extend_from_slice(&u.to_le_bytes());
+        }
+        let (d16, enc16) = decode_subtitle_to_utf8(&utf16le, None).unwrap();
+        assert_eq!(d16, ass);
+        assert_eq!(enc16, "utf-16le");
+
+        // 无 BOM UTF-16LE 不应被 std::str::from_utf8 误放行
+        let (d16_nobom, _) = decode_subtitle_to_utf8(&utf16le[2..], None).unwrap();
+        assert_eq!(d16_nobom, ass);
+
+        let mut utf8_bom = vec![0xEFu8, 0xBB, 0xBF];
+        utf8_bom.extend_from_slice(ass.as_bytes());
+        let (dbom, encbom) = decode_subtitle_to_utf8(&utf8_bom, None).unwrap();
+        assert_eq!(dbom, ass);
+        assert_eq!(encbom, "utf-8-bom");
+
+        let big5_src = "[Script Info]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,繁體中文字幕測試，這是傳統字幕編碼\n";
+        let (big5_bytes, _, _) = encoding_rs::BIG5.encode(big5_src);
+        let (dbig5, _) = decode_subtitle_to_utf8(&big5_bytes, Some("cht")).unwrap();
+        assert_eq!(dbig5, big5_src);
+
+        // PGS 等二进制图形字幕返回 None，不做破坏性转码
+        let pgs = b"PG\x00\x00\x12\x34\x00\x00\x16\x00\x0b\x07\x80";
+        assert!(decode_subtitle_to_utf8(pgs, None).is_none());
+    }
 }
