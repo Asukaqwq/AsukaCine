@@ -24,6 +24,11 @@ cp -f "$APP/target/release/linplayer-win.exe" "$STAGE/AsukaCine.exe"
 if [ -f "$ROOT/third_party/libmpv/libmpv-2.dll" ]; then
   cp -f "$ROOT/third_party/libmpv/libmpv-2.dll" "$STAGE/libmpv-2.dll"
 fi
+if [ -f "$ROOT/third_party/vs-frayxel/out/vsfrayxel.dll" ] && [ -f "$ROOT/third_party/vs-frayxel/sdk/bin/x64/frayxel_gpu.dll" ]; then
+  mkdir -p "$STAGE/vs-plugins"
+  cp -f "$ROOT/third_party/vs-frayxel/out/vsfrayxel.dll" "$STAGE/vs-plugins/vsfrayxel.dll"
+  cp -f "$ROOT/third_party/vs-frayxel/sdk/bin/x64/frayxel_gpu.dll" "$STAGE/vs-plugins/frayxel_gpu.dll"
+fi
 
 echo "== 2/2 打包 =="
 rm -rf "$STAGE/userdata"

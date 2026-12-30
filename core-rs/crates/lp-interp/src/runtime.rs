@@ -46,7 +46,10 @@ where
         let _ = fs::remove_dir_all(&d);
         return Err(e);
     }
-    fs::write(ready_mark(), RUNTIME_VERSION).map_err(|e| format!("写完成标记失败: {e}"))
+    fs::write(ready_mark(), RUNTIME_VERSION).map_err(|e| format!("写完成标记失败: {e}"))?;
+    #[cfg(windows)]
+    crate::windows_impl::sync_bundled_frayxel();
+    Ok(())
 }
 
 fn fetch_into<F: Fn(i64, i64)>(url: &str, want_sha: &str, dst: &Path, on_progress: &F) -> Result<(), String> {

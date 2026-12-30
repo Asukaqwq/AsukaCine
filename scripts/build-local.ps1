@@ -142,6 +142,15 @@ function Build-WinUi {
     if (Test-Path $mpvSrc) {
         Copy-Item -Force $mpvSrc (Join-Path $WinStage "libmpv-2.dll")
     }
+    # 随绿色包附带 Frayxel D3D11 补帧插件（不碰 userdata，运行期由 lp-interp 自动同步）
+    $fxVsSrc = Join-Path $Root "third_party\vs-frayxel\out\vsfrayxel.dll"
+    $fxGpuSrc = Join-Path $Root "third_party\vs-frayxel\sdk\bin\x64\frayxel_gpu.dll"
+    if ((Test-Path $fxVsSrc) -and (Test-Path $fxGpuSrc)) {
+        $stagePlugins = Join-Path $WinStage "vs-plugins"
+        New-Item -ItemType Directory -Force -Path $stagePlugins | Out-Null
+        Copy-Item -Force $fxVsSrc (Join-Path $stagePlugins "vsfrayxel.dll")
+        Copy-Item -Force $fxGpuSrc (Join-Path $stagePlugins "frayxel_gpu.dll")
+    }
     # Windows 已进程内直连 lpcore，清理历史残留的 lpcore.dll
     $staleDll = Join-Path $WinStage "lpcore.dll"
     if (Test-Path $staleDll) {
@@ -161,11 +170,17 @@ function Build-WinUi {
             return
         }
         Copy-Item -Force $dstExe (Join-Path $DeployWinDir "AsukaCine.exe")
+        if ((Test-Path $fxVsSrc) -and (Test-Path $fxGpuSrc)) {
+            $deployPlugins = Join-Path $DeployWinDir "vs-plugins"
+            New-Item -ItemType Directory -Force -Path $deployPlugins | Out-Null
+            Copy-Item -Force $fxVsSrc (Join-Path $deployPlugins "vsfrayxel.dll")
+            Copy-Item -Force $fxGpuSrc (Join-Path $deployPlugins "frayxel_gpu.dll")
+        }
         $oldDeployDll = Join-Path $DeployWinDir "lpcore.dll"
         if (Test-Path $oldDeployDll) {
             Remove-Item -Force $oldDeployDll -ErrorAction SilentlyContinue
         }
-        Write-Host "已同步到目标目录（未动 userdata，已移除旧 lpcore.dll）: $DeployWinDir" -ForegroundColor Green
+        Write-Host "已同步到目标目录（未动 userdata，已同步 vs-plugins 并移除旧 lpcore.dll）: $DeployWinDir" -ForegroundColor Green
     }
 }
 

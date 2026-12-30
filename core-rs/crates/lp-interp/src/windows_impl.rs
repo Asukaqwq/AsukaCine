@@ -2,24 +2,126 @@
 
 use std::ffi::{OsStr, c_void};
 use std::fs;
+use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+
+use sha2::{Digest, Sha256};
 
 use crate::{Nvidia, reported_hz, runtime};
 
 const SCRIPT_VPY: &[u8] = include_bytes!("../files/interp.vpy");
 const MIN_DEDICATED_MB: i32 = 2048;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const FRAYXEL_DLLS: &[&str] = &["vsfrayxel.dll", "frayxel_gpu.dll"];
+
+static SYNCED_BUNDLED_FRAYXEL: AtomicBool = AtomicBool::new(false);
+
+fn bundled_vs_plugins_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()?
+        .parent()
+        .map(|p| p.join("vs-plugins"))
+}
+
+fn has_frayxel_dlls(dir: &Path) -> bool {
+    FRAYXEL_DLLS.iter().all(|name| dir.join(name).is_file())
+}
+
+fn file_sha256(path: &Path) -> std::io::Result<[u8; 32]> {
+    let mut f = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().into())
+}
+
+fn same_file_content(src: &Path, dst: &Path) -> bool {
+    let (Ok(sm), Ok(dm)) = (fs::metadata(src), fs::metadata(dst)) else {
+        return false;
+    };
+    if sm.len() != dm.len() {
+        return false;
+    }
+    match (file_sha256(src), file_sha256(dst)) {
+        (Ok(sh), Ok(dh)) => sh == dh,
+        _ => false,
+    }
+}
+
+fn sync_frayxel_files(src_dir: &Path, dst_dir: &Path) -> bool {
+    if !has_frayxel_dlls(src_dir) {
+        return false;
+    }
+    if fs::create_dir_all(dst_dir).is_err() {
+        return false;
+    }
+    let mut all_ok = true;
+    for &name in FRAYXEL_DLLS {
+        let src = src_dir.join(name);
+        let dst = dst_dir.join(name);
+        if same_file_content(&src, &dst) {
+            continue;
+        }
+        let tmp = dst_dir.join(format!("{name}.tmp"));
+        let _ = fs::remove_file(&tmp);
+        if fs::copy(&src, &tmp).is_err() {
+            all_ok = false;
+            continue;
+        }
+        if fs::rename(&tmp, &dst).is_err() {
+            // Windows 上旧 DLL 若正被加载占用则无法覆盖，清理临时文件并留待下次空闲时再同步。
+            let _ = fs::remove_file(&dst);
+            if fs::rename(&tmp, &dst).is_err() {
+                let _ = fs::remove_file(&tmp);
+                all_ok = false;
+            }
+        }
+    }
+    all_ok
+}
+
+/// 若可执行文件同级 `vs-plugins/` 附带了 Frayxel 插件且基础补帧运行时已就绪，
+/// 自动将其幂等同步到 `userdata/components/interp/runtime-1/vs-plugins/`（按大小 + SHA-256 增量更新）。
+pub fn sync_bundled_frayxel() {
+    if SYNCED_BUNDLED_FRAYXEL.load(Ordering::Acquire) {
+        return;
+    }
+    if !runtime::installed() {
+        return;
+    }
+    let Some(src_dir) = bundled_vs_plugins_dir() else {
+        SYNCED_BUNDLED_FRAYXEL.store(true, Ordering::Release);
+        return;
+    };
+    if !has_frayxel_dlls(&src_dir) {
+        SYNCED_BUNDLED_FRAYXEL.store(true, Ordering::Release);
+        return;
+    }
+    let dst_dir = runtime::dir().join("vs-plugins");
+    if sync_frayxel_files(&src_dir, &dst_dir) {
+        SYNCED_BUNDLED_FRAYXEL.store(true, Ordering::Release);
+    }
+}
 
 pub fn frayxel_installed() -> bool {
-    let p = runtime::dir().join("vs-plugins");
-    p.join("vsfrayxel.dll").is_file() && p.join("frayxel_gpu.dll").is_file()
+    sync_bundled_frayxel();
+    has_frayxel_dlls(&runtime::dir().join("vs-plugins"))
+        || bundled_vs_plugins_dir().is_some_and(|d| has_frayxel_dlls(&d))
 }
 
 pub fn script_path() -> Result<String, String> {
+    sync_bundled_frayxel();
     let p = runtime::dir().join("linplayer-interp.vpy");
     fs::write(&p, SCRIPT_VPY).map_err(|e| format!("写补帧脚本失败: {e}"))?;
     Ok(p.to_string_lossy().to_string())
@@ -518,4 +620,53 @@ fn move_tree(src: &Path, dst: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "lp_interp_test_{tag}_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn sync_frayxel_files_copies_and_updates_when_content_differs() {
+        let root = make_temp_dir("sync");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        fs::create_dir_all(&src).unwrap();
+
+        // 缺少其中一个 DLL 时不创建目标文件并返回 false。
+        fs::write(src.join("vsfrayxel.dll"), b"v091-vs").unwrap();
+        assert!(!sync_frayxel_files(&src, &dst));
+        assert!(!dst.exists());
+
+        // 两个 DLL 齐全时首次同步。
+        fs::write(src.join("frayxel_gpu.dll"), b"v091-gpu").unwrap();
+        assert!(sync_frayxel_files(&src, &dst));
+        assert_eq!(fs::read(dst.join("vsfrayxel.dll")).unwrap(), b"v091-vs");
+        assert_eq!(fs::read(dst.join("frayxel_gpu.dll")).unwrap(), b"v091-gpu");
+
+        // 再次同步幂等返回 true。
+        assert!(sync_frayxel_files(&src, &dst));
+
+        // 模拟同字节长度但内容变更的新版 DLL，必须覆盖更新。
+        fs::write(src.join("frayxel_gpu.dll"), b"v092-gpu").unwrap();
+        assert!(sync_frayxel_files(&src, &dst));
+        assert_eq!(fs::read(dst.join("frayxel_gpu.dll")).unwrap(), b"v092-gpu");
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }
