@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v2.0.1-E63946?style=flat" alt="Version">
+  <img src="https://img.shields.io/badge/Version-v2.1.0-E63946?style=flat" alt="Version">
   <img src="https://img.shields.io/badge/Core-Pure%20Rust-DEA584?style=flat" alt="Pure Rust Core">
   <img src="https://img.shields.io/badge/Windows-x64%20Native-0078D4?style=flat" alt="Windows">
   <img src="https://img.shields.io/badge/Android-arm64--v8a-3DDC84?style=flat" alt="Android">
@@ -33,7 +33,7 @@
 - **Windows 端单进程直连**：`lp-ffi` 以 `rlib` 直接静态链接进 `AsukaCine.exe`，移除 `lpcore.dll` 动态库与跨 C ABI 字符串编解码开销；绿色包仅需 `AsukaCine.exe` 与 `libmpv-2.dll` 两个文件。
 - **双端精简瘦身**：移除未使用的插件子系统与冗余旧页面模块，清理无用依赖，显著缩减 Android 安装包体积。
 - **无缝兼容 v1.x 用户数据**：完整兼容旧版 Go 核心生成的 `userdata/config.json`（含历史 `null` 字段与损坏保护）及 L2 磁盘封面缓存命名规则，覆盖升级或导入 `.lpbak` 备份后自动同步代理白名单、无须重登或重下封面。
-- **跨平台连接与播放稳定性增强**：规范编码含非 ASCII 字符（如中文设备名）的 Emby HTTP 认证头，增强 NAS 媒体服 JSON 空字段容错，并支持独立播放窗错误状态回传主界面提示；**v2.0.1** 进一步修复 Android JNI 4 字节 UTF-8（Emoji）兼容、libass 双缓冲与系统字体竞态、Singleflight 取消死锁、CF 反代流式转发与封面白名单、预取连接池复用与非零 Range `206` 校验、Windows 聚焦弹幕 60Hz 帧率及桌面端首页推荐横幅多源评分。
+- **跨平台连接与播放稳定性增强**：规范编码含非 ASCII 字符（如中文设备名）的 Emby HTTP 认证头，增强 NAS 媒体服 JSON 空字段容错，并支持独立播放窗错误状态回传主界面提示；**v2.1.0** 进一步修复 Android 端 mpv 音轨/字幕空标题黑行、Android 60–120Hz 弹幕 4Hz 锯齿卡顿（改用单调外推时钟 + 亚像素渲染）及 Windows 独立播放窗漏加载弹弹play 运行期凭据与错误提示缺失问题。
 
 ---
 
@@ -97,7 +97,7 @@ TMDB 与 MDBList 等第三方元数据/评分 API Key 可直接在应用「设�
 
 ```powershell
 # 全量构建无内置凭据的纯净双端发布包（Windows + Android）
-$env:LP_VERSION = "2.0.1"
+$env:LP_VERSION = "2.1.0"
 powershell -ExecutionPolicy Bypass -File .\scripts\build-local.ps1 -Target all -Public
 
 # 仅构建 Windows 界面（进程内含纯 Rust 核心）并运行单元测试

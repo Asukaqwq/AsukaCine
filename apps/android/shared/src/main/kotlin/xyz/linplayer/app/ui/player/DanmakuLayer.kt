@@ -90,7 +90,7 @@ fun parseDmLayout(r: JsonObject?): DmLayout? {
 }
 
 /**
- * 弹幕钟走一帧。`target` 是轮询报回来的播放位置,`dt` 是这一帧过了多少秒。
+ * 弹幕钟走一帧。`target` 是实时目标播放位置,`dt` 是这一帧过了多少秒。
  *
  * 软对表而不是硬赋值:轮询一秒来 4~10 拍,每拍都把钟拽到轮询值上的话,
  * 整屏弹幕会跟着一起跳 —— 那正是用户说的「抽帧」。
@@ -101,6 +101,67 @@ fun dmTick(clock: Double, target: Double, dt: Double, speed: Double): Double {
     // 差过一秒就是 seek / 换片,直接对齐;否则每帧只追 8% ——
     // 硬对表会让整屏弹幕在每一拍轮询上一起跳一下,那正是「抽帧」的样子
     return if (abs(drift) > 1.0) target else next + drift * 0.08
+}
+
+/**
+ * 4Hz 轮询时间戳 → 60/90/120Hz 平滑弹幕时钟。
+ *
+ * `player.status` / Exo 轮询每 ~250ms 才更新一次 `position`。若每帧直接往静止的旧 `target`
+ * 回拉 8%，在 120Hz 屏幕上 250ms 内会被回拉 30 次，速度从 2.4× 刹到 ~0.09× 再猛蹿，形成
+ * 每秒 4 次的周期性锯齿卡顿。
+ * 这里记录 `(samplePos, sampleNanos)` 按真实经过时间单调外推当前播放位置，仅对超出
+ * 25ms 调度抖动死区的真实漂移按时间常数平滑收敛，seek / 回跳立即硬对齐。
+ */
+class DmClockState(initialPos: Double, initialNanos: Long) {
+    var clock: Double = initialPos
+        private set
+    var samplePos: Double = initialPos
+        private set
+    var sampleNanos: Long = initialNanos
+        private set
+    var lastFrameNanos: Long = initialNanos
+        private set
+
+    fun snap(pos: Double, nowNanos: Long) {
+        clock = pos
+        samplePos = pos
+        sampleNanos = nowNanos
+        lastFrameNanos = nowNanos
+    }
+
+    fun step(nowNanos: Long, rawPos: Double, speed: Double): Double {
+        val dt = ((nowNanos - lastFrameNanos) / 1_000_000_000.0).coerceIn(0.0, 0.1)
+        lastFrameNanos = nowNanos
+
+        if (rawPos != samplePos) {
+            val rawJump = rawPos - samplePos
+            samplePos = rawPos
+            sampleNanos = nowNanos
+            // seek 或明显回跳立即硬对
+            if (abs(rawPos - clock) > 1.0 || rawJump < -0.5) {
+                clock = rawPos
+                return clock
+            }
+        }
+
+        val rawStaleSec = ((nowNanos - sampleNanos) / 1_000_000_000.0).coerceAtLeast(0.0)
+        // 超过 600ms 未收到位置推进（如静默卡顿但尚未置 buffering），暂缓走表防止跑飞
+        if (rawStaleSec >= 0.6) {
+            return clock
+        }
+
+        val liveTarget = samplePos + rawStaleSec * speed
+        val next = clock + dt * speed
+        val drift = liveTarget - next
+        clock = when {
+            abs(drift) > 1.0 -> liveTarget
+            // 25ms 以内属 4Hz IPC / 线程调度抖动，保持绝对匀速不微颤
+            abs(drift) <= 0.025 -> next
+            // 按时间常数 τ≈0.4s 平滑收敛，60Hz/90Hz/120Hz 帧率无关
+            else -> next + drift * (dt * 2.5).coerceIn(0.0, 0.12)
+        }
+        return clock
+    }
 }
 
 /**
@@ -145,40 +206,49 @@ fun DanmakuLayer(
             return@LaunchedEffect
         }
         val life = maxOf(layout.rollSeconds, layout.fixSeconds)
-        var last = withFrameNanos { it }
+        val firstNs = withFrameNanos { it }
+        val state = DmClockState(positionProvider(), firstNs)
+        clock.doubleValue = state.clock
         while (true) {
-            val now = clock.doubleValue
+            val now = state.clock
             val idx = dmFirstAtOrAfter(layout.items, now - life)
             val next = layout.items.getOrNull(idx)
             if (next == null) {
                 // 后方已无弹幕：挂起直到用户 seek 回有弹幕的位置
                 val jumped = snapshotFlow { positionProvider() }.first { abs(it - now) > 0.5 }
-                clock.doubleValue = jumped
-                last = withFrameNanos { it }
+                val wakeNs = withFrameNanos { it }
+                state.snap(jumped, wakeNs)
+                clock.doubleValue = state.clock
                 continue
             }
             if (next.t > now) {
                 val waitMs = ((next.t - now) / speed.coerceAtLeast(0.1) * 1000.0).toLong()
-                if (waitMs > 50L) {
-                    withTimeoutOrNull(waitMs) {
-                        snapshotFlow { positionProvider() }.first { abs(it - now) > 0.5 }
+                // 仅在 >300ms 的明显空档休眠，短空档直接走 VSync，避免被 250ms 旧时间戳拉回导致弹幕跳出
+                if (waitMs > 300L) {
+                    val anchorPos = state.samplePos
+                    withTimeoutOrNull((waitMs - 80L).coerceAtLeast(50L)) {
+                        snapshotFlow { positionProvider() }.first { abs(it - anchorPos) > 0.5 }
                     }
-                    clock.doubleValue = positionProvider()
-                    last = withFrameNanos { it }
+                    val wakeNs = withFrameNanos { it }
+                    val curPos = positionProvider()
+                    if (curPos != state.samplePos) {
+                        state.snap(curPos, wakeNs)
+                    } else {
+                        state.step(wakeNs, curPos, speed)
+                    }
+                    clock.doubleValue = state.clock
                     continue
                 }
             }
             withFrameNanos { n ->
-                val dt = ((n - last) / 1_000_000_000.0).coerceIn(0.0, 0.1)
-                clock.doubleValue = dmTick(clock.doubleValue, positionProvider(), dt, speed)
-                last = n
+                clock.doubleValue = state.step(n, positionProvider(), speed)
             }
         }
     }
 
-    // 两支笔跨帧复用:每帧新建 Paint 会把 GC 拖进渲染帧里
-    val fill = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
-    val shadow = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    // 两支笔跨帧复用:每帧新建 Paint 会把 GC 拖进渲染帧里；开启亚像素定位避免慢速横移像素阶梯抖动
+    val fill = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG) }
+    val shadow = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG) }
 
     Canvas(modifier) { drawDanmaku(layout, clock.doubleValue, fill, shadow) }
 }

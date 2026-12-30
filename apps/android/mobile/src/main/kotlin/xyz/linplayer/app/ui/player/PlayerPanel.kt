@@ -312,7 +312,7 @@ private fun VideoTabContent(
                     Triple(
                         o.str("id") ?: return@mapNotNull null,
                         if (o.bool("preferred")) "推荐" else null,
-                        o.str("name") ?: "版本",
+                        o.str("name")?.takeIf { n -> n.isNotBlank() } ?: "版本",
                     )
                 }
             }
@@ -325,7 +325,7 @@ private fun VideoTabContent(
                     val o = it.obj() ?: return@mapNotNull null
                     val id = o.str("id") ?: return@mapNotNull null
                     if (id != "off" && o.boolOrNull("will_run") == false) return@mapNotNull null
-                    Triple(id, o.str("group"), o.str("name") ?: "档位")
+                    Triple(id, o.str("group"), o.str("name")?.takeIf { n -> n.isNotBlank() } ?: "档位")
                 }
                 curShader = lv.firstOrNull { it.obj().bool("selected") }.obj().str("id")
             }
@@ -340,7 +340,11 @@ private fun VideoTabContent(
                         val id = o.str("id") ?: return@mapNotNull null
                         if (id != "off" && o.boolOrNull("will_run") == false) return@mapNotNull null
                         val fps = o.str("fps")
-                        Triple(id, o.str("group"), (o.str("name") ?: "档位") + if (fps.isNullOrEmpty()) "" else " · $fps")
+                        Triple(
+                            id,
+                            o.str("group"),
+                            (o.str("name")?.takeIf { n -> n.isNotBlank() } ?: "档位") + if (fps.isNullOrEmpty()) "" else " · $fps",
+                        )
                     }
                     curInterp = il.firstOrNull { it.obj().bool("selected") }.obj().str("id")
                 }
@@ -800,11 +804,7 @@ private fun AudioTabContent(
             options = t.arr().mapNotNull {
                 val o = it.obj() ?: return@mapNotNull null
                 if (o.str("kind") != "audio") return@mapNotNull null
-                Triple(
-                    o.str("id") ?: return@mapNotNull null,
-                    o.str("lang"),
-                    o.str("title") ?: o.str("lang") ?: "音轨",
-                )
+                parseMpvTrackOption(o, "音轨")
             }
             current = t.arr().firstOrNull { it.obj().str("kind") == "audio" && it.obj().bool("selected") }
                 .obj().str("id")
@@ -889,11 +889,7 @@ private fun SubtitleTabContent(
             options = off + t.arr().mapNotNull {
                 val o = it.obj() ?: return@mapNotNull null
                 if (o.str("kind") != "sub") return@mapNotNull null
-                Triple(
-                    o.str("id") ?: return@mapNotNull null,
-                    o.str("lang"),
-                    o.str("title") ?: o.str("lang") ?: "字幕",
-                )
+                parseMpvTrackOption(o, "字幕")
             }
             current = t.arr().firstOrNull { it.obj().str("kind") == "sub" && it.obj().bool("selected") }
                 .obj().str("id") ?: ""
@@ -1380,4 +1376,50 @@ private fun DrawerOptionRow(
             Icon(LpIcons.check, null, Modifier.size(16.dp), tint = VidHubGreen)
         }
     }
+}
+
+internal fun formatMpvCodec(raw: String?): String? {
+    val c = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+    return when {
+        "pgs" in c -> "PGS"
+        c == "subrip" -> "SRT"
+        c == "webvtt" -> "VTT"
+        c == "ass" || c == "ssa" -> "ASS"
+        c == "dvd_subtitle" || c == "vobsub" -> "VobSub"
+        c == "dvb_subtitle" -> "DVB"
+        c == "mov_text" -> "TX3G"
+        else -> c.uppercase()
+    }
+}
+
+/**
+ * 解析 `player.tracks` 单条轨道为 `(id, badge, label)`。
+ * 核心层 `Track` 的 `title` / `lang` / `codec` 无值时序列化为空串 `""` 而非 `null`，
+ * 必须按 `isNotBlank()` 逐级回落，避免抽屉选项行渲染成无字黑行。
+ */
+internal fun parseMpvTrackOption(
+    o: kotlinx.serialization.json.JsonObject,
+    fallbackPrefix: String,
+): Triple<String, String?, String>? {
+    val id = o.str("id")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val title = o.str("title")?.trim()?.takeIf { it.isNotEmpty() }
+    val rawLang = o.str("lang")?.trim()?.takeIf { it.isNotEmpty() }
+    val langLabel = rawLang
+        ?.takeUnless { it.equals("und", ignoreCase = true) }
+        ?.let { xyz.linplayer.app.ui.pages.langCn(it) ?: it }
+    val codec = formatMpvCodec(o.str("codec"))
+    val ext = o.bool("external")
+
+    val label = title ?: langLabel ?: "$fallbackPrefix $id"
+    val badgeParts = buildList {
+        if (title != null && langLabel != null && !title.contains(langLabel, ignoreCase = true)) {
+            add(langLabel)
+        }
+        if (codec != null && !label.contains(codec, ignoreCase = true)) {
+            add(codec)
+        }
+        if (ext) add("外挂")
+    }
+    val badge = badgeParts.joinToString(" · ").takeIf { it.isNotEmpty() }
+    return Triple(id, badge, label)
 }

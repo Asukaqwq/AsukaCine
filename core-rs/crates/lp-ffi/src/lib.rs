@@ -135,14 +135,21 @@ fn init_core(cfg_json: &str) {
         if let Err(e) = lp_config::load() {
             lp_bus::logf("error", &format!("配置加载失败(不会退回空配置): {e}"));
         }
-        register_all_commands(&ver);
+        lp_blocklist::load();
         let cfg = lp_config::current();
         lp_httpx::tlspolicy::set_insecure_hosts(&cfg.insecure_hosts());
+        let boot_prefs = cfg.prefs_of();
+        lp_secrets::set_runtime_api_keys(&boot_prefs.tmdb_api_key, &boot_prefs.mdblist_api_key);
+        lp_secrets::set_runtime_dandan_creds(
+            &boot_prefs.dandanplay_app_id,
+            &boot_prefs.dandanplay_app_secret,
+        );
         let proxy = cfg.proxy_conf().proxy_url();
         if !proxy.is_empty() {
             lp_httpx::set_proxy(&proxy);
             lp_bus::logf("info", "已启用出网代理(回环地址不走代理)");
         }
+        register_all_commands(&ver);
         let _ = std::thread::Builder::new()
             .name("lp-localserve-player".into())
             .spawn(|| start_localserve_and_sync(true));

@@ -2611,7 +2611,7 @@ dependencies = [
 
 [[package]]
 name = "linplayer-win"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "image",
@@ -2672,7 +2672,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lp-account"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "lp-bus",
@@ -2690,7 +2690,7 @@ dependencies = [
 
 [[package]]
 name = "lp-blocklist"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "lp-paths",
  "serde",
@@ -2699,7 +2699,7 @@ dependencies = [
 
 [[package]]
 name = "lp-bus"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2707,7 +2707,7 @@ dependencies = [
 
 [[package]]
 name = "lp-catalog"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "lp-account",
@@ -2726,7 +2726,7 @@ dependencies = [
 
 [[package]]
 name = "lp-companion"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "bytes",
  "fastrand",
@@ -2744,7 +2744,7 @@ dependencies = [
 
 [[package]]
 name = "lp-config"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -2757,7 +2757,7 @@ dependencies = [
 
 [[package]]
 name = "lp-danmaku"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "httpdate",
@@ -2776,7 +2776,7 @@ dependencies = [
 
 [[package]]
 name = "lp-download"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "fastrand",
  "lp-bus",
@@ -2793,7 +2793,7 @@ dependencies = [
 
 [[package]]
 name = "lp-emby"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "lp-account",
  "lp-blocklist",
@@ -2813,7 +2813,7 @@ dependencies = [
 
 [[package]]
 name = "lp-ffi"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "jni-sys 0.4.1",
  "lp-account",
@@ -2844,7 +2844,7 @@ dependencies = [
 
 [[package]]
 name = "lp-history"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "lp-blocklist",
  "lp-bus",
@@ -2858,7 +2858,7 @@ dependencies = [
 
 [[package]]
 name = "lp-httpx"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "fastrand",
  "httpdate",
@@ -2869,7 +2869,7 @@ dependencies = [
 
 [[package]]
 name = "lp-imgcache"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "hex",
  "lp-paths",
@@ -2878,7 +2878,7 @@ dependencies = [
 
 [[package]]
 name = "lp-interp"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "hex",
  "lp-httpx",
@@ -2892,7 +2892,7 @@ dependencies = [
 
 [[package]]
 name = "lp-net"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "bytes",
  "fastrand",
@@ -2916,11 +2916,11 @@ dependencies = [
 
 [[package]]
 name = "lp-paths"
-version = "2.0.1"
+version = "2.1.0"
 
 [[package]]
 name = "lp-player"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "hex",
@@ -2944,7 +2944,7 @@ dependencies = [
 
 [[package]]
 name = "lp-prefs"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "lp-account",
  "lp-bus",
@@ -2962,7 +2962,7 @@ dependencies = [
 
 [[package]]
 name = "lp-secrets"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -2971,7 +2971,7 @@ dependencies = [
 
 [[package]]
 name = "lp-segments"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "lp-bus",
  "lp-httpx",
@@ -2983,14 +2983,14 @@ dependencies = [
 
 [[package]]
 name = "lp-shaders"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "lp-source"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "fastrand",
@@ -3013,7 +3013,7 @@ dependencies = [
 
 [[package]]
 name = "lp-sync"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "lp-account",
  "lp-bus",
@@ -3030,7 +3030,7 @@ dependencies = [
 
 [[package]]
 name = "lp-system"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "lp-bus",
  "lp-config",
@@ -3046,7 +3046,7 @@ dependencies = [
 
 [[package]]
 name = "lp-transcribe"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "bzip2-rs",
  "hex",
@@ -3068,7 +3068,7 @@ dependencies = [
 
 [[package]]
 name = "lp-translate"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "hex",
  "lp-bus",

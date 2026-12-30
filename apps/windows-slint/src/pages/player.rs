@@ -2215,10 +2215,19 @@ impl PlayerController {
                 std::thread::spawn(move || match c.core.danmaku_search(json!({ "keyword": q })) {
                     Ok(v) => {
                         let mut hits = Vec::new();
+                        let mut errs = Vec::new();
                         if let Some(groups) = v.as_array() {
                             for grp in groups {
                                 let sid = str_field(grp, "source_id");
                                 let sname = str_field(grp, "source_name");
+                                let err_msg = str_field(grp, "error");
+                                if !err_msg.is_empty() {
+                                    errs.push(if sname.is_empty() {
+                                        err_msg
+                                    } else {
+                                        format!("{sname}: {err_msg}")
+                                    });
+                                }
                                 if let Some(animes) = grp.get("animes").and_then(Value::as_array) {
                                     for a in animes.iter().take(8) {
                                         hits.push(DanmakuSearchHit {
@@ -2230,6 +2239,9 @@ impl PlayerController {
                                     }
                                 }
                             }
+                        }
+                        if hits.is_empty() && !errs.is_empty() {
+                            c.toast(errs.join("；"), true);
                         }
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ov) = ov_w.upgrade() {

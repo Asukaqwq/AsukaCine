@@ -19,6 +19,7 @@ import xyz.linplayer.app.ui.pages.moved
 import xyz.linplayer.app.ui.pages.facetParam
 import xyz.linplayer.app.ui.pages.needRefetch
 import xyz.linplayer.app.ui.player.DanmakuStyle
+import xyz.linplayer.app.ui.player.DmClockState
 import xyz.linplayer.app.ui.player.DmItem
 import xyz.linplayer.app.ui.player.dmFirstAtOrAfter
 import xyz.linplayer.app.ui.player.dmRollX
@@ -51,6 +52,7 @@ import xyz.linplayer.app.ui.player.turningTo
 import xyz.linplayer.app.ui.pages.arOf
 import xyz.linplayer.app.ui.player.lockAxis
 import xyz.linplayer.app.ui.player.videoRect
+import xyz.linplayer.app.ui.player.parseMpvTrackOption
 import xyz.linplayer.app.ui.player.splitMedia3Dialogue
 import xyz.linplayer.app.ui.theme.pickTone
 import xyz.linplayer.app.ui.theme.rgbToHsv
@@ -775,6 +777,33 @@ class LogicTest {
         assertEquals(10.0 + 2 / 60.0, dmTick(10.0, 10.0 + 2 / 60.0, 1 / 60.0, 2.0), 1e-9)
     }
 
+    @Test fun `120Hz弹幕在4Hz轮询间隔内保持绝对匀速不回拉`() {
+        val frameNs = 1_000_000_000L / 120L
+        var nowNs = 10_000_000_000L
+        val st = DmClockState(10.0, nowNs)
+        var prev = st.clock
+        // 模拟 4Hz 轮询：250ms（30 帧）内 position 静止在 10.0，随后跳到 10.25（带 5ms 抖动）
+        for (i in 1..30) {
+            nowNs += frameNs
+            val raw = if (i < 30) 10.0 else 10.245
+            val cur = st.step(nowNs, raw, 1.0)
+            val delta = cur - prev
+            val expect = frameNs / 1_000_000_000.0
+            assertEquals("第 $i 帧步进必须匀速，不能出现 4Hz 刹车/蹿动", expect, delta, 1e-6)
+            prev = cur
+        }
+        // seek 立即硬对齐
+        nowNs += frameNs
+        assertEquals(60.0, st.step(nowNs, 60.0, 1.0), 1e-9)
+        // 静默卡顿超过 600ms 不继续跑飞
+        val beforeStall = st.clock
+        for (i in 1..100) {
+            nowNs += frameNs
+            st.step(nowNs, 60.0, 1.0)
+        }
+        assertTrue("静默卡顿不应跑飞超过 0.65s", st.clock - beforeStall <= 0.65)
+    }
+
     @Test fun `工作室落地页必须按id筛不能按名字`() {
         assertEquals("genres", facetParam("genre"))
         assertEquals("tags", facetParam("tag"))
@@ -783,5 +812,35 @@ class LogicTest {
         assertEquals("studio_ids", facetParam("studio"))
         // 认不出的一律当类型 —— 总比往 query 里放一个核心层不认识的键强
         assertEquals("genres", facetParam("没这一档"))
+    }
+
+    @Test fun `mpv轨道空title与空lang必须回落不显示黑行`() {
+        fun parse(json: String, prefix: String) =
+            parseMpvTrackOption(Json.parseToJsonElement(json) as kotlinx.serialization.json.JsonObject, prefix)
+
+        assertEquals(
+            Triple("1", "AAC", "音轨 1"),
+            parse("""{"id":"1","kind":"audio","title":"","lang":"","codec":"aac","external":false}""", "音轨"),
+        )
+        assertEquals(
+            Triple("2", "EAC3", "中文"),
+            parse("""{"id":"2","kind":"audio","title":"","lang":"chi","codec":"eac3","external":false}""", "音轨"),
+        )
+        assertEquals(
+            Triple("3", "PGS", "字幕 3"),
+            parse("""{"id":"3","kind":"sub","title":"","lang":"und","codec":"hdmv_pgs_subtitle","external":false}""", "字幕"),
+        )
+        assertEquals(
+            Triple("4", "中文 · ASS · 外挂", "简体中字"),
+            parse("""{"id":"4","kind":"sub","title":"简体中字","lang":"chi","codec":"ass","external":true}""", "字幕"),
+        )
+        assertEquals(
+            Triple("5", "SRT", "简体中文"),
+            parse("""{"id":"5","kind":"sub","title":"简体中文","lang":"chi","codec":"subrip","external":false}""", "字幕"),
+        )
+        assertEquals(
+            Triple("6", null, "音轨 6"),
+            parse("""{"id":"6","kind":"audio","title":"   ","lang":"","codec":""}""", "音轨"),
+        )
     }
 }

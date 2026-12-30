@@ -1390,11 +1390,28 @@ pub fn update_danmaku_bool(ctx: &AppCtx, key: String, val: bool) {
 }
 
 pub fn add_danmaku_source(ctx: &AppCtx, name: String, url: String) {
-    let u = url.trim().to_string();
-    if u.is_empty() {
+    let raw = url.trim();
+    if raw.is_empty() {
         ctx.toast("请输入弹幕源 API 地址", true);
         return;
     }
+    let u = if raw.contains("://") {
+        raw.to_string()
+    } else {
+        format!("https://{raw}")
+    };
+    let u_low = u.to_ascii_lowercase();
+    let is_official_host = u_low
+        .strip_prefix("https://")
+        .or_else(|| u_low.strip_prefix("http://"))
+        .unwrap_or("")
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        == "api.dandanplay.net";
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         let mut list = ctx
@@ -1408,8 +1425,12 @@ pub fn add_danmaku_source(ctx: &AppCtx, name: String, url: String) {
         } else {
             name.trim().to_string()
         };
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
         list.push(json!({
-            "id": format!("custom-{}", list.len() + 1),
+            "id": format!("custom-{ts}-{}", list.len() + 1),
             "name": n,
             "api_url": u,
             "official": false,
@@ -1419,7 +1440,21 @@ pub fn add_danmaku_source(ctx: &AppCtx, name: String, url: String) {
             .danmaku_set_danmaku_config(json!({ "sources": list }))
         {
             Ok(_) => {
-                ctx.toast("已添加弹幕源", false);
+                if is_official_host {
+                    let ready = ctx
+                        .core
+                        .danmaku_get_official_danmaku(json!({}))
+                        .ok()
+                        .and_then(|v| v.get("enabled").and_then(Value::as_bool))
+                        .unwrap_or(false);
+                    if ready {
+                        ctx.toast("已添加弹幕源（将复用上方弹弹play 官方签名凭据）", false);
+                    } else {
+                        ctx.toast("弹弹play 官方接口需在上方填写 AppId 与 AppSecret 才能鉴权生效", true);
+                    }
+                } else {
+                    ctx.toast("已添加弹幕源", false);
+                }
                 load(&ctx, &ctx.app_version);
             }
             Err(e) => ctx.toast(e.advice(), true),

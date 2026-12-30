@@ -56,6 +56,22 @@ pub fn official_source() -> (SourceConfig, bool) {
     )
 }
 
+fn is_official_dandan_url(url: &str) -> bool {
+    let u = url.trim().to_ascii_lowercase();
+    let host_part = u
+        .strip_prefix("https://")
+        .or_else(|| u.strip_prefix("http://"))
+        .unwrap_or(&u);
+    let host = host_part
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
+    host == "api.dandanplay.net"
+}
+
 fn all_sources(allow_official: bool) -> Vec<SourceConfig> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -65,13 +81,27 @@ fn all_sources(allow_official: bool) -> Vec<SourceConfig> {
         }
         out.push(s);
     };
+    let mut official_added = false;
     if allow_official {
         let (o, ok) = official_source();
         if ok {
+            official_added = true;
             add(o);
         }
     }
-    for s in load_sources() {
+    for mut s in load_sources() {
+        if !s.official && is_official_dandan_url(&s.api_url) && s.app_id.trim().is_empty() {
+            // 若官方源已在候选表中，跳过重复的无签名 api.dandanplay.net 条目；
+            // 若用户显式把 api.dandanplay.net 加进自定义源且已配置官方凭据，则复用签名凭据。
+            if official_added {
+                continue;
+            }
+            if let Some((id, sec)) = lp_secrets::dandan_creds() {
+                s.auth_type = AuthType::Signature;
+                s.app_id = id;
+                s.app_secret = sec;
+            }
+        }
         add(s);
     }
     out
@@ -606,5 +636,10 @@ mod tests {
         assert_eq!(imp.text_words, vec!["剧透"]);
         assert_eq!(imp.user_ids, vec!["u1"]);
         assert_eq!(imp.skipped_count, 1);
+
+        assert!(is_official_dandan_url("https://api.dandanplay.net"));
+        assert!(is_official_dandan_url("https://api.dandanplay.net/api/v2/"));
+        assert!(is_official_dandan_url("http://API.DANDANPLAY.NET:443/api/v2"));
+        assert!(!is_official_dandan_url("https://danmu.example.com/api/v2"));
     }
 }

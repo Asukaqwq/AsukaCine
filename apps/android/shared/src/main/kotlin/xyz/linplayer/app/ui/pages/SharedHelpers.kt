@@ -118,11 +118,13 @@ data class Stream(
     val range: String?, val isDefault: Boolean, val isExternal: Boolean,
 ) {
     val label: String
-        get() = title ?: display ?: listOfNotNull(langCn(lang), codec.uppercase()).joinToString(" ")
+        get() = title?.takeIf { it.isNotBlank() }
+            ?: display?.takeIf { it.isNotBlank() }
+            ?: listOfNotNull(langCn(lang), codec.uppercase().takeIf { it.isNotBlank() }).joinToString(" ")
 
     val langAndCodec: String
         get() = listOfNotNull(
-            langCn(lang) ?: lang,
+            langCn(lang) ?: lang?.takeIf { it.isNotBlank() },
             codec.uppercase().takeIf { it.isNotBlank() },
         ).joinToString(" / ")
 }
