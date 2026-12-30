@@ -12,7 +12,7 @@ $SdkDir = Join-Path $Root "sdk"
 $VsInc = Join-Path $Root "include"
 $FxInc = Join-Path $SdkDir "include"
 $FxDll = Join-Path $SdkDir "bin\x64\frayxel_gpu.dll"
-$RuntimePlugins = "D:\LinPlayer\userdata\components\interp\runtime-1\vs-plugins"
+$RuntimePlugins = "D:\AsukaCine\userdata\components\interp\runtime-1\vs-plugins"
 
 if (-not (Test-Path $FxDll)) { throw "Missing $FxDll" }
 if (-not (Test-Path (Join-Path $VsInc "VapourSynth4.h"))) { throw "Missing VapourSynth4.h" }

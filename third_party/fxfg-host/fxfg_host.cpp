@@ -229,17 +229,33 @@ HostState g;
 
 bool loadEngineApi() {
     if (g.getApiFn) return true;
-    // RTLD_GLOBAL 不是必需的；先尝试已加载实例，再显式打开 libfxfg-android.so。
-    void *h = dlopen("libfxfg-android.so", RTLD_NOW | RTLD_NOLOAD);
-    if (!h) h = dlopen("libfxfg-android.so", RTLD_NOW);
+    // 优先加载官方 Frayxel Android Vulkan SDK (`libfrayxel_vk.so` v0.9.1)，兼容兜底旧库名 `libfxfg-android.so`。
+    const char *candidates[] = {"libfrayxel_vk.so", "libfxfg-android.so"};
+    void *h = nullptr;
+    const char *loadedName = nullptr;
+    for (const char *name : candidates) {
+        h = dlopen(name, RTLD_NOW | RTLD_NOLOAD);
+        if (!h) h = dlopen(name, RTLD_NOW);
+        if (h) {
+            loadedName = name;
+            break;
+        }
+    }
     if (!h) {
-        LOGE("dlopen libfxfg-android.so failed: %s", dlerror());
+        LOGE("dlopen libfrayxel_vk.so / libfxfg-android.so failed: %s", dlerror());
         return false;
     }
     auto fn = reinterpret_cast<FxRtGetApiVkFn>(dlsym(h, "fxGetRealtimeApiVulkan"));
     if (!fn) {
-        LOGE("dlsym fxGetRealtimeApiVulkan failed: %s", dlerror());
+        LOGE("dlsym fxGetRealtimeApiVulkan in %s failed: %s", loadedName, dlerror());
         return false;
+    }
+    if (auto verFn = reinterpret_cast<FxGetVersionFn>(dlsym(h, "fxGetVersion"))) {
+        uint32_t v = verFn();
+        LOGI("loaded %s (Frayxel SDK v%u.%u.%u)", loadedName, (v >> 24) & 0xFFu,
+             (v >> 16) & 0xFFu, v & 0xFFFFu);
+    } else {
+        LOGI("loaded %s", loadedName);
     }
     g.engineLib = h;
     g.getApiFn = fn;
@@ -1715,7 +1731,7 @@ void destroyContext() {
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_xyz_linplayer_app_ui_player_FxfgNativeHost_nativeVersion(JNIEnv *env, jobject) {
-    return env->NewStringUTF("lp-fxfg-host 1.0 (split-pool)");
+    return env->NewStringUTF("lp-fxfg-host 1.1 (split-pool, Frayxel 0.9.1)");
 }
 
 extern "C" JNIEXPORT jint JNICALL

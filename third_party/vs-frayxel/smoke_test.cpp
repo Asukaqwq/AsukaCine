@@ -295,8 +295,8 @@ static int run_vfr_case(
 }
 
 int main(int argc, char** argv) {
-    const std::wstring rt_dir = L"D:\\LinPlayer\\userdata\\components\\interp\\runtime-1";
-    std::string plugin_path = "D:\\LinPlayer\\userdata\\components\\interp\\runtime-1\\vs-plugins\\vsfrayxel.dll";
+    const std::wstring rt_dir = L"D:\\AsukaCine\\userdata\\components\\interp\\runtime-1";
+    std::string plugin_path = "D:\\AsukaCine\\userdata\\components\\interp\\runtime-1\\vs-plugins\\vsfrayxel.dll";
     int gpu = 0;
     if (argc >= 2) plugin_path = argv[1];
     if (argc >= 3) gpu = std::atoi(argv[2]);

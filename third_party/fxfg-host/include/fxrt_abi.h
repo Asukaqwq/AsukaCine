@@ -7,11 +7,13 @@
 extern "C" {
 #endif
 
-// 与 libfxfg-android.so 导出的 fxGetRealtimeApiVulkan(FXRT_ABI_V2, ...) 逐字节对齐的 C ABI。
-// 已对照 shiquc/Frayxel-Frame-Generation 的 native/frayxel_rt.h、frayxel_rt_vk.h
-// 及 libfxfg-android.so 反汇编（structSize == 0x68 == 104）核验。
+// 与官方 Frayxel Vulkan Android SDK (`libfrayxel_vk.so` v0.9.1) 导出的
+// fxGetRealtimeApiVulkan(FXRT_ABI_V2, ...) 逐字节对齐的 C ABI。
+// 已对照 shiquc/Frayxel-Frame-Generation 的 native/frayxel_rt.h、frayxel_rt_vk.h 核验。
 
 #define FXRT_ABI_V2 0x00020000u
+
+typedef uint32_t (*FxGetVersionFn)(void);
 
 enum {
     FX_MAX_FLOW_MULTIPLIER = 6,
@@ -36,8 +38,10 @@ enum {
     FXRT_FLOW = 0,
     FXRT_STANDARD = 0,
     FXRT_PERFORMANCE = 1,
+    FXRT_BALANCED = 2,
     FXRT_RESET_BEFORE = 1u,
     FXRT_CAP_FLOW = 1u,
+    FXRT_CAP_BALANCED = 128u,
     FXRT_HALF_FLOW = 1u,
     FXRT_WIDE_MOTION = 2u,
     FXRT_TIMING = 8u,

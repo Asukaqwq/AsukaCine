@@ -6,13 +6,13 @@ import android.view.Surface
 /**
  * 修复版 FXFG Vulkan 宿主库 `liblp-fxfg-host.so` 的 JNI 桥接。
  *
- * 独立于预编译 `libfxfg-android.so` 的 `com.lsfg.android.session.NativeBridge`，
- * 避免符号冲突；运行时由宿主库 dlopen `libfxfg-android.so` 并调用其导出的
- * `fxGetRealtimeApiVulkan(FXRT_ABI_V2, ...)`。
+ * 运行时预加载官方 Frayxel Android Vulkan SDK (`libfrayxel_vk.so` v0.9.1)，
+ * 由宿主库 dlopen 并调用其导出的 `fxGetRealtimeApiVulkan(FXRT_ABI_V2, ...)`。
  */
 object FxfgNativeHost {
     val isLoaded: Boolean = runCatching {
-        System.loadLibrary("fxfg-android")
+        runCatching { System.loadLibrary("frayxel_vk") }
+            .onFailure { System.loadLibrary("fxfg-android") }
         System.loadLibrary("lp-fxfg-host")
         nativeVersion()
     }.isSuccess
