@@ -85,7 +85,15 @@ export component HomePage inherits Rectangle {
     private property <float> hero-fade: 1.0 - root.hero-inv * root.hero-inv * root.hero-inv;
     private property <float> hero-text-t: clamp((root.hero-p - 0.18) / 0.82, 0.0, 1.0);
     private property <float> hero-text-ease: 1.0 - (1.0 - root.hero-text-t) * (1.0 - root.hero-text-t);
-    private property <length> hero-h: round(clamp(root.height * 0.60, 486px, 576px) / 1px) * 1px;
+    // 首屏精准预留「继续观看」一行（~290px）与底缘呼吸留白，让首屏完整呈现「推荐舞台 + 继续观看」两部分
+    private property <length> hero-h: round(
+        (root.resume-items.length > 0
+            ? clamp(root.height - 300px, 500px, 780px)
+            : clamp(root.height * 0.64, 500px, 700px)) / 1px
+    ) * 1px;
+    // 左文右画：按 16:9 原图比例靠右铺开（占舞台宽 62%~80%），宽屏下近 1:1 完整展现剧照主体、避免 cover 过度放大裁底
+    private property <length> hero-media-w: round(clamp(root.hero-h * 1.778, root.width * 0.62, root.width * 0.80) / 1px) * 1px;
+    private property <length> hero-media-x: max(0px, root.width - root.hero-media-w);
     // 随当前推荐影片封面主色实时浸润整页氛围（与 Hero 底部 0.000 色差无缝融底）
     private property <color> stage-solid: root.hero.has-backdrop ? root.anim-hero-tone.with-alpha(1.0) : Theme.canvas-bg.with-alpha(1.0);
     private property <color> stage-mid: root.hero.has-backdrop ? root.anim-hero-tone-mid.with-alpha(1.0) : Theme.canvas-bg.with-alpha(1.0);
@@ -197,50 +205,55 @@ export component HomePage inherits Rectangle {
             width: root.width;
             spacing: 0px;
 
-            // ── Infuse 风格固定比例满幅焦点舞台（严格 56% 视口高 · 零断层融底 · 左文右画） ──
+            // ── Apple TV / Infuse 宽屏左文右画焦点舞台（右侧完整 16:9 剧照 + 左缘/底缘丝滑羽化融底） ──
             hero-stage := Rectangle {
                 width: 100%;
                 height: root.hero-h;
                 clip: true;
-                background: root.stage-solid;
+                background: root.hero.has-backdrop ? root.anim-hero-dark : root.stage-solid;
 
                 // 底层保留旧轮播剧照用于丝滑交叉淡入（底部预留 4px 彻底杜绝 1px 透图断层）
                 if root.hero-animating && root.prev-hero.has-backdrop: Image {
                     source: root.prev-hero.backdrop;
-                    x: 0;
+                    x: root.hero-media-x;
                     y: 0;
-                    width: 100%;
+                    width: root.hero-media-w;
                     height: max(0px, parent.height - 4px);
                     image-fit: cover;
-                    horizontal-alignment: right;
-                    vertical-alignment: top;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
                 }
 
-                // 当前推荐剧照（底部预留 4px 绝不透底边）
+                // 当前推荐剧照（按 16:9 靠右铺开，底部预留 4px 绝不透底边）
                 if root.hero.has-backdrop: Image {
                     source: root.hero.backdrop;
-                    x: 0;
+                    x: root.hero-media-x;
                     y: 0;
-                    width: 100%;
+                    width: root.hero-media-w;
                     height: max(0px, parent.height - 4px);
                     image-fit: cover;
-                    horizontal-alignment: right;
-                    vertical-alignment: top;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
                     opacity: root.hero-animating ? root.hero-fade : 1.0;
                 }
 
-                // 左侧动态氛围护读暗角（取当前推荐影片主色，右半边 55%+ 原画完全通透无遮挡）
-                Rectangle {
-                    x: 0;
+                // 左侧剧照接缝羽化过渡（从纯氛围暗底无缝消融进右侧 16:9 剧照，零竖直硬边）
+                if root.hero.has-backdrop: Rectangle {
+                    x: max(0px, root.hero-media-x - 2px);
                     y: 0;
-                    width: min(parent.width, root.sidebar-inset + max(0px, parent.width - root.sidebar-inset) * 0.62);
+                    width: min(parent.width - max(0px, root.hero-media-x - 2px), max(240px, root.hero-media-w * 0.36));
                     height: parent.height;
-                    background: Theme.dark
-                        ? @linear-gradient(90deg, root.stage-solid 0%, root.stage-solid.with-alpha(0.86) 36%, root.stage-solid.with-alpha(0.34) 70%, root.stage-solid.with-alpha(0.0) 100%)
-                        : @linear-gradient(90deg, root.anim-hero-dark.with-alpha(0.90) 0%, root.anim-hero-dark.with-alpha(0.68) 34%, root.anim-hero-dark.with-alpha(0.24) 68%, root.anim-hero-dark.with-alpha(0.0) 100%);
+                    background: @linear-gradient(
+                        90deg,
+                        root.anim-hero-dark 0%,
+                        root.anim-hero-dark.with-alpha(0.92) 18%,
+                        root.anim-hero-dark.with-alpha(0.58) 44%,
+                        root.anim-hero-dark.with-alpha(0.18) 74%,
+                        root.anim-hero-dark.with-alpha(0.0) 100%
+                    );
                 }
 
-                // 纵向底部融底（90% 起 100% 到达完全不透明 stage-solid，与下方画布像素零色差）
+                // 顶部轻压暗 + 底部下移融底（72% 前原画通透无遮挡，96% 到达 100% stage-solid 与下方画布零色差）
                 Rectangle {
                     x: 0;
                     y: 0;
@@ -248,20 +261,21 @@ export component HomePage inherits Rectangle {
                     height: parent.height;
                     background: @linear-gradient(
                         180deg,
-                        #00000010 0%,
-                        #00000000 42%,
-                        root.stage-solid.with-alpha(0.42) 68%,
-                        root.stage-solid.with-alpha(0.92) 84%,
-                        root.stage-solid 91%,
+                        #0000001A 0%,
+                        #00000000 18%,
+                        #00000000 72%,
+                        root.stage-solid.with-alpha(0.38) 82%,
+                        root.stage-solid.with-alpha(0.86) 91%,
+                        root.stage-solid 96%,
                         root.stage-solid 100%
                     );
                 }
 
-                // 左下 Infuse 极简信息块（48px 严格对齐下方书架，层次宽松不拥挤）
+                // 左侧信息块（48px 严格对齐下方书架，稳定落在左侧氛围暗区之上）
                 VerticalLayout {
                     x: root.sidebar-inset + 48px;
-                    y: parent.height - self.preferred-height - 44px + (root.hero-animating ? (1.0 - root.hero-text-ease) * 14px : 0px);
-                    width: min(500px, max(280px, parent.width - root.sidebar-inset - 260px));
+                    y: parent.height - self.preferred-height - 54px + (root.hero-animating ? (1.0 - root.hero-text-ease) * 14px : 0px);
+                    width: min(460px, max(280px, parent.width - root.sidebar-inset - 260px));
                     height: self.preferred-height;
                     spacing: 11px;
                     opacity: root.hero-animating ? root.hero-text-ease : 1.0;
