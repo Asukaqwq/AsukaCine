@@ -295,17 +295,34 @@ fn slice_episode_page(
     (safe_page, total, slice_gen, prefilled, missing)
 }
 
+fn episode_focus_index(prefilled: &[(EpisodeDto, Option<images::DecodedImage>)]) -> i32 {
+    prefilled
+        .iter()
+        .position(|(e, _)| e.current)
+        .map(|i| i as i32)
+        .unwrap_or(-1)
+}
+
+fn trigger_episode_focus(ui: &crate::MainWindow, focus_idx: i32) {
+    ui.set_detail_ep_focus_idx(focus_idx);
+    if focus_idx >= 0 {
+        ui.set_detail_ep_focus_seq(ui.get_detail_ep_focus_seq().wrapping_add(1));
+    }
+}
+
 /// 切换详情页分集分页（Rust 侧真切片：只向 Slint 推送当前页 ≤25 集并按页懒加载缩略图）。
 pub fn select_episode_page(ctx: &AppCtx, page: i32) {
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         let (safe_page, total, slice_gen, prefilled, missing) = slice_episode_page(&ctx, page);
+        let focus_idx = episode_focus_index(&prefilled);
         let ui_weak = ctx.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_detail_episodes(build_prefilled_episodes(prefilled));
                 ui.set_detail_episodes_total(total as i32);
                 ui.set_detail_ep_page(safe_page);
+                ui.set_detail_ep_focus_idx(focus_idx);
             }
         });
         if !missing.is_empty() {
@@ -645,6 +662,7 @@ fn open_internal(
             )));
             ui.set_detail_episodes_total(0);
             ui.set_detail_ep_page(0);
+            ui.set_detail_ep_focus_idx(-1);
             ui.set_detail_cast(ModelRc::from(Rc::new(VecModel::<PersonItemData>::default())));
             ui.set_detail_similar(to_slint_model(Vec::new()));
             ui.set_detail_collection_movies(to_slint_model(Vec::new()));
@@ -1020,9 +1038,11 @@ fn open_internal(
                     ui.set_detail_has_logo(true);
                 }
                 if !prefilled_parts.is_empty() {
+                    let focus_idx = episode_focus_index(&prefilled_parts);
                     ui.set_detail_episodes(build_prefilled_episodes(prefilled_parts));
                     ui.set_detail_episodes_total(parts_total as i32);
                     ui.set_detail_ep_page(parts_page);
+                    trigger_episode_focus(&ui, focus_idx);
                 }
                 ui.set_detail_cast(build_prefilled_people(prefilled_people));
                 ui.set_detail_loading(false);
@@ -1352,6 +1372,7 @@ fn open_internal(
                         .load(std::sync::atomic::Ordering::SeqCst);
                     let (safe_page, total, slice_gen, prefilled, missing) =
                         slice_episode_page(&ctx_bg_ep, cur_page);
+                    let focus_idx = episode_focus_index(&prefilled);
                     let ui_w = ctx_bg_ep.ui.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ui_w.upgrade() {
@@ -1362,6 +1383,7 @@ fn open_internal(
                                 ui.set_detail_episodes(build_prefilled_episodes(prefilled));
                                 ui.set_detail_episodes_total(total as i32);
                                 ui.set_detail_ep_page(safe_page);
+                                ui.set_detail_ep_focus_idx(focus_idx);
                                 if let Some((tid, cta, sub, prog)) = bg_target {
                                     ui.set_detail_play_target_id(tid.into());
                                     ui.set_detail_play_cta(cta.into());
@@ -1392,6 +1414,7 @@ fn open_internal(
             store_detail_episodes(&ctx, ep_dtos, ep_urls);
             let (safe_page, total_eps, slice_gen, prefilled_eps, missing_ep_urls) =
                 slice_episode_page(&ctx, cur_ep_page);
+            let focus_idx = episode_focus_index(&prefilled_eps);
 
             let ui_weak = ctx.ui.clone();
             let want_series = effective_item_id.clone();
@@ -1401,6 +1424,7 @@ fn open_internal(
                         ui.set_detail_episodes(build_prefilled_episodes(prefilled_eps));
                         ui.set_detail_episodes_total(total_eps as i32);
                         ui.set_detail_ep_page(safe_page);
+                        trigger_episode_focus(&ui, focus_idx);
                         if let Some((tid, cta, sub, prog)) = play_target {
                             ui.set_detail_play_target_id(tid.into());
                             ui.set_detail_play_cta(cta.into());
@@ -1562,6 +1586,7 @@ pub fn select_episode(ctx: &AppCtx, ep_id: String) {
                         next_cta =
                             format_episode_cta(row.index_label.as_str(), row.progress, row.played);
                         ui.set_detail_is_played(row.played);
+                        ui.set_detail_ep_focus_idx(i as i32);
                     }
                 }
             }
@@ -1636,6 +1661,7 @@ pub fn load_season_episodes(ctx: &AppCtx, season_id: String) {
         store_detail_episodes(&ctx, ep_dtos, ep_urls);
         let (safe_page, total_eps, slice_gen, prefilled_eps, missing_ep_urls) =
             slice_episode_page(&ctx, cur_ep_page);
+        let focus_idx = episode_focus_index(&prefilled_eps);
         if SEASON_LOAD_SEQ.load(Ordering::SeqCst) != seq
             || super::active_detail_season() != season_id
         {
@@ -1650,6 +1676,7 @@ pub fn load_season_episodes(ctx: &AppCtx, season_id: String) {
                     ui.set_detail_episodes(build_prefilled_episodes(prefilled_eps));
                     ui.set_detail_episodes_total(total_eps as i32);
                     ui.set_detail_ep_page(safe_page);
+                    trigger_episode_focus(&ui, focus_idx);
                     if let Some((tid, cta, sub, prog)) = play_target {
                         ui.set_detail_play_target_id(tid.into());
                         ui.set_detail_play_cta(cta.into());
@@ -3202,9 +3229,11 @@ pub fn apply_playback_ui_patch(ui: &crate::MainWindow, ctx: &AppCtx, patch: Play
                 .iter()
                 .find(|(e, _)| e.id == target_id)
                 .map(|(e, _)| e.played);
+            let focus_idx = episode_focus_index(&prefilled);
             ui.set_detail_episodes(build_prefilled_episodes(prefilled));
             ui.set_detail_episodes_total(total as i32);
             ui.set_detail_ep_page(safe_page);
+            trigger_episode_focus(ui, focus_idx);
             ui.set_detail_play_target_id(target_id.into());
             ui.set_detail_play_cta(cta.into());
             ui.set_detail_play_sub(sub.into());
@@ -3300,6 +3329,7 @@ pub fn reconcile_current_after_playback(ctx: &AppCtx, focus_ep_hint: Option<Stri
                 store_detail_episodes(&ctx_bg, ep_dtos, ep_urls);
                 let (safe_page, total, slice_gen, prefilled, missing) =
                     slice_episode_page(&ctx_bg, cur_ep_page);
+                let focus_idx = episode_focus_index(&prefilled);
 
                 let ui_w = ctx_bg.ui.clone();
                 let want_item = item_id.clone();
@@ -3314,6 +3344,7 @@ pub fn reconcile_current_after_playback(ctx: &AppCtx, focus_ep_hint: Option<Stri
                             ui.set_detail_episodes(build_prefilled_episodes(prefilled));
                             ui.set_detail_episodes_total(total as i32);
                             ui.set_detail_ep_page(safe_page);
+                            trigger_episode_focus(&ui, focus_idx);
                             if let Some((tid, cta, sub, prog)) = play_target {
                                 ui.set_detail_play_target_id(tid.into());
                                 ui.set_detail_play_cta(cta.into());
