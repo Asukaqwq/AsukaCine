@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v2.2.1-E63946?style=flat" alt="Version">
+  <img src="https://img.shields.io/badge/Version-v2.2.2-E63946?style=flat" alt="Version">
   <img src="https://img.shields.io/badge/Core-Pure%20Rust-DEA584?style=flat" alt="Pure Rust Core">
   <img src="https://img.shields.io/badge/Windows-x64%20Native-0078D4?style=flat" alt="Windows">
   <img src="https://img.shields.io/badge/Android-arm64--v8a-3DDC84?style=flat" alt="Android">
@@ -33,7 +33,7 @@
 - **Windows 端单进程直连**：`lp-ffi` 以 `rlib` 直接静态链接进 `AsukaCine.exe`，移除 `lpcore.dll` 动态库与跨 C ABI 字符串编解码开销；绿色包仅含 `AsukaCine.exe`、`libmpv-2.dll` 与随附 Frayxel v0.9.1 `vs-plugins/`（运行期自动增量同步，不触碰 `userdata/`）。
 - **双端精简瘦身**：移除未使用的插件子系统与冗余旧页面模块，清理无用依赖，显著缩减 Android 安装包体积。
 - **无缝兼容 v1.x 用户数据**：完整兼容旧版 Go 核心生成的 `userdata/config.json`（含历史 `null` 字段与损坏保护）及 L2 磁盘封面缓存命名规则，覆盖升级或导入 `.lpbak` 备份后自动同步代理白名单、无须重登或重下封面。
-- **跨平台连接与播放稳定性增强**：规范编码含非 ASCII 字符（如中文设备名）的 Emby HTTP 认证头，增强 NAS 媒体服 JSON 空字段容错，并支持独立播放窗错误状态回传主界面提示；**v2.1.0** 修复 Android 端 mpv 音轨/字幕空标题黑行、60–120Hz 弹幕 4Hz 锯齿卡顿、外挂非 UTF-8 字幕中文乱码与 Windows 独立播放窗弹弹play 凭据加载；**v2.2.0** 进一步内置**极空间（极影视）原生 8021 满血兼容层**（免 NAS Docker 代理，原生支持独立「合集」库、库内自动折叠合集、顺序追剧剩余集数与单集假绿勾清理、同库相似推荐、全库计数与类型筛选兜底）、双端升级 **Frayxel v0.9.1** 实时帧生成引擎，并优化桌面端首页 16:9 左文右画推荐舞台与剧集详情页选集自动定位；**v2.2.1** 开展全栈深度代码审计与性能优化，消除 mpv/HWND/FXFG 退出竞态与 HLS 大分片 OOM 风险，落地配置原子更新、O(1) 惰性 LRU 缓存、Windows 退播/退出 UI 去阻塞与 60Hz 弹幕稳定槽位池、桌面长列表视口虚拟化以及 Android 冷启动去 I/O 与 TV 60fps 渲染优化。
+- **跨平台连接与播放稳定性增强**：规范编码含非 ASCII 字符（如中文设备名）的 Emby HTTP 认证头，增强 NAS 媒体服 JSON 空字段容错，并支持独立播放窗错误状态回传主界面提示；**v2.1.0** 修复 Android 端 mpv 音轨/字幕空标题黑行、60–120Hz 弹幕 4Hz 锯齿卡顿、外挂非 UTF-8 字幕中文乱码与 Windows 独立播放窗弹弹play 凭据加载；**v2.2.0** 进一步内置**极空间（极影视）原生 8021 满血兼容层**（免 NAS Docker 代理，原生支持独立「合集」库、库内自动折叠合集、顺序追剧剩余集数与单集假绿勾清理、同库相似推荐、全库计数与类型筛选兜底）、双端升级 **Frayxel v0.9.1** 实时帧生成引擎，并优化桌面端首页 16:9 左文右画推荐舞台与剧集详情页选集自动定位；**v2.2.1** 开展全栈深度代码审计与性能优化，消除 mpv/HWND/FXFG 退出竞态与 HLS 大分片 OOM 风险，落地配置原子更新、O(1) 惰性 LRU 缓存、Windows 退播/退出 UI 去阻塞与 60Hz 弹幕稳定槽位池、桌面长列表视口虚拟化以及 Android 冷启动去 I/O 与 TV 60fps 渲染优化；**v2.2.2** 增强 Emby 收藏/已看写请求标准认证头与服务端错误摘要透出，升级检查更新抗 GitHub 403 限流回退与 64 位手机/TV 资产精准匹配，三端支持修改服务器地址，Android 补齐线路增改删与手机端服务器排序。
 
 ---
 
@@ -98,7 +98,7 @@ TMDB 与 MDBList 等第三方元数据/评分 API Key 可直接在应用「设�
 
 ```powershell
 # 全量构建无内置凭据的纯净双端发布包（Windows + Android）
-$env:LP_VERSION = "2.2.1"
+$env:LP_VERSION = "2.2.2"
 powershell -ExecutionPolicy Bypass -File .\scripts\build-local.ps1 -Target all -Public
 
 # 仅构建 Windows 界面（进程内含纯 Rust 核心）并运行单元测试

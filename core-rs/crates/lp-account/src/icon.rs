@@ -268,6 +268,21 @@ pub fn icon_clear(server_id: &str) {
     let _ = fs::remove_file(icon_path(server_id));
 }
 
+/// 修改服务器地址（主键变化）时迁移本地已缓存/自定义图标文件，避免换域名后图标丢失。
+pub fn icon_rename(old_server_id: &str, new_server_id: &str) {
+    clear_icon_failed(old_server_id);
+    clear_icon_failed(new_server_id);
+    let src = icon_path(old_server_id);
+    let dst = icon_path(new_server_id);
+    if src == dst || !src.is_file() {
+        return;
+    }
+    let _ = fs::create_dir_all(icon_dir());
+    if fs::rename(&src, &dst).is_err() && fs::copy(&src, &dst).is_ok() {
+        let _ = fs::remove_file(&src);
+    }
+}
+
 pub(crate) fn register_icon_commands() {
     lp_bus::register("account.icon", |ctx, _seq, a| {
         let id = crate::str_arg(&a, "server_id");

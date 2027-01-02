@@ -836,7 +836,7 @@ export component MainWindow inherits Window {
     callback remove-server(string);
     callback move-server(int, int);
     callback probe-accounts();
-    callback save-edit-server(string, string, string, string, string, bool);
+    callback save-edit-server(string, string, string, string, string, string, bool);
     callback pick-server-icon(string);
     callback clear-server-icon(string);
     callback open-server-lines(string);
@@ -1437,7 +1437,7 @@ export component MainWindow inherits Window {
                 remove-server(id) => { root.remove-server(id); }
                 move-server(from, d) => { root.move-server(from, d); }
                 probe-accounts => { root.probe-accounts(); }
-                save-edit-server(sid, n, u, p, rm, tls) => { root.save-edit-server(sid, n, u, p, rm, tls); }
+                save-edit-server(sid, url, n, u, p, rm, tls) => { root.save-edit-server(sid, url, n, u, p, rm, tls); }
                 pick-server-icon(sid) => { root.pick-server-icon(sid); }
                 clear-server-icon(sid) => { root.clear-server-icon(sid); }
                 open-lines(sid) => { root.open-server-lines(sid); }

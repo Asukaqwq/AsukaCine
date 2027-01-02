@@ -133,6 +133,16 @@ impl EmbyClient {
         )
     }
 
+    pub fn auth_header_with_token(&self, device_id: &str, token: &str) -> String {
+        let base = self.auth_header(device_id);
+        let tok = lp_httpx::encode_header_param(token, "");
+        if tok.is_empty() {
+            base
+        } else {
+            format!(r#"{base}, Token="{tok}""#)
+        }
+    }
+
     pub(crate) fn send_request(
         &self,
         method: Method,
@@ -156,6 +166,7 @@ impl EmbyClient {
 
         lp_httpx::runtime().block_on(async move {
             let _permit = acquire_gate(&srv_s).await?;
+            let needs_empty_len = matches!(method, Method::POST | Method::PUT);
             let mut req = client.request(method, &url_s).timeout(timeout).header("User-Agent", ua);
             if let Some(t) = tok_s {
                 if !t.is_empty() {
@@ -167,6 +178,8 @@ impl EmbyClient {
             }
             if let Some(b) = json_body {
                 req = req.header("Content-Type", "application/json").body(b);
+            } else if needs_empty_len {
+                req = req.header("Content-Length", "0");
             }
             let resp = req
                 .send()
@@ -327,16 +340,28 @@ impl EmbyClient {
 
     fn toggle(&self, s: &Session, url: &str, on: bool) -> Result<(), EmbyError> {
         let method = if on { Method::POST } else { Method::DELETE };
-        let (status, _) = self.send_request(
+        let auth = self.auth_header_with_token(&s.device_id, &s.token);
+        let (status, body) = self.send_request(
             method,
             url,
             &s.server,
             Some(&s.token),
-            None,
+            Some(&auth),
             None,
             Duration::from_secs(15),
         )?;
         if !(200..300).contains(&status) {
+            if let Some(detail) = summarize_error_body(&body) {
+                lp_bus::logf(
+                    "warn",
+                    &format!("emby toggle HTTP {status} ({url}): {detail}"),
+                );
+                return Err(EmbyError::status_msg(
+                    status,
+                    "请求",
+                    format!("请求失败:服务器返回 HTTP {status}（{detail}）"),
+                ));
+            }
             return Err(EmbyError::status_err(status, "请求"));
         }
         Ok(())
@@ -430,6 +455,7 @@ impl EmbyClient {
     fn post_plain(&self, s: &Session, url: &str) -> Result<(), EmbyError> {
         let client = lp_httpx::client_for_url(lp_httpx::Lane::Emby, url);
         let ua = self.ua();
+        let auth = self.auth_header_with_token(&s.device_id, &s.token);
         let u = url.to_string();
         let srv = s.server.clone();
         let tok = s.token.clone();
@@ -439,6 +465,7 @@ impl EmbyClient {
                 .post(&u)
                 .timeout(Duration::from_secs(20))
                 .header("X-Emby-Token", tok)
+                .header("X-Emby-Authorization", auth)
                 .header("Content-Length", "0")
                 .header("User-Agent", ua)
                 .send()
@@ -456,10 +483,19 @@ impl EmbyClient {
                 return Err(rate_limit_err(&srv, &ra));
             }
             lp_httpx::cooldown::reset_cooldown_streak(&srv);
+            let body = resp.bytes().await.unwrap_or_default();
             if status == 403 {
                 return Err(EmbyError::Forbidden("服务器拒绝了这次操作(HTTP 403)".into()));
             }
             if !(200..300).contains(&status) {
+                if let Some(detail) = summarize_error_body(&body) {
+                    lp_bus::logf("warn", &format!("emby post HTTP {status} ({u}): {detail}"));
+                    return Err(EmbyError::status_msg(
+                        status,
+                        "请求",
+                        format!("请求失败:服务器返回 HTTP {status}（{detail}）"),
+                    ));
+                }
                 return Err(EmbyError::status_err(status, "请求"));
             }
             Ok(())
@@ -563,4 +599,110 @@ pub(crate) fn filter_blocked(items: Vec<Item>) -> Vec<Item> {
         .into_iter()
         .filter(|it| !lp_blocklist::is_blocked(it))
         .collect()
+}
+
+/// 从服务端非 2xx 响应体中提取精简纯文本错误摘要（避免大段 HTML 撑爆 Toast，且按字符安全截断）。
+pub(crate) fn summarize_error_body(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let extracted: String = if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        let from_field = ["Message", "message", "error", "detail", "Error", "Detail"]
+            .iter()
+            .find_map(|k| {
+                v.get(*k).and_then(|val| {
+                    val.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .or_else(|| {
+                            val.get("message")
+                                .or_else(|| val.get("Message"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string)
+                        })
+                })
+            });
+        from_field.unwrap_or_else(|| trimmed.to_string())
+    } else if trimmed.contains('<') && trimmed.contains('>') {
+        let low = trimmed.to_ascii_lowercase();
+        if let (Some(a), Some(b)) = (low.find("<title>"), low.find("</title>")) {
+            let start = a + "<title>".len();
+            if b > start {
+                trimmed[start..b].trim().to_string()
+            } else {
+                String::new()
+            }
+        } else {
+            // 剥离简单标签
+            let mut out = String::new();
+            let mut in_tag = false;
+            for ch in trimmed.chars() {
+                match ch {
+                    '<' => in_tag = true,
+                    '>' => {
+                        in_tag = false;
+                        out.push(' ');
+                    }
+                    _ if !in_tag => out.push(ch),
+                    _ => {}
+                }
+            }
+            out
+        }
+    } else {
+        trimmed.to_string()
+    };
+
+    let collapsed = extracted.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let truncated: String = collapsed.chars().take(120).collect();
+    if collapsed.chars().count() > 120 {
+        Some(format!("{truncated}…"))
+    } else {
+        Some(truncated)
+    }
+}
+
+#[cfg(test)]
+mod client_tests {
+    use super::*;
+
+    #[test]
+    fn auth_header_with_token_appends_encoded_token() {
+        let c = EmbyClient::new("2.2.1");
+        let hdr = c.auth_header_with_token("dev-1", "tok_abc");
+        assert!(hdr.contains(r#"Client="LinPlayer""#));
+        assert!(hdr.contains(r#"DeviceId="dev-1""#));
+        assert!(hdr.contains(r#"Token="tok_abc""#));
+        let no_tok = c.auth_header_with_token("dev-1", "");
+        assert!(!no_tok.contains("Token="));
+    }
+
+    #[test]
+    fn summarize_error_body_handles_json_html_and_unicode() {
+        let j = br#"{"Message":"Object reference not set to an instance of an object."}"#;
+        assert_eq!(
+            summarize_error_body(j).as_deref(),
+            Some("Object reference not set to an instance of an object.")
+        );
+        let html = b"<html><head><title>500 Internal Server Error</title></head><body>oops</body></html>";
+        assert_eq!(
+            summarize_error_body(html).as_deref(),
+            Some("500 Internal Server Error")
+        );
+        let long_cn = "错误详情".repeat(50);
+        let s = summarize_error_body(long_cn.as_bytes()).unwrap();
+        assert!(s.ends_with('…'));
+        assert_eq!(s.chars().count(), 121);
+    }
 }

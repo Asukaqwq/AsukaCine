@@ -834,7 +834,7 @@ private fun AboutGroup(overlay: Overlay) {
             if (checking) return@PanelItem
             checking = true
             scope.launch {
-                runCatching { app.call("system.checkUpdate") }.onSuccess { r ->
+                runCatching { app.call("system.checkUpdate", args("tv" to true)) }.onSuccess { r ->
                     val o = r.obj()
                     if (o.bool("has_update")) o?.get("update").obj()?.let { u -> overlay.open { UpdateDialog(u) { overlay.close() } } }
                     else app.toast("已经是最新版本(${o.str("current") ?: ""})", ToastKind.Ok)

@@ -1,10 +1,12 @@
 //! 应用内更新检查、下载与就地安全覆盖（对齐 core/system/update.go & update_install.go）。
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -152,7 +154,7 @@ pub struct InstallResult {
     pub file: String,
 }
 
-fn asset_keyword_sets_for(os: &str, arch: &str) -> Vec<Vec<&'static str>> {
+fn asset_keyword_sets_for(os: &str, arch: &str, is_tv: bool) -> Vec<Vec<&'static str>> {
     match os {
         "windows" => vec![vec!["windows", "native", ".zip"], vec!["windows", ".zip"]],
         "android" => {
@@ -162,8 +164,8 @@ fn asset_keyword_sets_for(os: &str, arch: &str) -> Vec<Vec<&'static str>> {
                 "amd64" => "x86_64",
                 _ => "arm64",
             };
-            if arch == "arm" {
-                vec![vec![".apk", "-tv-", abi]]
+            if is_tv || arch == "arm" {
+                vec![vec![".apk", "-tv-", abi], vec![".apk", "tv", abi]]
             } else {
                 vec![vec![".apk", abi]]
             }
@@ -172,10 +174,15 @@ fn asset_keyword_sets_for(os: &str, arch: &str) -> Vec<Vec<&'static str>> {
     }
 }
 
-fn pick_asset(assets: &[ReleaseAsset], sets: &[Vec<&str>]) -> Option<usize> {
-    for kws in sets {
+fn pick_asset_for(assets: &[ReleaseAsset], os: &str, arch: &str, is_tv: bool) -> Option<usize> {
+    let sets = asset_keyword_sets_for(os, arch, is_tv);
+    let reject_tv = os == "android" && !is_tv && arch != "arm";
+    for kws in &sets {
         for (i, a) in assets.iter().enumerate() {
             let low = a.name.to_ascii_lowercase();
+            if reject_tv && (low.contains("-tv-") || low.contains("_tv_")) {
+                continue;
+            }
             if kws.iter().all(|k| low.contains(k)) {
                 return Some(i);
             }
@@ -222,19 +229,231 @@ fn proxied(raw: &str) -> String {
     }
 }
 
+struct ApiCacheEntry {
+    etag: String,
+    body: Vec<u8>,
+    fetched_at: Instant,
+}
+
+static API_CACHE: OnceLock<Mutex<HashMap<String, ApiCacheEntry>>> = OnceLock::new();
+const API_CACHE_FRESH: Duration = Duration::from_secs(45);
+
+fn api_cache() -> &'static Mutex<HashMap<String, ApiCacheEntry>> {
+    API_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn has_custom_api_override() -> bool {
+    std::env::var("LP_UPDATE_API")
+        .ok()
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn is_rate_limited(status: u16, body: &[u8]) -> bool {
+    if status == 429 {
+        return true;
+    }
+    if status != 403 {
+        return false;
+    }
+    let low = String::from_utf8_lossy(body).to_ascii_lowercase();
+    low.contains("rate limit") || low.contains("secondary rate")
+}
+
+fn looks_like_json(body: &[u8]) -> bool {
+    body.iter()
+        .copied()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|b| b == b'{' || b == b'[')
+}
+
+fn fetch_raw_blocking(
+    url: &str,
+    accept: &str,
+    if_none_match: Option<&str>,
+    timeout_secs: u64,
+) -> Result<(u16, Option<String>, Vec<u8>), String> {
+    let client = lp_httpx::client_for_url(lp_httpx::Lane::Api, url);
+    let url_owned = url.to_string();
+    let accept_owned = accept.to_string();
+    let inm_owned = if_none_match.map(ToString::to_string);
+    lp_httpx::runtime().block_on(async move {
+        let mut req = client
+            .get(&url_owned)
+            .timeout(Duration::from_secs(timeout_secs))
+            .header("Accept", accept_owned);
+        if let Some(etag) = inm_owned.filter(|s| !s.is_empty()) {
+            req = req.header("If-None-Match", etag);
+        }
+        let resp = req.send().await.map_err(|e| e.to_string())?;
+        let status = resp.status().as_u16();
+        let etag = resp
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string);
+        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        Ok((status, etag, bytes.to_vec()))
+    })
+}
+
+fn fetch_github_api_json(api_url: &str) -> Result<Vec<u8>, String> {
+    let cached_entry = {
+        let g = api_cache().lock().unwrap_or_else(|e| e.into_inner());
+        g.get(api_url).map(|e| (e.etag.clone(), e.body.clone(), e.fetched_at))
+    };
+    if let Some((_, ref body, fetched_at)) = cached_entry {
+        if fetched_at.elapsed() < API_CACHE_FRESH {
+            return Ok(body.clone());
+        }
+    }
+
+    let primary = proxied(api_url);
+    let mut candidates: Vec<String> = vec![primary.clone()];
+    if !has_custom_api_override() {
+        if primary != api_url {
+            candidates.push(api_url.to_string());
+        }
+        for &proxy in GITHUB_PROXIES {
+            let u = format!("{}/{api_url}", proxy.trim_end_matches('/'));
+            if !candidates.contains(&u) {
+                candidates.push(u);
+            }
+        }
+    }
+
+    let mut saw_rate_limit = false;
+    let mut last_err = String::new();
+    for (idx, cand) in candidates.iter().enumerate() {
+        let inm = if idx == 0 {
+            cached_entry.as_ref().map(|(e, _, _)| e.as_str())
+        } else {
+            None
+        };
+        let timeout_secs = if idx == 0 { 12 } else { 8 };
+        match fetch_raw_blocking(cand, "application/vnd.github+json", inm, timeout_secs) {
+            Ok((304, _, _)) => {
+                if let Some((etag, body, _)) = cached_entry.clone() {
+                    let mut g = api_cache().lock().unwrap_or_else(|e| e.into_inner());
+                    g.insert(
+                        api_url.to_string(),
+                        ApiCacheEntry {
+                            etag,
+                            body: body.clone(),
+                            fetched_at: Instant::now(),
+                        },
+                    );
+                    return Ok(body);
+                }
+            }
+            Ok((status, etag, body)) if (200..300).contains(&status) => {
+                if !looks_like_json(&body) {
+                    last_err = format!("镜像返回了非 JSON 内容(HTTP {status})");
+                    continue;
+                }
+                let mut g = api_cache().lock().unwrap_or_else(|e| e.into_inner());
+                g.insert(
+                    api_url.to_string(),
+                    ApiCacheEntry {
+                        etag: etag.unwrap_or_default(),
+                        body: body.clone(),
+                        fetched_at: Instant::now(),
+                    },
+                );
+                return Ok(body);
+            }
+            Ok((status, _, body)) => {
+                if is_rate_limited(status, &body) {
+                    saw_rate_limit = true;
+                    last_err = format!("GitHub 接口触发匿名限流(HTTP {status})");
+                } else {
+                    last_err = format!("GitHub 返回 {status}");
+                }
+            }
+            Err(e) => {
+                last_err = e;
+            }
+        }
+    }
+
+    if saw_rate_limit {
+        Err("检查更新失败: GitHub 接口触发匿名限流（60次/小时），请在设置中切换 GitHub 加速代理或稍后重试".into())
+    } else {
+        Err(format!("检查更新失败: {last_err}"))
+    }
+}
+
+fn parse_web_latest_release(body: &[u8]) -> Option<GithubRelease> {
+    #[derive(Deserialize)]
+    struct WebLatest {
+        #[serde(default)]
+        tag_name: String,
+    }
+    let w: WebLatest = serde_json::from_slice(body).ok()?;
+    let tag = w.tag_name.trim().to_string();
+    if tag.is_empty() {
+        return None;
+    }
+    let dl_base = format!("https://github.com/{REPO}/releases/download/{tag}");
+    let win_name = format!("AsukaCine-Windows-Native-{tag}.zip");
+    let mob_name = format!("AsukaCine-Android-arm64-v8a-{tag}.apk");
+    let tv_name = format!("AsukaCine-TV-arm64-v8a-{tag}.apk");
+    Some(GithubRelease {
+        tag_name: tag.clone(),
+        name: format!("AsukaCine {tag}"),
+        body: String::new(),
+        html_url: format!("https://github.com/{REPO}/releases/tag/{tag}"),
+        draft: false,
+        prerelease: false,
+        assets: vec![
+            ReleaseAsset {
+                browser_download_url: format!("{dl_base}/{mob_name}"),
+                name: mob_name,
+                size: 0,
+            },
+            ReleaseAsset {
+                browser_download_url: format!("{dl_base}/{tv_name}"),
+                name: tv_name,
+                size: 0,
+            },
+            ReleaseAsset {
+                browser_download_url: format!("{dl_base}/{win_name}"),
+                name: win_name,
+                size: 0,
+            },
+        ],
+    })
+}
+
+fn fetch_latest_via_web() -> Option<GithubRelease> {
+    let raw = format!("https://github.com/{REPO}/releases/latest");
+    let mut cands = vec![proxied(&raw)];
+    if cands[0] != raw {
+        cands.push(raw);
+    }
+    for u in cands {
+        if let Ok((status, _, body)) = fetch_raw_blocking(&u, "application/json", None, 10) {
+            if (200..300).contains(&status) {
+                if let Some(rel) = parse_web_latest_release(&body) {
+                    return Some(rel);
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn check_update(channel: &str, current_tag: &str) -> Result<Option<UpdateInfo>, String> {
+    check_update_for(channel, current_tag, false)
+}
+
+pub fn check_update_for(
+    channel: &str,
+    current_tag: &str,
+    is_tv: bool,
+) -> Result<Option<UpdateInfo>, String> {
     let base = format!("{}/repos/{REPO}", github_api_base());
     let rel: GithubRelease = if channel == "prerelease" {
-        let url = proxied(&format!("{base}/releases?per_page=10"));
-        let (body, code) = lp_httpx::get_json_blocking(
-            lp_httpx::Lane::Api,
-            &url,
-            &[("Accept", "application/vnd.github+json")],
-        )
-        .map_err(|e| format!("检查更新失败: {e}"))?;
-        if !(200..300).contains(&code) {
-            return Err(format!("检查更新失败: GitHub 返回 {code}"));
-        }
+        let body = fetch_github_api_json(&format!("{base}/releases?per_page=10"))?;
         let list: Vec<GithubRelease> =
             serde_json::from_slice(&body).map_err(|e| format!("解析发布信息失败: {e}"))?;
         let mut best: Option<GithubRelease> = None;
@@ -255,17 +474,22 @@ pub fn check_update(channel: &str, current_tag: &str) -> Result<Option<UpdateInf
             None => return Ok(None),
         }
     } else {
-        let url = proxied(&format!("{base}/releases/latest"));
-        let (body, code) = lp_httpx::get_json_blocking(
-            lp_httpx::Lane::Api,
-            &url,
-            &[("Accept", "application/vnd.github+json")],
-        )
-        .map_err(|e| format!("检查更新失败: {e}"))?;
-        if !(200..300).contains(&code) {
-            return Err(format!("检查更新失败: GitHub 返回 {code}"));
+        match fetch_github_api_json(&format!("{base}/releases/latest")) {
+            Ok(body) => {
+                serde_json::from_slice(&body).map_err(|e| format!("解析发布信息失败: {e}"))?
+            }
+            Err(api_err) => {
+                if !has_custom_api_override() {
+                    if let Some(web_rel) = fetch_latest_via_web() {
+                        web_rel
+                    } else {
+                        return Err(api_err);
+                    }
+                } else {
+                    return Err(api_err);
+                }
+            }
         }
-        serde_json::from_slice(&body).map_err(|e| format!("解析发布信息失败: {e}"))?
     };
 
     if rel.tag_name.is_empty() {
@@ -275,14 +499,14 @@ pub fn check_update(channel: &str, current_tag: &str) -> Result<Option<UpdateInf
         return Ok(None);
     }
 
-    let sets = asset_keyword_sets_for(crate::platform_os(), crate::platform_arch());
-    let (asset_name, asset_url, asset_size) = match pick_asset(&rel.assets, &sets) {
-        Some(idx) => {
-            let a = &rel.assets[idx];
-            (a.name.clone(), a.browser_download_url.clone(), a.size)
-        }
-        None => (String::new(), String::new(), 0),
-    };
+    let (asset_name, asset_url, asset_size) =
+        match pick_asset_for(&rel.assets, crate::platform_os(), crate::platform_arch(), is_tv) {
+            Some(idx) => {
+                let a = &rel.assets[idx];
+                (a.name.clone(), a.browser_download_url.clone(), a.size)
+            }
+            None => (String::new(), String::new(), 0),
+        };
 
     Ok(Some(UpdateInfo {
         version: display_version(&rel.tag_name),
@@ -618,9 +842,10 @@ fn spawn_apply_script(staged: &Path, dir: &Path, exe: &Path, log: &Path) -> Resu
 }
 
 pub fn register_update_commands() {
-    lp_bus::register("system.checkUpdate", |_ctx, _seq, _args| {
+    lp_bus::register("system.checkUpdate", |_ctx, _seq, args| {
         let ch = lp_config::current().prefs_of().update_channel;
-        let info = check_update(&ch, &crate::version())
+        let is_tv = args.get("tv").and_then(|v| v.as_bool()).unwrap_or(false);
+        let info = check_update_for(&ch, &crate::version(), is_tv)
             .map_err(|e| BusError::new(E_NETWORK, e))?;
         serde_json::to_value(CheckResult {
             has_update: info.is_some(),
@@ -631,9 +856,10 @@ pub fn register_update_commands() {
         .map_err(|e| BusError::new(E_INTERNAL, e.to_string()))
     });
 
-    lp_bus::register("system.downloadUpdate", |_ctx, _seq, _args| {
+    lp_bus::register("system.downloadUpdate", |_ctx, _seq, args| {
         let ch = lp_config::current().prefs_of().update_channel;
-        let info = check_update(&ch, &crate::version())
+        let is_tv = args.get("tv").and_then(|v| v.as_bool()).unwrap_or(false);
+        let info = check_update_for(&ch, &crate::version(), is_tv)
             .map_err(|e| BusError::new(E_NETWORK, e))?
             .ok_or_else(|| BusError::new(E_INVALID, "已经是最新版本了"))?;
         if info.asset_url.is_empty() {
@@ -712,4 +938,47 @@ pub fn register_update_commands() {
         })
         .map_err(|e| BusError::new(E_INTERNAL, e.to_string()))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_asset(name: &str) -> ReleaseAsset {
+        ReleaseAsset {
+            name: name.into(),
+            browser_download_url: format!("https://example.test/{name}"),
+            size: 100,
+        }
+    }
+
+    #[test]
+    fn pick_asset_distinguishes_mobile_and_tv_arm64_regardless_of_order() {
+        // 故意把 TV APK 放在 Mobile APK 前面，验证手机端仍不会误选 TV 包
+        let assets = vec![
+            mk_asset("AsukaCine-TV-arm64-v8a-v2.2.1.apk"),
+            mk_asset("AsukaCine-Android-arm64-v8a-v2.2.1.apk"),
+            mk_asset("AsukaCine-Windows-Native-v2.2.1.zip"),
+        ];
+        assert_eq!(pick_asset_for(&assets, "android", "arm64", false), Some(1));
+        assert_eq!(pick_asset_for(&assets, "android", "arm64", true), Some(0));
+        assert_eq!(pick_asset_for(&assets, "windows", "amd64", false), Some(2));
+    }
+
+    #[test]
+    fn rate_limit_and_web_latest_fallback_parse_cleanly() {
+        assert!(is_rate_limited(403, br#"{"message":"API rate limit exceeded for 1.2.3.4"}"#));
+        assert!(is_rate_limited(429, b""));
+        assert!(!is_rate_limited(403, br#"{"message":"Forbidden"}"#));
+
+        let rel = parse_web_latest_release(br#"{"id":507334949,"tag_name":"v2.2.2"}"#).unwrap();
+        assert_eq!(rel.tag_name, "v2.2.2");
+        assert_eq!(
+            rel.html_url,
+            "https://github.com/Asukaqwq/AsukaCine/releases/tag/v2.2.2"
+        );
+        assert!(pick_asset_for(&rel.assets, "android", "arm64", false).is_some());
+        assert!(pick_asset_for(&rel.assets, "android", "arm64", true).is_some());
+        assert!(pick_asset_for(&rel.assets, "windows", "amd64", false).is_some());
+    }
 }

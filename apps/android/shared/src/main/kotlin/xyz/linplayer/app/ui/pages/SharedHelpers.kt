@@ -391,7 +391,8 @@ fun ServerBrandBadge(account: Account?, modifier: Modifier = Modifier) {
 suspend fun calendarUnlocked(app: AppState): Boolean = true
 
 suspend fun runUpdate(app: AppState, ctx: Context, onProgress: (JsonObject?) -> Unit) {
-    if (runCatching { app.call("system.downloadUpdate") }.onFailure { app.report(it) }.isFailure) return
+    val isTv = ctx.packageName.endsWith(".tv")
+    if (runCatching { app.call("system.downloadUpdate", args("tv" to isTv)) }.onFailure { app.report(it) }.isFailure) return
     while (true) {
         delay(400)
         val p = runCatching { app.call("system.updateProgress") }.getOrNull().obj() ?: continue
@@ -427,11 +428,11 @@ fun openInstaller(ctx: Context, path: String, say: (String) -> Unit) {
     }.onFailure { say("装不起来:" + it.message) }
 }
 
-suspend fun autoCheckUpdate(app: AppState): JsonObject? {
+suspend fun autoCheckUpdate(app: AppState, isTv: Boolean = false): JsonObject? {
     delay(6000)
     val s = runCatching { app.call("prefs.getUpdateSettings") }.getOrNull().obj()
     if (!s.bool("auto_check")) return null
-    val r = runCatching { app.call("system.checkUpdate") }.getOrNull().obj()
+    val r = runCatching { app.call("system.checkUpdate", args("tv" to isTv)) }.getOrNull().obj()
     return if (r.bool("has_update")) r?.get("update").obj() else null
 }
 

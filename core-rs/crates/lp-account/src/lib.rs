@@ -260,6 +260,84 @@ pub(crate) fn int_arg(a: &Args, k: &str, def: i64) -> i64 {
         .unwrap_or(def)
 }
 
+fn rename_account_server(c: &mut AppConfig, pos: usize, new_srv: &str) -> Result<bool, BusError> {
+    let old_id = c.accounts[pos].server.clone();
+    if new_srv == old_id {
+        return Ok(false);
+    }
+    if c.accounts[pos].is_file_browse() || c.accounts[pos].plugin_source().is_some() {
+        return Err(BusError::new(
+            E_INVALID,
+            "当前数据源类型不支持直接修改服务器地址",
+        ));
+    }
+    let old_norm = norm_line_url(&old_id);
+    let new_norm = norm_line_url(new_srv);
+    if c.accounts
+        .iter()
+        .enumerate()
+        .any(|(i, x)| i != pos && norm_line_url(&x.server) == new_norm)
+    {
+        return Err(BusError::new(E_INVALID, "这个地址已经存在另一个服务器账号"));
+    }
+    {
+        let acc = &mut c.accounts[pos];
+        acc.server = new_srv.to_string();
+        if !acc.lines.is_empty() {
+            if let Some(lidx) = acc
+                .lines
+                .iter()
+                .position(|l| norm_line_url(&l.url) == old_norm)
+            {
+                acc.lines[lidx].url = new_srv.to_string();
+                if acc.lines[lidx].id == old_norm || acc.lines[lidx].id.is_empty() {
+                    acc.lines[lidx].id = new_norm.clone();
+                }
+                acc.active_line = lidx;
+            } else if let Some(lidx) = acc
+                .lines
+                .iter()
+                .position(|l| norm_line_url(&l.url) == new_norm)
+            {
+                acc.active_line = lidx;
+            } else {
+                acc.lines.insert(
+                    0,
+                    ServerLine {
+                        id: new_norm,
+                        name: "主线路".into(),
+                        url: new_srv.to_string(),
+                        remark: None,
+                    },
+                );
+                acc.active_line = 0;
+            }
+        }
+    }
+    let mut p = c.prefs_of();
+    let mut prefs_dirty = false;
+    if !p.prefetch_servers.is_empty() {
+        for s in &mut p.prefetch_servers {
+            if norm_line_url(s) == old_norm {
+                *s = new_srv.to_string();
+                prefs_dirty = true;
+            }
+        }
+    }
+    if !p.api_allowed_servers.is_empty() {
+        for s in &mut p.api_allowed_servers {
+            if norm_line_url(s) == old_norm {
+                *s = new_srv.to_string();
+                prefs_dirty = true;
+            }
+        }
+    }
+    if prefs_dirty {
+        let _ = c.set_prefs(p);
+    }
+    Ok(true)
+}
+
 pub fn register_commands(version: &str) {
     let client = EmbyLiteClient::new(version);
     misc::register_misc_commands();
@@ -310,10 +388,29 @@ pub fn register_commands(version: &str) {
 
     lp_bus::register("account.updateAccount", |_ctx, _seq, a| {
         let id = str_arg(&a, "server_id");
+        let raw_server = a
+            .get("server")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let next_server = match raw_server {
+            Some(raw) => Some(
+                emby_lite::norm_server(raw)
+                    .map_err(|e| BusError::new(E_INVALID, format!("服务器地址格式不对: {e}")))?,
+            ),
+            None => None,
+        };
+        let mut renamed: Option<(String, String)> = None;
         let list = update_and_sync(|c| {
-            let Some(acc) = c.find_mut(&id) else {
+            let Some(pos) = c.accounts.iter().position(|x| x.server == id) else {
                 return Err(BusError::new(E_NOTFOUND, format!("没有这个服务器: {id}")));
             };
+            if let Some(ref new_srv) = next_server {
+                if rename_account_server(c, pos, new_srv)? {
+                    renamed = Some((id.clone(), new_srv.clone()));
+                }
+            }
+            let acc = &mut c.accounts[pos];
             if let Some(v) = a.get("name").and_then(Value::as_str) {
                 acc.name = v.to_string();
             }
@@ -331,6 +428,9 @@ pub fn register_commands(version: &str) {
             }
             Ok(list_of(c))
         })?;
+        if let Some((old_id, new_id)) = renamed {
+            icon::icon_rename(&old_id, &new_id);
+        }
         Ok(serde_json::to_value(list).unwrap())
     });
 
@@ -501,5 +601,54 @@ https://danmu.example.org/api-danmu
             icon::sniff_image(b"\x89PNG\r\n\x1a\n"),
             Some("image/png")
         );
+    }
+
+    #[test]
+    fn rename_server_address_updates_lines_and_prefs() {
+        let mut cfg = AppConfig::default();
+        cfg.accounts.push(Account {
+            server: "https://old.example.com".into(),
+            token: "tok".into(),
+            user_id: "u1".into(),
+            user_name: "alice".into(),
+            name: "MyEmby".into(),
+            lines: vec![
+                ServerLine {
+                    id: "https://old.example.com".into(),
+                    name: "主线路".into(),
+                    url: "https://old.example.com".into(),
+                    remark: None,
+                },
+                ServerLine {
+                    id: "https://backup.example.com".into(),
+                    name: "备用".into(),
+                    url: "https://backup.example.com".into(),
+                    remark: None,
+                },
+            ],
+            active_line: 0,
+            ..Account::default()
+        });
+        cfg.active = Some(0);
+        let mut p = cfg.prefs_of();
+        p.api_allowed_servers = vec!["https://old.example.com".into()];
+        p.prefetch_servers = vec!["https://old.example.com".into()];
+        cfg.set_prefs(p).unwrap();
+
+        let new_srv = emby_lite::norm_server("https://new.example.com/").unwrap();
+        assert!(rename_account_server(&mut cfg, 0, &new_srv).unwrap());
+
+        assert_eq!(cfg.accounts[0].server, "https://new.example.com");
+        assert_eq!(cfg.accounts[0].active_line_url(), "https://new.example.com");
+        assert_eq!(cfg.accounts[0].lines.len(), 2);
+        assert_eq!(cfg.prefs_of().api_allowed_servers, vec!["https://new.example.com"]);
+        assert_eq!(cfg.prefs_of().prefetch_servers, vec!["https://new.example.com"]);
+
+        // 重复地址必须拒绝
+        cfg.accounts.push(Account {
+            server: "https://other.example.com".into(),
+            ..Account::default()
+        });
+        assert!(rename_account_server(&mut cfg, 1, "https://new.example.com").is_err());
     }
 }

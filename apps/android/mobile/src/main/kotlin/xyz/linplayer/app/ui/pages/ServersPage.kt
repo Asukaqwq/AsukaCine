@@ -134,11 +134,37 @@ fun ServersPage(nav: NavController) {
     var confirmDelete by remember { mutableStateOf<Account?>(null) }
     var hostFor by remember { mutableStateOf<Account?>(null) }
     var topMoreOpen by remember { mutableStateOf(false) }
+    var reorderMode by remember { mutableStateOf(false) }
     val groupOpen = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     var reload by remember { mutableStateOf(0) }
     var switchingId by remember { mutableStateOf<String?>(null) }
 
+    val primaryAccounts = remember(accounts) { accounts.filter { it.plugin == null } }
+    val pluginAccounts = remember(accounts) { accounts.filter { it.plugin != null } }
+
     fun normSrv(s: String): String = s.trim().trimEnd('/')
+
+    fun movePrimaryServer(fromPrimaryIdx: Int, toPrimaryIdx: Int) {
+        if (fromPrimaryIdx !in primaryAccounts.indices || toPrimaryIdx !in primaryAccounts.indices || fromPrimaryIdx == toPrimaryIdx) return
+        val fromAcc = primaryAccounts[fromPrimaryIdx]
+        val toAcc = primaryAccounts[toPrimaryIdx]
+        val realFrom = accounts.indexOfFirst { it.id == fromAcc.id }
+        val realTo = accounts.indexOfFirst { it.id == toAcc.id }
+        if (realFrom < 0 || realTo < 0 || realFrom == realTo) return
+        val prev = accounts
+        val next = accounts.toMutableList().apply { add(realTo, removeAt(realFrom)) }
+        accounts = next
+        scope.launch {
+            runCatching {
+                app.call("account.reorderAccounts", args("from" to realFrom, "to" to realTo))
+            }.onSuccess {
+                app.notifyInvalidate("accounts")
+            }.onFailure {
+                accounts = prev
+                app.report(it)
+            }
+        }
+    }
 
     LaunchedEffect(reload) {
         accounts = Account.list(runCatching { app.call("account.listAccounts") }.getOrNull())
@@ -273,6 +299,26 @@ fun ServersPage(nav: NavController) {
                 LpFloatingMenuItem(LpIcons.lock, "修改密码") { menuForId = null; editFor = a }
                 LpFloatingMenuItem(LpIcons.pencil, "编辑") { menuForId = null; editFor = a }
             }
+            val primaryIdx = primaryAccounts.indexOfFirst { it.id == a.id }
+            if (primaryAccounts.size > 1 && primaryIdx >= 0) {
+                LpFloatingMenuDivider()
+                if (primaryIdx > 0) {
+                    LpFloatingMenuItem(LpIcons.back, "前移一位") {
+                        menuForId = null
+                        movePrimaryServer(primaryIdx, primaryIdx - 1)
+                    }
+                    LpFloatingMenuItem(LpIcons.sort, "置顶显示") {
+                        menuForId = null
+                        movePrimaryServer(primaryIdx, 0)
+                    }
+                }
+                if (primaryIdx < primaryAccounts.lastIndex) {
+                    LpFloatingMenuItem(LpIcons.chevR, "后移一位") {
+                        menuForId = null
+                        movePrimaryServer(primaryIdx, primaryIdx + 1)
+                    }
+                }
+            }
             LpFloatingMenuDivider()
             LpFloatingMenuItem(LpIcons.trash, "删除", danger = true) { menuForId = null; confirmDelete = a }
         }
@@ -288,8 +334,6 @@ fun ServersPage(nav: NavController) {
     val bottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
         LocalTabClearance.current + Sp.x20
 
-    val primaryAccounts = remember(accounts) { accounts.filter { it.plugin == null } }
-    val pluginAccounts = remember(accounts) { accounts.filter { it.plugin != null } }
     val primaryRows = remember(primaryAccounts, gridCols) { primaryAccounts.chunked(gridCols) }
 
     Column(Modifier.fillMaxSize().background(c.bg)) {
@@ -307,15 +351,42 @@ fun ServersPage(nav: NavController) {
                 fontSize = 28.sp,
                 fontWeight = FontWeight.Bold,
             )
-            LpIconButton(LpIcons.plus, "添加服务器") { nav.navigate(Route.AddServer) }
-            Box {
-                LpIconButton(LpIcons.more, "更多选项") { topMoreOpen = true }
-                LpFloatingMenu(topMoreOpen, { topMoreOpen = false }, MenuAnchor.DropdownEnd) {
-                    LpFloatingMenuItem(LpIcons.refresh, "刷新连通状态") { topMoreOpen = false; reload++ }
-                    LpFloatingMenuItem(LpIcons.shield, "API 生效范围") { topMoreOpen = false; nav.navigate(Route.SettingsSub("api")) }
-                    LpFloatingMenuItem(LpIcons.clock, "本地观看历史") { topMoreOpen = false; nav.navigate(Route.History) }
+            if (reorderMode) {
+                Text(
+                    "完成",
+                    color = c.acc,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(R.pill))
+                        .background(c.accDim)
+                        .pressable(onClick = { reorderMode = false })
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                )
+                Spacer(Modifier.width(Sp.x8))
+            } else {
+                if (primaryAccounts.size > 1) {
+                    LpIconButton(LpIcons.sort, "调整服务器顺序") { reorderMode = true }
+                }
+                LpIconButton(LpIcons.plus, "添加服务器") { nav.navigate(Route.AddServer) }
+                Box {
+                    LpIconButton(LpIcons.more, "更多选项") { topMoreOpen = true }
+                    LpFloatingMenu(topMoreOpen, { topMoreOpen = false }, MenuAnchor.DropdownEnd) {
+                        if (primaryAccounts.size > 1) {
+                            LpFloatingMenuItem(LpIcons.sort, "调整服务器顺序") { topMoreOpen = false; reorderMode = true }
+                        }
+                        LpFloatingMenuItem(LpIcons.refresh, "刷新连通状态") { topMoreOpen = false; reload++ }
+                        LpFloatingMenuItem(LpIcons.shield, "API 生效范围") { topMoreOpen = false; nav.navigate(Route.SettingsSub("api")) }
+                        LpFloatingMenuItem(LpIcons.clock, "本地观看历史") { topMoreOpen = false; nav.navigate(Route.History) }
+                    }
                 }
             }
+        }
+        if (reorderMode && primaryAccounts.size > 1) {
+            Dim3(
+                "排序模式：点按卡片右下角 ‹ / › 快速调整服务器顺序，完成后点右上角「完成」。",
+                Modifier.padding(horizontal = hPad, vertical = 4.dp),
+            )
         }
 
         if (accounts.isEmpty()) {
@@ -349,17 +420,30 @@ fun ServersPage(nav: NavController) {
                                 }
                                 val apiMuted = isMediaSrv && apiScopeMode == "selected" && normSrv(a.server) !in apiAllowedServers
                                 val menuAnchor = if (gridCols > 1 && colIdx == gridCols - 1) MenuAnchor.CardEnd else MenuAnchor.CardStart
+                                val primaryIdx = primaryAccounts.indexOfFirst { it.id == a.id }
                                 ServerGridCard(
                                     a = a,
                                     state = status[a.id],
                                     active = a.isActive,
                                     apiMuted = apiMuted,
-                                    menuOpen = menuForId == a.id,
+                                    reorderMode = reorderMode,
+                                    canMovePrev = primaryIdx > 0,
+                                    canMoveNext = primaryIdx >= 0 && primaryIdx < primaryAccounts.lastIndex,
+                                    onMovePrev = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        movePrimaryServer(primaryIdx, primaryIdx - 1)
+                                    },
+                                    onMoveNext = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        movePrimaryServer(primaryIdx, primaryIdx + 1)
+                                    },
+                                    menuOpen = !reorderMode && menuForId == a.id,
                                     menuAnchor = menuAnchor,
                                     onDismissMenu = { menuForId = null },
                                     menuContent = { renderServerMenu(a) },
                                     modifier = Modifier.weight(1f),
                                     onTap = {
+                                        if (reorderMode) return@ServerGridCard
                                         if (!a.isActive) switchTo(a)
                                         else {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -367,6 +451,7 @@ fun ServersPage(nav: NavController) {
                                         }
                                     },
                                     onMenu = {
+                                        if (reorderMode) return@ServerGridCard
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         menuForId = a.id
                                     },
@@ -419,7 +504,7 @@ fun ServersPage(nav: NavController) {
         ServerStatsDialog(a) { statsFor = null }
     }
 
-    editFor?.let { a -> EditDialog(a, { editFor = null }) { reload++; app.notifyInvalidate("accounts") } }
+    editFor?.let { a -> EditDialog(a, { editFor = null }) { oldId -> iconCache.remove(oldId); reload++; app.notifyInvalidate("accounts") } }
     hostFor?.let { a ->
         var host by remember(a.id) { mutableStateOf(a.plugin.str("host_override").orEmpty()) }
         LpDialog({ hostFor = null }, "修改地址") {
@@ -464,6 +549,11 @@ private fun ServerGridCard(
     state: String?,
     active: Boolean,
     apiMuted: Boolean,
+    reorderMode: Boolean,
+    canMovePrev: Boolean,
+    canMoveNext: Boolean,
+    onMovePrev: () -> Unit,
+    onMoveNext: () -> Unit,
     menuOpen: Boolean,
     menuAnchor: MenuAnchor,
     onDismissMenu: () -> Unit,
@@ -550,13 +640,46 @@ private fun ServerGridCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Box(
-                    Modifier.size(28.dp)
-                        .clip(RoundedCornerShape(R.pill))
-                        .pressable(onMenu),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(LpIcons.more, "服务器选项", Modifier.size(16.dp), tint = c.fg3)
+                if (reorderMode) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(26.dp)
+                                .clip(RoundedCornerShape(R.pill))
+                                .background(if (canMovePrev) c.s2 else androidx.compose.ui.graphics.Color.Transparent)
+                                .then(if (canMovePrev) Modifier.pressable(onMovePrev) else Modifier),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                LpIcons.back,
+                                "前移",
+                                Modifier.size(15.dp),
+                                tint = if (canMovePrev) c.fg else c.fg3.copy(alpha = 0.30f),
+                            )
+                        }
+                        Box(
+                            Modifier.size(26.dp)
+                                .clip(RoundedCornerShape(R.pill))
+                                .background(if (canMoveNext) c.s2 else androidx.compose.ui.graphics.Color.Transparent)
+                                .then(if (canMoveNext) Modifier.pressable(onMoveNext) else Modifier),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                LpIcons.chevR,
+                                "后移",
+                                Modifier.size(15.dp),
+                                tint = if (canMoveNext) c.fg else c.fg3.copy(alpha = 0.30f),
+                            )
+                        }
+                    }
+                } else {
+                    Box(
+                        Modifier.size(28.dp)
+                            .clip(RoundedCornerShape(R.pill))
+                            .pressable(onMenu),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(LpIcons.more, "服务器选项", Modifier.size(16.dp), tint = c.fg3)
+                    }
                 }
             }
         }
@@ -678,18 +801,20 @@ private fun ServerCard(
 }
 
 /**
- * 编辑弹窗。字段顺序【用户定】:服务器名称 / 账号 / 密码 / 备注。
+ * 编辑弹窗：支持服务器名称 / 服务器地址（Emby/UHD）/ 账号 / 密码 / 备注。
  *
- * ☠ **没有地址行** —— 「服务器地址是『服务器线路』里面填写的」。
- * ☠ **改账号 / 密码必须走 `emby.relogin`(真登一次换 token),不是 `emby.login`。**
- * 后者是 Upsert 语义;只改字段不重登 = token 还是旧用户的,
- * 表现为「显示新账号、媒体库还是旧账号的」,而且不报错。
+ * - 修改地址通过 `account.updateAccount(server=...)` 原子迁移主地址、主线路、图标与白名单。
+ * - 改账号 / 密码必须走 `emby.relogin`(真登一次换 token),不是 `emby.login`。
  */
 @Composable
-private fun EditDialog(a: Account, onClose: () -> Unit, onSaved: () -> Unit) {
+private fun EditDialog(a: Account, onClose: () -> Unit, onSaved: (String) -> Unit) {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
+    val isMediaSrv = a.plugin == null && a.kind.orEmpty().lowercase().let { k ->
+        k.isEmpty() || k == "emby" || k == "uhd"
+    }
     var name by remember { mutableStateOf(a.name) }
+    var serverUrl by remember { mutableStateOf(a.server) }
     var user by remember { mutableStateOf(a.userName.orEmpty()) }
     var pass by remember { mutableStateOf("") }
     var remark by remember { mutableStateOf(a.remark.orEmpty()) }
@@ -697,10 +822,14 @@ private fun EditDialog(a: Account, onClose: () -> Unit, onSaved: () -> Unit) {
 
     LpDialog(onClose, "编辑服务器") {
         LpField(name, { name = it }, "服务器名称", label = "服务器名称")
-        Spacer(Modifier.height(Sp.x10))
-        LpField(user, { user = it }, "账号", label = "账号")
-        Spacer(Modifier.height(Sp.x10))
-        LpField(pass, { pass = it }, "留空则不改", password = true, label = "密码")
+        if (isMediaSrv) {
+            Spacer(Modifier.height(Sp.x10))
+            LpField(serverUrl, { serverUrl = it }, "https://example.com:8096", label = "服务器地址")
+            Spacer(Modifier.height(Sp.x10))
+            LpField(user, { user = it }, "账号", label = "账号")
+            Spacer(Modifier.height(Sp.x10))
+            LpField(pass, { pass = it }, "留空则不改", password = true, label = "密码")
+        }
         Spacer(Modifier.height(Sp.x10))
         LpField(remark, { remark = it }, "给自己看的备注", label = "备注")
         Spacer(Modifier.height(Sp.x16))
@@ -710,14 +839,31 @@ private fun EditDialog(a: Account, onClose: () -> Unit, onSaved: () -> Unit) {
                 busy = true
                 scope.launch {
                     runCatching {
-                        app.call("account.updateAccount",
-                            args("server_id" to a.id, "name" to name, "remark" to remark))
-                        // 账号 / 密码变了才 relogin,而且必须**在 updateAccount 之后**
-                        if (pass.isNotBlank() || user != a.userName.orEmpty()) {
-                            app.call("emby.relogin",
-                                args("server_id" to a.id, "username" to user, "password" to pass))
+                        val trimmedUrl = serverUrl.trim()
+                        val updPairs = mutableListOf<Pair<String, Any>>(
+                            "server_id" to a.id,
+                            "name" to name,
+                            "remark" to remark,
+                        )
+                        val urlChanged = isMediaSrv && trimmedUrl.isNotEmpty() && trimmedUrl != a.server
+                        if (urlChanged) {
+                            updPairs += "server" to trimmedUrl
                         }
-                    }.onSuccess { onSaved(); app.refreshSession(); onClose() }
+                        val updatedList = app.call("account.updateAccount", args(*updPairs.toTypedArray()))
+                        val effectiveId = if (urlChanged) {
+                            val normTarget = trimmedUrl.trimEnd('/')
+                            Account.list(updatedList)
+                                .firstOrNull { it.server.trimEnd('/') == normTarget }
+                                ?.id ?: trimmedUrl
+                        } else {
+                            a.id
+                        }
+                        // 账号 / 密码变了才 relogin,而且必须**在 updateAccount 之后**
+                        if (isMediaSrv && (pass.isNotBlank() || user != a.userName.orEmpty())) {
+                            app.call("emby.relogin",
+                                args("server_id" to effectiveId, "username" to user, "password" to pass))
+                        }
+                    }.onSuccess { onSaved(a.id); app.refreshSession(); onClose() }
                         .onFailure { app.report(it) }
                     busy = false
                 }
@@ -751,7 +897,8 @@ fun LinesPage(nav: NavController, entry: NavBackStackEntry) {
 
     var lines by remember { mutableStateOf<List<Line>>(emptyList()) }
     var latency by remember { mutableStateOf<Map<String, Long?>>(emptyMap()) }
-    var renaming by remember { mutableStateOf<Line?>(null) }
+    var editing by remember { mutableStateOf<Line?>(null) }
+    var addingLine by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
 
     /* ☠ 线路表**从账号里读,不从 probeLines 读**:`LineProbe` 只发 index / ms / url,
@@ -817,6 +964,7 @@ fun LinesPage(nav: NavController, entry: NavBackStackEntry) {
                         }
                     }
                 }, kind = BtnKind.Secondary)
+                LpButton("新增线路", { addingLine = true }, kind = BtnKind.Secondary)
             }
             Panel(Modifier.padding(horizontal = Sp.x16)) {
                 lines.forEach { l ->
@@ -834,27 +982,81 @@ fun LinesPage(nav: NavController, entry: NavBackStackEntry) {
                                     .onFailure { app.report(it) }
                             }
                         },
-                        onLong = { if (!l.synthetic) renaming = l },
+                        onLong = { editing = l },
                     )
                 }
             }
-            Dim3("点一下切到这条线路,长按改名。",
+            Dim3("点一下切到这条线路，长按可修改名称/地址或删除备用线路。",
                 Modifier.padding(horizontal = Sp.x26, vertical = Sp.x12))
         }
     }
 
-    renaming?.let { l ->
-        var name by remember(l.index) { mutableStateOf(l.name) }
-        LpDialog({ renaming = null }, "线路改名") {
+    editing?.let { l ->
+        var name by remember(l.index, l.url) { mutableStateOf(l.name) }
+        var url by remember(l.index, l.url) { mutableStateOf(l.url) }
+        LpDialog({ editing = null }, "编辑线路") {
             LpField(name, { name = it }, "给这条线路起个名字", label = "名称")
+            Spacer(Modifier.height(Sp.x10))
+            LpField(url, { url = it }, "https://example.com:8096", label = "线路地址")
             Spacer(Modifier.height(Sp.x16))
             Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
-                LpButton("取消", { renaming = null }, Modifier.weight(1f), BtnKind.Secondary)
+                if (lines.size > 1) {
+                    LpButton("删除", {
+                        scope.launch {
+                            runCatching {
+                                saveNames(lines.filterNot { it.index == l.index })
+                            }.onSuccess {
+                                editing = null; reload++; app.refreshSession()
+                            }.onFailure { app.report(it) }
+                        }
+                    }, Modifier.weight(1f), BtnKind.Danger)
+                } else {
+                    LpButton("取消", { editing = null }, Modifier.weight(1f), BtnKind.Secondary)
+                }
                 LpButton("保存", {
+                    val nextUrl = url.trim()
+                    if (nextUrl.isEmpty()) {
+                        app.toast("请输入线路地址", ToastKind.Error)
+                        return@LpButton
+                    }
                     scope.launch {
                         runCatching {
-                            saveNames(lines.map { if (it.index == l.index) it.copy(name = name) else it })
-                        }.onSuccess { renaming = null; reload++ }.onFailure { app.report(it) }
+                            saveNames(lines.map {
+                                if (it.index == l.index) it.copy(name = name.trim().ifEmpty { it.name }, url = nextUrl, synthetic = false)
+                                else it
+                            })
+                        }.onSuccess {
+                            editing = null; reload++; app.refreshSession()
+                        }.onFailure { app.report(it) }
+                    }
+                }, Modifier.weight(1f))
+            }
+        }
+    }
+
+    if (addingLine) {
+        var newName by remember { mutableStateOf("") }
+        var newUrl by remember { mutableStateOf("") }
+        LpDialog({ addingLine = false }, "新增备用线路") {
+            LpField(newName, { newName = it }, "例如：电信直连 / 备用节点", label = "名称")
+            Spacer(Modifier.height(Sp.x10))
+            LpField(newUrl, { newUrl = it }, "https://example.com:8096", label = "线路地址")
+            Spacer(Modifier.height(Sp.x16))
+            Row(horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
+                LpButton("取消", { addingLine = false }, Modifier.weight(1f), BtnKind.Secondary)
+                LpButton("添加", {
+                    val trimmed = newUrl.trim()
+                    if (trimmed.isEmpty()) {
+                        app.toast("请输入线路地址", ToastKind.Error)
+                        return@LpButton
+                    }
+                    val label = newName.trim().ifEmpty { "线路 ${lines.size + 1}" }
+                    scope.launch {
+                        runCatching {
+                            saveNames(lines + Line(lines.size, trimmed, label, false))
+                        }.onSuccess {
+                            addingLine = false; reload++; app.toast("已添加线路", ToastKind.Ok)
+                        }.onFailure { app.report(it) }
                     }
                 }, Modifier.weight(1f))
             }

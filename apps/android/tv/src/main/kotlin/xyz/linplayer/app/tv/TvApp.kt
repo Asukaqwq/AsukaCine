@@ -402,7 +402,7 @@ private suspend fun openFromPhone(app: AppState, nav: TvNav, d: JsonObject?) {
 private fun UpdateCheck() {
     val app = LocalApp.current
     var offer by remember { mutableStateOf<JsonObject?>(null) }
-    LaunchedEffect(Unit) { offer = autoCheckUpdate(app) }
+    LaunchedEffect(Unit) { offer = autoCheckUpdate(app, isTv = true) }
     offer?.let { u -> Box(Modifier.fillMaxSize()) { UpdateDialog(u) { offer = null } } }
 }
 

@@ -759,10 +759,11 @@ pub fn move_server(ctx: &AppCtx, from_idx: i32, delta: i32) {
     });
 }
 
-/// 编辑服务器弹窗保存(UI_PC.md §7.5: 名称 / 账号 / 密码 / 备注 / TLS; 改账密必须走 emby.relogin 换新 token)。
+/// 编辑服务器弹窗保存(支持修改地址 / 名称 / 账号 / 密码 / 备注 / TLS; 改账密走 emby.relogin 换新 token)。
 pub fn save_edit_server(
     ctx: &AppCtx,
     server_id: String,
+    server_url: String,
     name: String,
     username: String,
     password: String,
@@ -771,32 +772,59 @@ pub fn save_edit_server(
 ) {
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        // 先更新备注/名称/TLS
-        let upd = ctx.core.account_update_account(json!({
+        let trimmed_url = server_url.trim().to_string();
+        let mut payload = json!({
             "server_id": server_id,
             "name": name.trim(),
             "remark": remark.trim(),
             "allow_insecure_tls": allow_insecure_tls,
-        }));
-        if let Err(e) = upd {
-            ctx.toast(e.advice(), true);
-            return;
+        });
+        if !trimmed_url.is_empty() && trimmed_url != server_id {
+            payload["server"] = json!(trimmed_url);
         }
+        // 先更新地址/备注/名称/TLS
+        let updated_list = match ctx.core.account_update_account(payload) {
+            Ok(v) => v,
+            Err(e) => {
+                ctx.toast(e.advice(), true);
+                return;
+            }
+        };
+        let norm_target = trimmed_url.trim_end_matches('/');
+        let effective_server_id = if !norm_target.is_empty() && trimmed_url != server_id {
+            parse_accounts(&updated_list)
+                .into_iter()
+                .find(|a| a.server.trim_end_matches('/') == norm_target)
+                .map(|a| a.server)
+                .unwrap_or_else(|| trimmed_url.clone())
+        } else {
+            server_id.clone()
+        };
+        let url_changed = effective_server_id != server_id;
         // 如果填了新密码, 走 emby.relogin 真登一次换新 token!
         if !password.is_empty() {
             if let Err(e) = ctx.core.emby_relogin(json!({
-                "server_id": server_id,
+                "server_id": effective_server_id,
                 "username": username.trim(),
                 "password": password,
             })) {
                 ctx.toast(format!("重新登录失败：{}", e.advice()), true);
+                if url_changed {
+                    refresh_accounts(&ctx);
+                }
                 return;
             }
             ctx.toast("已重新登录并更新服务器信息", false);
+        } else if url_changed {
+            ctx.toast("服务器地址与信息已保存", false);
         } else {
             ctx.toast("服务器信息已保存", false);
         }
-        refresh_accounts_silent(&ctx);
+        if url_changed {
+            refresh_accounts(&ctx);
+        } else {
+            refresh_accounts_silent(&ctx);
+        }
     });
 }
 

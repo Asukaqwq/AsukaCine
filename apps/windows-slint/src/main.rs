@@ -1032,8 +1032,17 @@ fn main() -> Result<()> {
     }
     {
         let c = ctx.clone();
-        main_ui.on_save_edit_server(move |sid, n, u, p, rm, tls| {
-            servers::save_edit_server(&c, sid.into(), n.into(), u.into(), p.into(), rm.into(), tls);
+        main_ui.on_save_edit_server(move |sid, url, n, u, p, rm, tls| {
+            servers::save_edit_server(
+                &c,
+                sid.into(),
+                url.into(),
+                n.into(),
+                u.into(),
+                p.into(),
+                rm.into(),
+                tls,
+            );
         });
     }
     {

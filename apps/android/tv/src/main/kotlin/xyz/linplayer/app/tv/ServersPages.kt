@@ -330,14 +330,35 @@ private fun BoxScope.ServerPanel(o: JsonObject, index: Int, overlay: Overlay, on
     val back = { level = "" }
     fun done(msg: String) { overlay.close(); app.toast(msg, ToastKind.Ok); onChanged() }
     when (level) {
-        "name", "remark" -> TvSidePanel(if (level == "name") "修改名称" else "修改备注", { overlay.close() }, back = back) {
+        "name", "remark", "server" -> TvSidePanel(
+            when (level) {
+                "name" -> "修改名称"
+                "server" -> "修改服务器地址"
+                else -> "修改备注"
+            },
+            { overlay.close() },
+            back = back,
+        ) {
             Box(Modifier.padding(horizontal = TvSp.x6)) {
-                TvTextField(text, { text = it }, if (level == "name") "名称" else "给自己看的备注", 218.dp, Modifier.memo("srv.edit", initial = true))
+                TvTextField(
+                    text,
+                    { text = it },
+                    when (level) {
+                        "name" -> "名称"
+                        "server" -> "https://example.com:8096"
+                        else -> "给自己看的备注"
+                    },
+                    218.dp,
+                    Modifier.memo("srv.edit", initial = true),
+                )
             }
             PanelItem("保存", onClick = {
                 scope.launch {
                     runCatching { app.call("account.updateAccount", args("server_id" to id, level to text.trim())) }
-                        .onSuccess { done("已保存") }.onFailure { app.report(it) }
+                        .onSuccess {
+                            if (level == "server") app.refreshSession()
+                            done("已保存")
+                        }.onFailure { app.report(it) }
                 }
             })
         }
@@ -383,6 +404,7 @@ private fun BoxScope.ServerPanel(o: JsonObject, index: Int, overlay: Overlay, on
             if (!local) AggregateItem(o) { overlay.close(); onChanged() }
             PanelGroup("编辑")
             PanelItem("修改名称", onClick = { text = name; level = "name" })
+            if (!local) PanelItem("修改地址", onClick = { text = id; level = "server" })
             PanelItem("修改备注", onClick = { text = o.str("remark") ?: ""; level = "remark" })
             if (!local) PanelItem("重新登录", onClick = { level = "relogin" })
             PanelItem("调整排序", onClick = onReorder)
