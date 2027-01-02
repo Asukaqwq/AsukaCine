@@ -1,14 +1,24 @@
 package xyz.linplayer.app.ui.pages
 
 import android.graphics.BitmapFactory
+import android.os.SystemClock
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -35,14 +46,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,10 +74,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.zIndex
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.toRoute
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -110,7 +132,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 /**
  * 服务器管理（底栏 Tab 2 · Hills 风格双列卡片网格 + 丰富快捷操作菜单）。
  *
- * - 点按卡片直接切换当前服务器；点击卡片右下「⋮」或长按呼出分组操作菜单：
+ * - 点按卡片直接切换当前服务器，长按卡片可拖动换位置；点击卡片右下「⋮」（或点按当前卡片）呼出分组操作菜单：
  *   服务器线路 / 修改图标 / 编辑名称备注 / 允许聚合 / 允许调用外部 API / 媒体库统计 / 观看记录 / 播放选项 / 修改密码 / 删除。
  */
 @Composable
@@ -134,7 +156,13 @@ fun ServersPage(nav: NavController) {
     var confirmDelete by remember { mutableStateOf<Account?>(null) }
     var hostFor by remember { mutableStateOf<Account?>(null) }
     var topMoreOpen by remember { mutableStateOf(false) }
-    var reorderMode by remember { mutableStateOf(false) }
+    var draggingId by remember { mutableStateOf<String?>(null) }
+    var dragOrder by remember { mutableStateOf<List<String>?>(null) }
+    var dragOriginSlot by remember { mutableStateOf(Offset.Zero) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var lastDragEndMs by remember { mutableLongStateOf(0L) }
+    var listViewportTop by remember { mutableFloatStateOf(0f) }
+    var listViewportBottom by remember { mutableFloatStateOf(0f) }
     val groupOpen = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     var reload by remember { mutableStateOf(0) }
     var switchingId by remember { mutableStateOf<String?>(null) }
@@ -299,26 +327,6 @@ fun ServersPage(nav: NavController) {
                 LpFloatingMenuItem(LpIcons.lock, "修改密码") { menuForId = null; editFor = a }
                 LpFloatingMenuItem(LpIcons.pencil, "编辑") { menuForId = null; editFor = a }
             }
-            val primaryIdx = primaryAccounts.indexOfFirst { it.id == a.id }
-            if (primaryAccounts.size > 1 && primaryIdx >= 0) {
-                LpFloatingMenuDivider()
-                if (primaryIdx > 0) {
-                    LpFloatingMenuItem(LpIcons.back, "前移一位") {
-                        menuForId = null
-                        movePrimaryServer(primaryIdx, primaryIdx - 1)
-                    }
-                    LpFloatingMenuItem(LpIcons.sort, "置顶显示") {
-                        menuForId = null
-                        movePrimaryServer(primaryIdx, 0)
-                    }
-                }
-                if (primaryIdx < primaryAccounts.lastIndex) {
-                    LpFloatingMenuItem(LpIcons.chevR, "后移一位") {
-                        menuForId = null
-                        movePrimaryServer(primaryIdx, primaryIdx + 1)
-                    }
-                }
-            }
             LpFloatingMenuDivider()
             LpFloatingMenuItem(LpIcons.trash, "删除", danger = true) { menuForId = null; confirmDelete = a }
         }
@@ -334,7 +342,14 @@ fun ServersPage(nav: NavController) {
     val bottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
         LocalTabClearance.current + Sp.x20
 
-    val primaryRows = remember(primaryAccounts, gridCols) { primaryAccounts.chunked(gridCols) }
+    LaunchedEffect(primaryAccounts) {
+        val cur = draggingId ?: return@LaunchedEffect
+        if (primaryAccounts.none { it.id == cur }) {
+            draggingId = null
+            dragOrder = null
+            dragOffset = Offset.Zero
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(c.bg)) {
         Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
@@ -351,42 +366,15 @@ fun ServersPage(nav: NavController) {
                 fontSize = 28.sp,
                 fontWeight = FontWeight.Bold,
             )
-            if (reorderMode) {
-                Text(
-                    "完成",
-                    color = c.acc,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(R.pill))
-                        .background(c.accDim)
-                        .pressable(onClick = { reorderMode = false })
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                )
-                Spacer(Modifier.width(Sp.x8))
-            } else {
-                if (primaryAccounts.size > 1) {
-                    LpIconButton(LpIcons.sort, "调整服务器顺序") { reorderMode = true }
-                }
-                LpIconButton(LpIcons.plus, "添加服务器") { nav.navigate(Route.AddServer) }
-                Box {
-                    LpIconButton(LpIcons.more, "更多选项") { topMoreOpen = true }
-                    LpFloatingMenu(topMoreOpen, { topMoreOpen = false }, MenuAnchor.DropdownEnd) {
-                        if (primaryAccounts.size > 1) {
-                            LpFloatingMenuItem(LpIcons.sort, "调整服务器顺序") { topMoreOpen = false; reorderMode = true }
-                        }
-                        LpFloatingMenuItem(LpIcons.refresh, "刷新连通状态") { topMoreOpen = false; reload++ }
-                        LpFloatingMenuItem(LpIcons.shield, "API 生效范围") { topMoreOpen = false; nav.navigate(Route.SettingsSub("api")) }
-                        LpFloatingMenuItem(LpIcons.clock, "本地观看历史") { topMoreOpen = false; nav.navigate(Route.History) }
-                    }
+            LpIconButton(LpIcons.plus, "添加服务器") { nav.navigate(Route.AddServer) }
+            Box {
+                LpIconButton(LpIcons.more, "更多选项") { topMoreOpen = true }
+                LpFloatingMenu(topMoreOpen, { topMoreOpen = false }, MenuAnchor.DropdownEnd) {
+                    LpFloatingMenuItem(LpIcons.refresh, "刷新连通状态") { topMoreOpen = false; reload++ }
+                    LpFloatingMenuItem(LpIcons.shield, "API 生效范围") { topMoreOpen = false; nav.navigate(Route.SettingsSub("api")) }
+                    LpFloatingMenuItem(LpIcons.clock, "本地观看历史") { topMoreOpen = false; nav.navigate(Route.History) }
                 }
             }
-        }
-        if (reorderMode && primaryAccounts.size > 1) {
-            Dim3(
-                "排序模式：点按卡片右下角 ‹ / › 快速调整服务器顺序，完成后点右上角「完成」。",
-                Modifier.padding(horizontal = hPad, vertical = 4.dp),
-            )
         }
 
         if (accounts.isEmpty()) {
@@ -399,65 +387,224 @@ fun ServersPage(nav: NavController) {
             )
         } else {
             LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
+                Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { coords ->
+                    val rect = coords.boundsInRoot()
+                    listViewportTop = rect.top
+                    listViewportBottom = rect.bottom
+                },
                 state = list,
                 contentPadding = PaddingValues(top = Sp.x6, bottom = bottomPad),
             ) {
-                // 双列 / 多列卡片网格（主媒体服务器与网盘）
+                // 双列 / 多列卡片网格（支持长按拖动自由换位）
                 if (primaryAccounts.isNotEmpty()) {
-                    items(
-                        items = primaryRows,
-                        key = { row -> "srv-row:${row.first().id}" },
-                        contentType = { "srv-row" },
-                    ) { row ->
-                        Row(
+                    item(key = "primary-grid", contentType = "primary-grid") {
+                        BoxWithConstraints(
                             Modifier.fillMaxWidth().padding(horizontal = hPad, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            row.forEachIndexed { colIdx, a ->
-                                val isMediaSrv = a.kind.orEmpty().lowercase().let { k ->
-                                    k.isEmpty() || k == "emby" || k == "uhd"
-                                }
-                                val apiMuted = isMediaSrv && apiScopeMode == "selected" && normSrv(a.server) !in apiAllowedServers
-                                val menuAnchor = if (gridCols > 1 && colIdx == gridCols - 1) MenuAnchor.CardEnd else MenuAnchor.CardStart
-                                val primaryIdx = primaryAccounts.indexOfFirst { it.id == a.id }
-                                ServerGridCard(
-                                    a = a,
-                                    state = status[a.id],
-                                    active = a.isActive,
-                                    apiMuted = apiMuted,
-                                    reorderMode = reorderMode,
-                                    canMovePrev = primaryIdx > 0,
-                                    canMoveNext = primaryIdx >= 0 && primaryIdx < primaryAccounts.lastIndex,
-                                    onMovePrev = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        movePrimaryServer(primaryIdx, primaryIdx - 1)
-                                    },
-                                    onMoveNext = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        movePrimaryServer(primaryIdx, primaryIdx + 1)
-                                    },
-                                    menuOpen = !reorderMode && menuForId == a.id,
-                                    menuAnchor = menuAnchor,
-                                    onDismissMenu = { menuForId = null },
-                                    menuContent = { renderServerMenu(a) },
-                                    modifier = Modifier.weight(1f),
-                                    onTap = {
-                                        if (reorderMode) return@ServerGridCard
-                                        if (!a.isActive) switchTo(a)
-                                        else {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            menuForId = a.id
-                                        }
-                                    },
-                                    onMenu = {
-                                        if (reorderMode) return@ServerGridCard
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        menuForId = a.id
-                                    },
-                                )
+                            val colGap = 12.dp
+                            val rowGap = 12.dp
+                            val cellH = 106.dp
+                            val cellW = ((maxWidth - colGap * (gridCols - 1)) / gridCols).coerceAtLeast(1.dp)
+                            val density = LocalDensity.current
+                            val cellWPx = with(density) { cellW.toPx() }
+                            val cellHPx = with(density) { cellH.toPx() }
+                            val colGapPx = with(density) { colGap.toPx() }
+                            val rowGapPx = with(density) { rowGap.toPx() }
+                            val stepXPx = cellWPx + colGapPx
+                            val stepYPx = cellHPx + rowGapPx
+                            val rowCount = (primaryAccounts.size + gridCols - 1) / gridCols
+                            val totalHeight = cellH * rowCount + rowGap * (rowCount - 1).coerceAtLeast(0)
+
+                            var gridTopInRoot by remember { mutableFloatStateOf(0f) }
+                            val latestPrimary by rememberUpdatedState(primaryAccounts)
+                            val latestMove by rememberUpdatedState(::movePrimaryServer)
+
+                            fun slotOffsetPx(slotIdx: Int): Offset {
+                                val col = slotIdx % gridCols
+                                val row = slotIdx / gridCols
+                                return Offset(col * stepXPx, row * stepYPx)
                             }
-                            repeat(gridCols - row.size) { Spacer(Modifier.weight(1f)) }
+
+                            fun hitSlotAt(pos: Offset, count: Int): Int {
+                                if (count <= 0 || pos.x < 0f || pos.y < 0f) return -1
+                                val col = (pos.x / stepXPx).toInt()
+                                val row = (pos.y / stepYPx).toInt()
+                                if (col !in 0 until gridCols) return -1
+                                val inX = pos.x - col * stepXPx
+                                val inY = pos.y - row * stepYPx
+                                if (inX > cellWPx || inY > cellHPx) return -1
+                                val idx = row * gridCols + col
+                                return if (idx in 0 until count) idx else -1
+                            }
+
+                            fun syncDragTarget() {
+                                val id = draggingId ?: return
+                                val order = dragOrder ?: return
+                                if (order.size <= 1) return
+                                val currentIdx = order.indexOf(id)
+                                if (currentIdx < 0) return
+                                val centerX = dragOriginSlot.x + dragOffset.x + cellWPx / 2f
+                                val centerY = dragOriginSlot.y + dragOffset.y + cellHPx / 2f
+                                val maxRow = (order.size - 1) / gridCols
+                                val col = ((centerX + colGapPx / 2f) / stepXPx).toInt().coerceIn(0, gridCols - 1)
+                                val row = ((centerY + rowGapPx / 2f) / stepYPx).toInt().coerceIn(0, maxRow)
+                                val targetIdx = (row * gridCols + col).coerceIn(0, order.lastIndex)
+                                if (targetIdx != currentIdx) {
+                                    dragOrder = order.toMutableList().apply {
+                                        add(targetIdx, removeAt(currentIdx))
+                                    }
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            }
+
+                            // 拖到视口上下边缘时自动平滑滚动列表，保持卡片紧贴手指
+                            LaunchedEffect(draggingId, cellHPx) {
+                                if (draggingId == null) return@LaunchedEffect
+                                val edgePx = with(density) { 64.dp.toPx() }
+                                while (draggingId != null) {
+                                    val vpH = listViewportBottom - listViewportTop
+                                    if (vpH > edgePx * 2f) {
+                                        val cardTop = gridTopInRoot + dragOriginSlot.y + dragOffset.y
+                                        val cardBottom = cardTop + cellHPx
+                                        val delta = when {
+                                            cardTop < listViewportTop + edgePx && list.canScrollBackward -> {
+                                                val ratio = ((listViewportTop + edgePx - cardTop) / edgePx).coerceIn(0f, 1f)
+                                                -(4f + 12f * ratio)
+                                            }
+                                            cardBottom > listViewportBottom - edgePx && list.canScrollForward -> {
+                                                val ratio = ((cardBottom - (listViewportBottom - edgePx)) / edgePx).coerceIn(0f, 1f)
+                                                4f + 12f * ratio
+                                            }
+                                            else -> 0f
+                                        }
+                                        if (delta != 0f) {
+                                            val consumed = list.scrollBy(delta)
+                                            if (consumed != 0f) {
+                                                dragOffset = dragOffset.copy(y = dragOffset.y + consumed)
+                                                syncDragTarget()
+                                            }
+                                        }
+                                    }
+                                    delay(16L)
+                                }
+                            }
+
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(totalHeight)
+                                    .onGloballyPositioned { gridTopInRoot = it.boundsInRoot().top }
+                                    .pointerInput(gridCols, cellWPx, cellHPx) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = { startPos ->
+                                                val cur = latestPrimary
+                                                if (cur.size <= 1) return@detectDragGesturesAfterLongPress
+                                                val hitIdx = hitSlotAt(startPos, cur.size)
+                                                if (hitIdx < 0) return@detectDragGesturesAfterLongPress
+                                                val acc = cur[hitIdx]
+                                                menuForId = null
+                                                draggingId = acc.id
+                                                dragOrder = cur.map { it.id }
+                                                dragOriginSlot = slotOffsetPx(hitIdx)
+                                                dragOffset = Offset.Zero
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                if (draggingId == null) return@detectDragGesturesAfterLongPress
+                                                change.consume()
+                                                dragOffset += dragAmount
+                                                syncDragTarget()
+                                            },
+                                            onDragEnd = {
+                                                val id = draggingId
+                                                val finalOrder = dragOrder
+                                                lastDragEndMs = SystemClock.uptimeMillis()
+                                                draggingId = null
+                                                dragOrder = null
+                                                dragOffset = Offset.Zero
+                                                if (id != null && finalOrder != null) {
+                                                    val cur = latestPrimary
+                                                    val fromIdx = cur.indexOfFirst { it.id == id }
+                                                    val toIdx = finalOrder.indexOf(id)
+                                                    if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
+                                                        latestMove(fromIdx, toIdx)
+                                                    }
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                lastDragEndMs = SystemClock.uptimeMillis()
+                                                draggingId = null
+                                                dragOrder = null
+                                                dragOffset = Offset.Zero
+                                            },
+                                        )
+                                    },
+                            ) {
+                                val activeOrder = dragOrder
+                                primaryAccounts.forEachIndexed { primaryIdx, a ->
+                                    key(a.id) {
+                                        val isDragging = draggingId == a.id
+                                        val visualIdx = activeOrder?.indexOf(a.id)?.takeIf { it >= 0 } ?: primaryIdx
+                                        val targetPos = slotOffsetPx(visualIdx)
+                                        val animPos = remember { Animatable(targetPos, Offset.VectorConverter) }
+
+                                        LaunchedEffect(isDragging, dragOffset, dragOriginSlot) {
+                                            if (isDragging) {
+                                                animPos.snapTo(dragOriginSlot + dragOffset)
+                                            }
+                                        }
+                                        LaunchedEffect(targetPos, isDragging, cellWPx) {
+                                            if (!isDragging && animPos.value != targetPos) {
+                                                animPos.animateTo(
+                                                    targetPos,
+                                                    animationSpec = spring(
+                                                        stiffness = Spring.StiffnessMediumLow,
+                                                        dampingRatio = 0.85f,
+                                                    ),
+                                                )
+                                            }
+                                        }
+
+                                        val visualCol = visualIdx % gridCols
+                                        val isMediaSrv = a.kind.orEmpty().lowercase().let { k ->
+                                            k.isEmpty() || k == "emby" || k == "uhd"
+                                        }
+                                        val apiMuted = isMediaSrv && apiScopeMode == "selected" && normSrv(a.server) !in apiAllowedServers
+                                        val menuAnchor = if (gridCols > 1 && visualCol == gridCols - 1) MenuAnchor.CardEnd else MenuAnchor.CardStart
+                                        val renderPos = if (isDragging) dragOriginSlot + dragOffset else animPos.value
+
+                                        ServerGridCard(
+                                            a = a,
+                                            state = status[a.id],
+                                            active = a.isActive,
+                                            apiMuted = apiMuted,
+                                            isDragging = isDragging,
+                                            anyDragging = draggingId != null,
+                                            menuOpen = draggingId == null && menuForId == a.id,
+                                            menuAnchor = menuAnchor,
+                                            onDismissMenu = { menuForId = null },
+                                            menuContent = { renderServerMenu(a) },
+                                            modifier = Modifier
+                                                .width(cellW)
+                                                .offset { IntOffset(renderPos.x.roundToInt(), renderPos.y.roundToInt()) }
+                                                .zIndex(if (isDragging) 10f else 0f),
+                                            onTap = {
+                                                if (draggingId != null || SystemClock.uptimeMillis() - lastDragEndMs < 250L) return@ServerGridCard
+                                                if (!a.isActive) switchTo(a)
+                                                else {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    menuForId = a.id
+                                                }
+                                            },
+                                            onMenu = {
+                                                if (draggingId != null || SystemClock.uptimeMillis() - lastDragEndMs < 250L) return@ServerGridCard
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                menuForId = a.id
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -491,7 +638,7 @@ fun ServersPage(nav: NavController) {
 
                 item("hint") {
                     Dim3(
-                        "点按卡片切换当前服务器，点击卡片右下「⋮」或长按管理线路、图标、API 白名单等选项。",
+                        "点按卡片切换当前服务器，长按卡片可拖动换位置，点击卡片右下「⋮」管理线路、图标、API 白名单等选项。",
                         Modifier.padding(horizontal = hPad, vertical = Sp.x16),
                     )
                 }
@@ -542,18 +689,14 @@ fun ServersPage(nav: NavController) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ServerGridCard(
     a: Account,
     state: String?,
     active: Boolean,
     apiMuted: Boolean,
-    reorderMode: Boolean,
-    canMovePrev: Boolean,
-    canMoveNext: Boolean,
-    onMovePrev: () -> Unit,
-    onMoveNext: () -> Unit,
+    isDragging: Boolean,
+    anyDragging: Boolean,
     menuOpen: Boolean,
     menuAnchor: MenuAnchor,
     onDismissMenu: () -> Unit,
@@ -565,7 +708,35 @@ private fun ServerGridCard(
     val c = Lp.colors
     val icon = rememberServerIcon(a.id)
     val shape = RoundedCornerShape(16.dp)
-    val borderColor = if (active) c.acc.copy(alpha = 0.70f) else c.line
+    val dragScale by animateFloatAsState(
+        if (isDragging) 1.04f else 1f,
+        spring(stiffness = Spring.StiffnessMedium, dampingRatio = 0.78f),
+        label = "srvDragScale",
+    )
+    val dragElev by animateDpAsState(
+        if (isDragging) 14.dp else 0.dp,
+        spring(stiffness = Spring.StiffnessMedium),
+        label = "srvDragElev",
+    )
+    val cardAlpha by animateFloatAsState(
+        when {
+            isDragging -> 0.96f
+            anyDragging -> 0.88f
+            else -> 1f
+        },
+        spring(stiffness = Spring.StiffnessMedium),
+        label = "srvDragAlpha",
+    )
+    val borderColor = when {
+        isDragging -> c.acc
+        active -> c.acc.copy(alpha = 0.70f)
+        else -> c.line
+    }
+    val borderWidth = when {
+        isDragging -> 1.6.dp
+        active -> 1.2.dp
+        else -> Dim.hairline
+    }
     val bgColor = if (active && !c.isDark) c.acc.copy(alpha = 0.06f) else c.s1
     val subText: String = when {
         active -> "当前使用"
@@ -580,10 +751,18 @@ private fun ServerGridCard(
         Column(
             Modifier.fillMaxWidth()
                 .height(106.dp)
+                .graphicsLayer {
+                    scaleX = dragScale
+                    scaleY = dragScale
+                    alpha = cardAlpha
+                    shadowElevation = dragElev.toPx()
+                    this.shape = shape
+                    clip = false
+                }
                 .clip(shape)
                 .background(bgColor)
-                .border(if (active) 1.2.dp else Dim.hairline, borderColor, shape)
-                .combinedClickable(onClick = onTap, onLongClick = onMenu)
+                .border(borderWidth, borderColor, shape)
+                .clickable(onClick = onTap)
                 .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -640,46 +819,13 @@ private fun ServerGridCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (reorderMode) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(26.dp)
-                                .clip(RoundedCornerShape(R.pill))
-                                .background(if (canMovePrev) c.s2 else androidx.compose.ui.graphics.Color.Transparent)
-                                .then(if (canMovePrev) Modifier.pressable(onMovePrev) else Modifier),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                LpIcons.back,
-                                "前移",
-                                Modifier.size(15.dp),
-                                tint = if (canMovePrev) c.fg else c.fg3.copy(alpha = 0.30f),
-                            )
-                        }
-                        Box(
-                            Modifier.size(26.dp)
-                                .clip(RoundedCornerShape(R.pill))
-                                .background(if (canMoveNext) c.s2 else androidx.compose.ui.graphics.Color.Transparent)
-                                .then(if (canMoveNext) Modifier.pressable(onMoveNext) else Modifier),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                LpIcons.chevR,
-                                "后移",
-                                Modifier.size(15.dp),
-                                tint = if (canMoveNext) c.fg else c.fg3.copy(alpha = 0.30f),
-                            )
-                        }
-                    }
-                } else {
-                    Box(
-                        Modifier.size(28.dp)
-                            .clip(RoundedCornerShape(R.pill))
-                            .pressable(onMenu),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(LpIcons.more, "服务器选项", Modifier.size(16.dp), tint = c.fg3)
-                    }
+                Box(
+                    Modifier.size(28.dp)
+                        .clip(RoundedCornerShape(R.pill))
+                        .pressable(onMenu),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(LpIcons.more, "服务器选项", Modifier.size(16.dp), tint = c.fg3)
                 }
             }
         }
