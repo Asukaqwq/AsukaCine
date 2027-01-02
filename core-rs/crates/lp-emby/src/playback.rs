@@ -157,7 +157,7 @@ fn abs_url(s: &Session, path: &str) -> String {
         u.push_str("api_key=");
         u.push_str(&s.token);
     }
-    u
+    crate::zspace::normalize_media_url(&u)
 }
 
 fn external_subs(s: &Session, ms: &RawMediaSource, item_id: &str, ms_id: &str) -> Vec<ExternalSub> {
@@ -378,16 +378,17 @@ impl EmbyClient {
             let ext = ms
                 .container
                 .as_deref()
+                .map(str::trim)
                 .filter(|c| !c.is_empty())
                 .map(|c| format!(".{c}"))
                 .unwrap_or_default();
-            format!(
+            crate::zspace::normalize_media_url(&format!(
                 "{}/Videos/{}/stream{ext}?static=true&mediaSourceId={}&api_key={}",
                 s.server,
                 url_enc(item_id),
                 url_enc(&ms_id),
                 url_enc(&s.token)
-            )
+            ))
         };
 
         Ok(PlaybackTarget {
@@ -463,7 +464,7 @@ impl EmbyClient {
     }
 
     pub fn report_stopped(&self, s: &Session, t: &PlaybackTarget, pos_secs: f64) -> Result<(), EmbyError> {
-        self.post_report(
+        let res = self.post_report(
             s,
             "/Stopped",
             json!({
@@ -472,6 +473,8 @@ impl EmbyClient {
                 "PlaySessionId": t.play_session_id,
                 "PositionTicks": secs_to_ticks(pos_secs),
             }),
-        )
+        );
+        crate::zspace::invalidate_resume(s);
+        res
     }
 }

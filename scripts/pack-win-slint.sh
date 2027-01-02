@@ -12,7 +12,7 @@ APP="$ROOT/apps/windows-slint"
 STAGE="$OUT/LinPlayer"
 
 BASE_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/apps/windows-slint/Cargo.toml" | head -n 1)"
-export LP_VERSION="${LP_VERSION:-${BASE_VER:-2.1.0}-dev}"
+export LP_VERSION="${LP_VERSION:-${BASE_VER:-2.2.0}-dev}"
 echo "版本: $LP_VERSION"
 
 rm -rf "$STAGE"

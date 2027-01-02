@@ -14,6 +14,7 @@ pub mod ratelimit;
 pub mod search;
 pub mod tmdb_episodes;
 pub mod types;
+pub mod zspace;
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};

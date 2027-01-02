@@ -394,6 +394,17 @@ impl EmbyClient {
             })
             .unwrap_or_default();
 
+        let mut detail_played = ud["Played"].as_bool().unwrap_or(false);
+        let mut detail_child_count = j["ChildCount"].as_i64();
+        crate::zspace::patch_item_detail(
+            self,
+            s,
+            &id,
+            &typ,
+            &mut detail_child_count,
+            &mut detail_played,
+        );
+
         Ok(ItemDetail {
             id,
             name: detail_name,
@@ -407,7 +418,7 @@ impl EmbyClient {
             has_primary,
             has_backdrop,
             is_favorite: ud["IsFavorite"].as_bool().unwrap_or(false),
-            played: ud["Played"].as_bool().unwrap_or(false),
+            played: detail_played,
             season_id: j["SeasonId"].as_str().map(ToString::to_string),
             series_name: j["SeriesName"].as_str().map(ToString::to_string),
             series_id: j["SeriesId"].as_str().map(ToString::to_string),
@@ -423,7 +434,7 @@ impl EmbyClient {
                 .filter(|v| !v.is_empty())
                 .map(ToString::to_string),
             tagline,
-            child_count: j["ChildCount"].as_i64(),
+            child_count: detail_child_count,
             tags,
             studios,
             original_title: j["OriginalTitle"]
@@ -510,6 +521,7 @@ impl EmbyClient {
                 });
             }
         }
+        crate::zspace::patch_seasons(self, s, series_id, &mut out);
         Ok(out)
     }
 
@@ -547,6 +559,7 @@ impl EmbyClient {
             );
             if let Ok(mut page) = self.fetch_page(s, &std_u) {
                 if !page.items.is_empty() || page.total == 0 {
+                    crate::zspace::patch_episodes_played(self, s, &series_id, &mut page.items);
                     self.enrich_episodes_with_tmdb(s, &series_id, &mut page.items);
                     return Ok(page);
                 }
@@ -560,6 +573,7 @@ impl EmbyClient {
             );
             if let Ok(mut page) = self.fetch_page(s, &std_u) {
                 if !page.items.is_empty() {
+                    crate::zspace::patch_episodes_played(self, s, parent_id, &mut page.items);
                     self.enrich_episodes_with_tmdb(s, parent_id, &mut page.items);
                     return Ok(page);
                 }
@@ -578,6 +592,7 @@ impl EmbyClient {
         } else {
             &series_id
         };
+        crate::zspace::patch_episodes_played(self, s, enrich_sid, &mut page.items);
         self.enrich_episodes_with_tmdb(s, enrich_sid, &mut page.items);
         Ok(page)
     }
@@ -595,6 +610,7 @@ impl EmbyClient {
         );
         if let Ok(mut items) = self.fetch_all_paged(s, &std_base, 3000) {
             if !items.is_empty() {
+                crate::zspace::patch_episodes_played(self, s, series_id, &mut items);
                 self.enrich_episodes_with_tmdb(s, series_id, &mut items);
                 return Ok(items);
             }
@@ -607,6 +623,7 @@ impl EmbyClient {
         );
         let mut items = self.fetch_all_paged(s, &base, 3000)?;
         if !items.is_empty() {
+            crate::zspace::patch_episodes_played(self, s, series_id, &mut items);
             self.enrich_episodes_with_tmdb(s, series_id, &mut items);
         }
         Ok(items)

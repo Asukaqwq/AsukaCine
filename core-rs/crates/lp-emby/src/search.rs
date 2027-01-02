@@ -72,6 +72,7 @@ impl EmbyClient {
         if !types.is_empty() {
             items.retain(|it| types.iter().any(|t| t == &it.type_));
         }
+        crate::zspace::enrich_series_items(self, s, &mut items);
         Ok(items)
     }
 
@@ -83,7 +84,13 @@ impl EmbyClient {
             url_enc(item_id),
             url_enc(&s.user_id)
         );
-        self.fetch_items(s, &u)
+        let mut items = self.fetch_items(s, &u).unwrap_or_default();
+        if items.is_empty() {
+            items = crate::zspace::fallback_similar(self, s, item_id, limit);
+        } else {
+            crate::zspace::enrich_series_items(self, s, &mut items);
+        }
+        Ok(items)
     }
 
     pub fn person(&self, s: &Session, person_id: &str) -> Result<PersonDetail, EmbyError> {
@@ -137,6 +144,8 @@ impl EmbyClient {
             url_enc(&s.user_id),
             url_enc(person_id)
         );
-        self.fetch_items(s, &u)
+        let mut items = self.fetch_items(s, &u)?;
+        crate::zspace::enrich_series_items(self, s, &mut items);
+        Ok(items)
     }
 }

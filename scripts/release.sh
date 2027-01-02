@@ -13,7 +13,7 @@ cd "$ROOT"
 source "$ROOT/scripts/env.sh" >/dev/null 2>&1 || true
 
 VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/apps/windows-slint/Cargo.toml" | head -n 1)"
-VER="${VER:-2.1.0}"
+VER="${VER:-2.2.0}"
 PACK=1
 [ "${1:-}" = "--no-pack" ] && PACK=""
 

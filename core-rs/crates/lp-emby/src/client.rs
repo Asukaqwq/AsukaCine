@@ -359,7 +359,11 @@ impl EmbyClient {
             url_enc(&s.user_id),
             url_enc(item_id)
         );
-        self.toggle(s, &u, played)
+        let res = self.toggle(s, &u, played);
+        if res.is_ok() {
+            crate::zspace::invalidate_resume(s);
+        }
+        res
     }
 
     pub fn hide_resume(&self, s: &Session, item_id: &str, hide: bool) -> Result<(), EmbyError> {
@@ -369,7 +373,11 @@ impl EmbyClient {
             url_enc(&s.user_id),
             url_enc(item_id)
         );
-        self.post_plain(s, &u)
+        let res = self.post_plain(s, &u);
+        if res.is_ok() {
+            crate::zspace::invalidate_resume(s);
+        }
+        res
     }
 
     pub fn is_admin(&self, s: &Session) -> Result<bool, EmbyError> {
@@ -398,12 +406,16 @@ impl EmbyClient {
             s.server,
             url_enc(item_id)
         );
-        self.post_admin(s, &u)
+        let res = self.post_admin(s, &u);
+        crate::zspace::invalidate_all_for_server(&s.server);
+        res
     }
 
     pub fn scan_all_libraries(&self, s: &Session) -> Result<(), EmbyError> {
         let u = format!("{}/Library/Refresh", s.server);
-        self.post_admin(s, &u)
+        let res = self.post_admin(s, &u);
+        crate::zspace::invalidate_all_for_server(&s.server);
+        res
     }
 
     fn post_admin(&self, s: &Session, url: &str) -> Result<(), EmbyError> {
@@ -460,12 +472,14 @@ impl EmbyClient {
         let j: Value =
             serde_json::from_slice(&b).map_err(|e| EmbyError::Parse(format!("解析失败: {e}")))?;
         let n = |k: &str| j[k].as_u64().unwrap_or(0);
-        Ok(Counts {
+        let mut counts = Counts {
             movie: n("MovieCount"),
             series: n("SeriesCount"),
             episode: n("EpisodeCount"),
             boxset: n("BoxSetCount"),
-        })
+        };
+        crate::zspace::enrich_counts(self, s, &mut counts);
+        Ok(counts)
     }
 
     pub fn item_for_history(&self, s: &Session, item_id: &str) -> Result<Item, EmbyError> {

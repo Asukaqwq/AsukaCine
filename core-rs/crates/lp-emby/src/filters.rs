@@ -98,6 +98,9 @@ impl EmbyClient {
             out.studios = st;
             out.official_ratings = or;
         }
+        if out.genres.is_empty() && !is_rate_limited(&s.server) {
+            out.genres = crate::zspace::fallback_genres(self, s, parent_id);
+        }
 
         if !is_rate_limited(&s.server)
             && (!out.genres.is_empty()

@@ -49,7 +49,7 @@ fn any_fold(want: &[String], have: &[String]) -> bool {
 }
 
 impl ItemQuery {
-    fn needs_local_filter(&self) -> bool {
+    pub(crate) fn needs_local_filter(&self) -> bool {
         !self.genres.is_empty()
             || !self.tags.is_empty()
             || !self.studios.is_empty()
@@ -59,7 +59,7 @@ impl ItemQuery {
             || self.played.is_some()
     }
 
-    fn matches(&self, it: &Item) -> bool {
+    pub(crate) fn matches(&self, it: &Item) -> bool {
         if !any_fold(&self.genres, &it.genres) {
             return false;
         }
@@ -227,10 +227,15 @@ impl EmbyClient {
 
     pub fn views(&self, s: &Session) -> Result<Vec<Item>, EmbyError> {
         let u = format!("{}/Users/{}/Views", s.server, url_enc(&s.user_id));
-        Ok(self.fetch_page(s, &u)?.items)
+        let mut items = self.fetch_page(s, &u)?.items;
+        crate::zspace::augment_views(self, s, &mut items);
+        Ok(items)
     }
 
     pub fn items(&self, s: &Session, parent_id: &str, q: &ItemQuery) -> Result<Page, EmbyError> {
+        if parent_id == crate::zspace::VIRTUAL_BOXSETS_ID {
+            return Ok(crate::zspace::list_virtual_boxsets(self, s, Some(q)));
+        }
         let limit = clamp_limit(q.limit.unwrap_or(SERVER_PAGE_CAP), SERVER_PAGE_CAP);
         let sort_by = q
             .sort_by
@@ -243,33 +248,35 @@ impl EmbyClient {
             .filter(|v| !v.is_empty())
             .unwrap_or("Ascending");
 
-        let mut u = format!(
-            "{}/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=PrimaryImageAspectRatio,Genres,Tags,Studios,ProductionYear,CommunityRating,MediaSources&Limit={limit}",
+        let mut base = format!(
+            "{}/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=PrimaryImageAspectRatio,Genres,Tags,Studios,ProductionYear,CommunityRating,MediaSources",
             s.server,
             url_enc(&s.user_id),
             url_enc(parent_id),
         );
-        if let Some(si) = q.start_index {
-            u.push_str(&format!("&StartIndex={si}"));
-        }
-        u.push_str(&format!(
+        base.push_str(&format!(
             "&SortBy={}&SortOrder={}",
             url_enc(sort_by),
             url_enc(sort_order)
         ));
-        push_list(&mut u, "Genres", &q.genres, "|");
-        push_list(&mut u, "Tags", &q.tags, "|");
-        push_list(&mut u, "Studios", &q.studios, "|");
-        push_list(&mut u, "StudioIds", &q.studio_ids, ",");
+        push_list(&mut base, "Genres", &q.genres, "|");
+        push_list(&mut base, "Tags", &q.tags, "|");
+        push_list(&mut base, "Studios", &q.studios, "|");
+        push_list(&mut base, "StudioIds", &q.studio_ids, ",");
         if !q.years.is_empty() {
             let ys: Vec<String> = q.years.iter().map(ToString::to_string).collect();
-            u.push_str(&format!("&Years={}", ys.join(",")));
+            base.push_str(&format!("&Years={}", ys.join(",")));
         }
         if let Some(min) = q.rating_min {
-            u.push_str(&format!("&MinCommunityRating={min}"));
+            base.push_str(&format!("&MinCommunityRating={min}"));
         }
         if let Some(pl) = q.played {
-            u.push_str(&format!("&IsPlayed={pl}"));
+            base.push_str(&format!("&IsPlayed={pl}"));
+        }
+
+        let mut u = format!("{base}&Limit={limit}");
+        if let Some(si) = q.start_index {
+            u.push_str(&format!("&StartIndex={si}"));
         }
 
         let mut page = self.fetch_page(s, &u)?;
@@ -280,11 +287,15 @@ impl EmbyClient {
                 page.total = page.items.len() as i64;
             }
         }
+        crate::zspace::postprocess_library_page(self, s, parent_id, q, &base, &mut page);
         Ok(page)
     }
 
     pub fn latest(&self, s: &Session, parent_id: &str, limit: usize) -> Result<Vec<Item>, EmbyError> {
         let limit = clamp_limit(limit, 20);
+        if parent_id == crate::zspace::VIRTUAL_BOXSETS_ID {
+            return Ok(crate::zspace::latest_virtual_boxsets(self, s, limit));
+        }
         let u = format!(
             "{}/Users/{}/Items/Latest?ParentId={}&GroupItems=true&Limit={limit}&Fields=PrimaryImageAspectRatio,MediaSources",
             s.server,
@@ -294,7 +305,9 @@ impl EmbyClient {
         let b = self.get_bytes(s, &u)?;
         let raws: Vec<RawItem> =
             serde_json::from_slice(&b).map_err(|e| EmbyError::Parse(format!("解析失败: {e}")))?;
-        Ok(filter_blocked(raws.into_iter().map(from_raw).collect()))
+        let mut items = filter_blocked(raws.into_iter().map(from_raw).collect());
+        crate::zspace::postprocess_latest(self, s, parent_id, &mut items, limit);
+        Ok(items)
     }
 
     pub fn resume(&self, s: &Session, limit: usize) -> Result<Vec<Item>, EmbyError> {
@@ -318,6 +331,9 @@ impl EmbyClient {
     }
 
     pub fn collections(&self, s: &Session) -> Result<Vec<Item>, EmbyError> {
+        if crate::zspace::is_zspace(s) {
+            return Ok(crate::zspace::list_virtual_boxsets(self, s, None).items);
+        }
         let u = format!(
             "{}/Users/{}/Items?IncludeItemTypes=BoxSet&Recursive=true&SortBy=SortName&SortOrder=Ascending&Fields=PrimaryImageAspectRatio,Genres,ProductionYear,CommunityRating,MediaSources&Limit={SERVER_PAGE_CAP}",
             s.server,
@@ -332,7 +348,9 @@ impl EmbyClient {
             s.server,
             url_enc(&s.user_id)
         );
-        self.fetch_all_paged(s, &base, 2000)
+        let mut items = self.fetch_all_paged(s, &base, 2000)?;
+        crate::zspace::enrich_series_items(self, s, &mut items);
+        Ok(items)
     }
 
     pub fn collection(&self, s: &Session, boxset_id: &str) -> Result<CollectionItems, EmbyError> {
@@ -352,6 +370,7 @@ impl EmbyClient {
                 ),
             )?;
         }
+        crate::zspace::postprocess_collection_items(self, s, boxset_id, &mut items);
         let mut movies = Vec::new();
         let mut series = Vec::new();
         let mut others = Vec::new();
