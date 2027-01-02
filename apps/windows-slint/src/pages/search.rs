@@ -134,66 +134,103 @@ pub fn quick_search(ctx: &AppCtx, query: String) {
         return;
     };
     let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        if QUICK_SEQ.load(Ordering::SeqCst) != ticket {
-            return;
-        }
-        let args = sess.to_args_with(json!({
-            "query": q,
-            "types": ["Movie", "Series"],
-            "limit": 8,
-        }));
-        let (items, urls) = ctx
-            .core
-            .emby_search(args)
-            .map(|v| json_array_to_media_items(&v, &sess.server, false))
-            .unwrap_or_default();
-        if QUICK_SEQ.load(Ordering::SeqCst) != ticket {
-            return;
-        }
-        let (prefilled, missing) = split_prefilled_posters(items, urls, 160);
-        let ui_weak = ctx.ui.clone();
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                ui.set_quick_search_results(build_prefilled_model(prefilled));
+    let _ = slint::invoke_from_event_loop(move || {
+        slint::Timer::single_shot(std::time::Duration::from_millis(250), move || {
+            if QUICK_SEQ.load(Ordering::SeqCst) != ticket {
+                return;
             }
-        });
-        if !missing.is_empty() {
-            let ui_weak = ctx.ui.clone();
-            images::batch_load_for_indices_scoped(
-                &ctx.core,
-                Scope::Global,
-                Priority::Hero,
-                missing,
-                160,
-                move |idx, decoded| {
-                    if QUICK_SEQ.load(Ordering::SeqCst) != ticket {
-                        return;
+            let ctx = ctx.clone();
+            let sess = sess.clone();
+            let q = q.clone();
+            std::thread::spawn(move || {
+                if QUICK_SEQ.load(Ordering::SeqCst) != ticket {
+                    return;
+                }
+                let args = sess.to_args_with(json!({
+                    "query": q,
+                    "types": ["Movie", "Series"],
+                    "limit": 8,
+                }));
+                let (items, urls) = ctx
+                    .core
+                    .emby_search(args)
+                    .map(|v| json_array_to_media_items(&v, &sess.server, false))
+                    .unwrap_or_default();
+                if QUICK_SEQ.load(Ordering::SeqCst) != ticket {
+                    return;
+                }
+                let (prefilled, missing) = split_prefilled_posters(items, urls, 160);
+                let ui_weak = ctx.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_quick_search_results(build_prefilled_model(prefilled));
                     }
-                    let ui_weak = ui_weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if QUICK_SEQ.load(Ordering::SeqCst) != ticket {
-                            return;
-                        }
-                        let Some(ui) = ui_weak.upgrade() else {
-                            return;
-                        };
-                        let model = ui.get_quick_search_results();
-                        let Some(vec_model) =
-                            model.as_any().downcast_ref::<VecModel<MediaItemData>>()
-                        else {
-                            return;
-                        };
-                        if let Some(mut row) = vec_model.row_data(idx) {
-                            row.poster = decoded.to_slint();
-                            row.has_poster = true;
-                            vec_model.set_row_data(idx, row);
-                        }
-                    });
-                },
-            );
-        }
+                });
+                if !missing.is_empty() {
+                    let ui_weak = ctx.ui.clone();
+                    let pending: std::sync::Arc<
+                        std::sync::Mutex<(Vec<(usize, images::DecodedImage)>, bool)>,
+                    > = std::sync::Arc::new(std::sync::Mutex::new((Vec::new(), false)));
+                    images::batch_load_for_indices_scoped(
+                        &ctx.core,
+                        Scope::Global,
+                        Priority::Hero,
+                        missing,
+                        160,
+                        move |idx, decoded| {
+                            if QUICK_SEQ.load(Ordering::SeqCst) != ticket {
+                                return;
+                            }
+                            let need_schedule = {
+                                let Ok(mut g) = pending.lock() else {
+                                    return;
+                                };
+                                g.0.push((idx, decoded));
+                                if !g.1 {
+                                    g.1 = true;
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if !need_schedule {
+                                return;
+                            }
+                            let ui_weak = ui_weak.clone();
+                            let pending_flush = std::sync::Arc::clone(&pending);
+                            let _ = slint::invoke_from_event_loop(move || {
+                                let batch = {
+                                    let Ok(mut g) = pending_flush.lock() else {
+                                        return;
+                                    };
+                                    g.1 = false;
+                                    std::mem::take(&mut g.0)
+                                };
+                                if batch.is_empty() || QUICK_SEQ.load(Ordering::SeqCst) != ticket {
+                                    return;
+                                }
+                                let Some(ui) = ui_weak.upgrade() else {
+                                    return;
+                                };
+                                let model = ui.get_quick_search_results();
+                                let Some(vec_model) =
+                                    model.as_any().downcast_ref::<VecModel<MediaItemData>>()
+                                else {
+                                    return;
+                                };
+                                for (row_idx, dec) in batch {
+                                    if let Some(mut row) = vec_model.row_data(row_idx) {
+                                        row.poster = dec.to_slint();
+                                        row.has_poster = true;
+                                        vec_model.set_row_data(row_idx, row);
+                                    }
+                                }
+                            });
+                        },
+                    );
+                }
+            });
+        });
     });
 }
 

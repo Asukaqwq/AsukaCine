@@ -298,11 +298,22 @@ fn resolve_indexed_url(source: &str, base_url: &str, rel: &str) -> Option<String
     Some(format!("{prefix}/{}", escaped.join("/")))
 }
 
+fn is_safe_actor_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', '\0'])
+        && !name.contains("..")
+}
+
 fn is_under_dir(target: &Path, root: &Path) -> bool {
-    if target == root {
+    let Ok(canon_root) = fs::canonicalize(root) else {
         return false;
-    }
-    target.starts_with(root)
+    };
+    let Ok(canon_target) = fs::canonicalize(target) else {
+        return false;
+    };
+    canon_target != canon_root && canon_target.starts_with(&canon_root)
 }
 
 fn read_local_image(p: &Path) -> Option<Vec<u8>> {
@@ -449,20 +460,28 @@ impl LocalServer {
             String::new()
         };
 
-        // 2) 优先命中持久化缓存
+        // 2) 优先命中持久化缓存（L1 内存零拷贝 + L2 磁盘异步不阻塞 Tokio worker）
         if !force_refresh {
             if let Some((_, ref origin, ref up, ref key, p_raw)) = primary_info {
-                if let Some(b) = self.lookup_cached(origin, primary, up, key, wq, hq, p_raw) {
+                if let Some(b) = self
+                    .lookup_cached_async(origin, primary, up, key, wq, hq, p_raw)
+                    .await
+                {
                     if is_likely_image(&b) {
-                        let mut data = b.to_vec();
-                        if !p_raw && data.len() > HEAL_SIZE_THRESHOLD {
-                            let shrunk = downscale_limited(data.clone(), want_h).await;
-                            if shrunk.len() < data.len() {
-                                data = shrunk;
-                                lp_imgcache::put_2l(key, Arc::from(data.as_slice()));
+                        if !p_raw && b.len() > HEAL_SIZE_THRESHOLD {
+                            let orig_len = b.len();
+                            let shrunk = downscale_limited(b.to_vec(), want_h).await;
+                            if shrunk.len() < orig_len {
+                                let arc: Arc<[u8]> = Arc::from(shrunk.as_slice());
+                                lp_imgcache::mem_put(key, Arc::clone(&arc));
+                                let k_disk = key.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    lp_imgcache::put_disk(&k_disk, &arc)
+                                });
+                                return write_image(shrunk, true, p_raw);
                             }
                         }
-                        return write_image(data, true, p_raw);
+                        return write_image(Bytes::from_owner(b), true, p_raw);
                     }
                 }
             }
@@ -471,9 +490,23 @@ impl LocalServer {
                 None => true,
             };
             if !fb_key.is_empty() && primary_is_neg {
-                if let Some(b) = lp_imgcache::get_2l(&fb_key) {
+                let hit = match lp_imgcache::mem_get(&fb_key) {
+                    Some(b) => Some(b),
+                    None => {
+                        let k_disk = fb_key.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let b = lp_imgcache::get_disk(&k_disk)?;
+                            lp_imgcache::mem_put(&k_disk, Arc::clone(&b));
+                            Some(b)
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    }
+                };
+                if let Some(b) = hit {
                     if is_likely_image(&b) {
-                        return write_image(b.to_vec(), true, true);
+                        return write_image(Bytes::from_owner(b), true, true);
                     }
                 }
             }
@@ -514,9 +547,23 @@ impl LocalServer {
             return text_resp(StatusCode::NOT_FOUND, "演员头像不可用");
         }
         if !force_refresh {
-            if let Some(b) = lp_imgcache::get_2l(&fb_key) {
+            let hit = match lp_imgcache::mem_get(&fb_key) {
+                Some(b) => Some(b),
+                None => {
+                    let k_disk = fb_key.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let b = lp_imgcache::get_disk(&k_disk)?;
+                        lp_imgcache::mem_put(&k_disk, Arc::clone(&b));
+                        Some(b)
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                }
+            };
+            if let Some(b) = hit {
                 if is_likely_image(&b) {
-                    return write_image(b.to_vec(), true, true);
+                    return write_image(Bytes::from_owner(b), true, true);
                 }
             }
             if self.is_actor_neg(false, &fb_key).await {
@@ -535,7 +582,10 @@ impl LocalServer {
                         b = shrunk;
                     }
                 }
-                lp_imgcache::put_2l(&fb_key, Arc::from(b.as_slice()));
+                let arc: Arc<[u8]> = Arc::from(b.as_slice());
+                lp_imgcache::mem_put(&fb_key, Arc::clone(&arc));
+                let k_disk = fb_key.clone();
+                tokio::task::spawn_blocking(move || lp_imgcache::put_disk(&k_disk, &arc));
                 write_image(b, false, true)
             }
             Ok(_) => {
@@ -832,12 +882,23 @@ impl LocalServer {
         if clean_root.as_os_str().is_empty() {
             return Err(UpstreamErr::NotFound);
         }
-        for ext in [".jpg", ".jpeg", ".png", ".webp"] {
-            let cand = clean_root.join(format!("{name}{ext}"));
-            if is_under_dir(&cand, &clean_root) {
-                if let Some(b) = read_local_image(&cand) {
-                    return Ok(b);
+        if is_safe_actor_filename(name) {
+            let root_c = clean_root.clone();
+            let name_c = name.to_string();
+            if let Ok(Some(b)) = tokio::task::spawn_blocking(move || {
+                for ext in [".jpg", ".jpeg", ".png", ".webp"] {
+                    let cand = root_c.join(format!("{name_c}{ext}"));
+                    if is_under_dir(&cand, &root_c) {
+                        if let Some(b) = read_local_image(&cand) {
+                            return Some(b);
+                        }
+                    }
                 }
+                None
+            })
+            .await
+            {
+                return Ok(b);
             }
         }
         let idx = self
@@ -845,10 +906,17 @@ impl LocalServer {
             .await;
         if let Some(target) = lookup_index(&idx, name) {
             let tp = PathBuf::from(target);
-            if is_under_dir(&tp, &clean_root) {
-                if let Some(b) = read_local_image(&tp) {
-                    return Ok(b);
+            let root_c = clean_root;
+            if let Ok(Some(b)) = tokio::task::spawn_blocking(move || {
+                if is_under_dir(&tp, &root_c) {
+                    read_local_image(&tp)
+                } else {
+                    None
                 }
+            })
+            .await
+            {
+                return Ok(b);
             }
         }
         Err(UpstreamErr::NotFound)
@@ -1018,4 +1086,34 @@ pub(crate) fn text_resp(status: StatusCode, msg: &str) -> Response<Full<Bytes>> 
 
 pub(crate) fn new_actor_state() -> Arc<Mutex<ActorAvatarState>> {
     Arc::new(Mutex::new(ActorAvatarState::default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_under_dir_rejects_parent_traversal() {
+        let base = std::env::temp_dir().join(format!(
+            "lp_actor_traversal_{}",
+            std::process::id()
+        ));
+        let root = base.join("avatars");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&root).unwrap();
+        let outside = base.join("secret.png");
+        let inside = root.join("alice.png");
+        let png = b"\x89PNG\r\n\x1a\n00000000";
+        fs::write(&outside, png).unwrap();
+        fs::write(&inside, png).unwrap();
+
+        assert!(is_under_dir(&inside, &root));
+        assert!(!is_under_dir(&root.join("../secret.png"), &root));
+        assert!(!is_under_dir(&outside, &root));
+        assert!(!is_safe_actor_filename("../secret"));
+        assert!(!is_safe_actor_filename("..\\secret"));
+        assert!(is_safe_actor_filename("alice"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

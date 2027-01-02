@@ -41,15 +41,11 @@ pub struct CalendarDto {
 }
 
 impl CalendarDto {
-    fn into_slint(&self) -> CalendarEntryData {
-        let mut poster = Image::default();
-        let mut has_poster = false;
-        if !self.poster_url.is_empty() {
-            if let Some(cached) = images::try_cached(&self.poster_url, 260) {
-                poster = cached.to_slint();
-                has_poster = true;
-            }
-        }
+    fn into_slint_with_poster(&self, cached: Option<images::DecodedImage>) -> CalendarEntryData {
+        let (poster, has_poster) = match cached {
+            Some(dec) => (dec.to_slint(), true),
+            None => (Image::default(), false),
+        };
         CalendarEntryData {
             key: SharedString::from(self.key.as_str()),
             title: SharedString::from(self.title.as_str()),
@@ -207,23 +203,48 @@ fn rebuild_calendar_view(ctx: &AppCtx, selected_day: i32, only_in_library: bool)
         }
     }
 
-    // 收集需要异步加载的海报（优先按当前可见组顺序）
+    // 一次查表同时预取已解码缓存并收集待拉取海报，避免 UI 线程重复加锁查图
     let mut pending_posters: Vec<(usize, usize, String)> = Vec::new();
-    for (g_idx, (_, _, _, _, items)) in raw_groups.iter().enumerate() {
-        for (i_idx, item) in items.iter().enumerate() {
-            if !item.poster_url.is_empty() && images::try_cached(&item.poster_url, 260).is_none() {
-                pending_posters.push((g_idx, i_idx, item.poster_url.clone()));
-            }
-        }
-    }
+    let prefilled_groups: Vec<(
+        String,
+        String,
+        bool,
+        bool,
+        Vec<(CalendarDto, Option<images::DecodedImage>)>,
+    )> = raw_groups
+        .into_iter()
+        .enumerate()
+        .map(|(g_idx, (tl, sl, is_t, exact, items))| {
+            let pairs = items
+                .into_iter()
+                .enumerate()
+                .map(|(i_idx, item)| {
+                    let cached = if item.poster_url.is_empty() {
+                        None
+                    } else {
+                        let hit = images::try_cached(&item.poster_url, 260);
+                        if hit.is_none() {
+                            pending_posters.push((g_idx, i_idx, item.poster_url.clone()));
+                        }
+                        hit
+                    };
+                    (item, cached)
+                })
+                .collect();
+            (tl, sl, is_t, exact, pairs)
+        })
+        .collect();
 
     let ui_weak = ctx.ui.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
-            let slint_groups: Vec<CalendarTimelineGroup> = raw_groups
+            let slint_groups: Vec<CalendarTimelineGroup> = prefilled_groups
                 .into_iter()
                 .map(|(tl, sl, is_t, exact, items)| {
-                    let rows: Vec<CalendarEntryData> = items.iter().map(CalendarDto::into_slint).collect();
+                    let rows: Vec<CalendarEntryData> = items
+                        .into_iter()
+                        .map(|(dto, dec)| dto.into_slint_with_poster(dec))
+                        .collect();
                     CalendarTimelineGroup {
                         time_label: SharedString::from(tl),
                         sub_label: SharedString::from(sl),
@@ -252,6 +273,9 @@ fn rebuild_calendar_view(ctx: &AppCtx, selected_day: i32, only_in_library: bool)
             .map(|(g, i, _)| (g, i))
             .collect();
         let ui_w = ctx.ui.clone();
+        let expected_gen = images::current_generation(Scope::Favorites);
+        let pending: Arc<std::sync::Mutex<(Vec<(usize, usize, images::DecodedImage)>, bool)>> =
+            Arc::new(std::sync::Mutex::new((Vec::new(), false)));
         images::batch_load_for_indices_scoped(
             &ctx.core,
             Scope::Favorites,
@@ -262,18 +286,46 @@ fn rebuild_calendar_view(ctx: &AppCtx, selected_day: i32, only_in_library: bool)
                 let Some(&(g_idx, i_idx)) = coord_map.get(k) else {
                     return;
                 };
+                let need_schedule = {
+                    let Ok(mut g) = pending.lock() else {
+                        return;
+                    };
+                    g.0.push((g_idx, i_idx, dec));
+                    if !g.1 {
+                        g.1 = true;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !need_schedule {
+                    return;
+                }
                 let ui_w = ui_w.clone();
+                let pending_flush = Arc::clone(&pending);
                 let _ = slint::invoke_from_event_loop(move || {
+                    let batch = {
+                        let Ok(mut g) = pending_flush.lock() else {
+                            return;
+                        };
+                        g.1 = false;
+                        std::mem::take(&mut g.0)
+                    };
+                    if batch.is_empty() || images::current_generation(Scope::Favorites) != expected_gen {
+                        return;
+                    }
                     if let Some(ui) = ui_w.upgrade() {
                         let groups = ui.get_calendar_timeline_groups();
-                        if let Some(grp) = groups.row_data(g_idx) {
-                            if let Some(vm) =
-                                grp.items.as_any().downcast_ref::<VecModel<CalendarEntryData>>()
-                            {
-                                if let Some(mut row) = vm.row_data(i_idx) {
-                                    row.poster = dec.to_slint();
-                                    row.has_poster = true;
-                                    vm.set_row_data(i_idx, row);
+                        for (g_idx, i_idx, dec) in batch {
+                            if let Some(grp) = groups.row_data(g_idx) {
+                                if let Some(vm) =
+                                    grp.items.as_any().downcast_ref::<VecModel<CalendarEntryData>>()
+                                {
+                                    if let Some(mut row) = vm.row_data(i_idx) {
+                                        row.poster = dec.to_slint();
+                                        row.has_poster = true;
+                                        vm.set_row_data(i_idx, row);
+                                    }
                                 }
                             }
                         }
@@ -1322,6 +1374,9 @@ pub fn load_aggregate(ctx: &AppCtx) {
             }
         });
 
+        let agg_gen = images::current_generation(Scope::Favorites);
+        let agg_pending: Arc<std::sync::Mutex<(Vec<(usize, usize, images::DecodedImage)>, bool)>> =
+            Arc::new(std::sync::Mutex::new((Vec::new(), false)));
         for (c_idx, urls) in all_urls {
             let prio = if c_idx == 0 {
                 Priority::Primary
@@ -1329,6 +1384,7 @@ pub fn load_aggregate(ctx: &AppCtx) {
                 Priority::Normal
             };
             let ui_w = ctx.ui.clone();
+            let pending = Arc::clone(&agg_pending);
             images::batch_load_for_indices_scoped(
                 &ctx.core,
                 Scope::Favorites,
@@ -1336,20 +1392,48 @@ pub fn load_aggregate(ctx: &AppCtx) {
                 urls,
                 320,
                 move |i_idx, dec| {
+                    let need_schedule = {
+                        let Ok(mut g) = pending.lock() else {
+                            return;
+                        };
+                        g.0.push((c_idx, i_idx, dec));
+                        if !g.1 {
+                            g.1 = true;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if !need_schedule {
+                        return;
+                    }
                     let ui_w = ui_w.clone();
+                    let pending_flush = Arc::clone(&pending);
                     let _ = slint::invoke_from_event_loop(move || {
+                        let batch = {
+                            let Ok(mut g) = pending_flush.lock() else {
+                                return;
+                            };
+                            g.1 = false;
+                            std::mem::take(&mut g.0)
+                        };
+                        if batch.is_empty() || images::current_generation(Scope::Favorites) != agg_gen {
+                            return;
+                        }
                         if let Some(ui) = ui_w.upgrade() {
                             let model = ui.get_aggregate_cards();
-                            if let Some(card) = model.row_data(c_idx) {
-                                if let Some(vm) = card
-                                    .resume_items
-                                    .as_any()
-                                    .downcast_ref::<VecModel<MediaItemData>>()
-                                {
-                                    if let Some(mut row) = vm.row_data(i_idx) {
-                                        row.poster = dec.to_slint();
-                                        row.has_poster = true;
-                                        vm.set_row_data(i_idx, row);
+                            for (c_idx, i_idx, dec) in batch {
+                                if let Some(card) = model.row_data(c_idx) {
+                                    if let Some(vm) = card
+                                        .resume_items
+                                        .as_any()
+                                        .downcast_ref::<VecModel<MediaItemData>>()
+                                    {
+                                        if let Some(mut row) = vm.row_data(i_idx) {
+                                            row.poster = dec.to_slint();
+                                            row.has_poster = true;
+                                            vm.set_row_data(i_idx, row);
+                                        }
                                     }
                                 }
                             }

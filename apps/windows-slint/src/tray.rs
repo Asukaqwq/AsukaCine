@@ -11,7 +11,7 @@
 mod imp {
     use std::ffi::c_void;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::thread::{self, JoinHandle};
 
     use windows::Win32::Foundation::{
@@ -30,7 +30,8 @@ mod imp {
         MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
         SetForegroundWindow, SetMenuDefaultItem, SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
         TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
-        WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+        WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
+        WNDCLASSW,
     };
     use windows::core::PCWSTR;
 
@@ -99,11 +100,14 @@ mod imp {
 
     pub struct TrayGuard {
         hwnd: Arc<AtomicIsize>,
+        closing: Arc<AtomicBool>,
         thread: Option<JoinHandle<()>>,
     }
 
     impl Drop for TrayGuard {
         fn drop(&mut self) {
+            // Dekker SeqCst 屏障：先置 closing 再读 hwnd，避免 lp-tray 建窗前析构导致漏发 WM_CLOSE 永久死锁
+            self.closing.store(true, Ordering::SeqCst);
             let raw = self.hwnd.swap(0, Ordering::SeqCst);
             if raw != 0 {
                 unsafe {
@@ -174,6 +178,8 @@ mod imp {
                 hwnd,
                 None,
             );
+            // MSDN 规范：TrackPopupMenu 后补发 WM_NULL，防止点击外部区域时菜单偶发不消失
+            let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
         }
     }
@@ -259,6 +265,8 @@ mod imp {
     {
         let hwnd_slot = Arc::new(AtomicIsize::new(0));
         let hwnd_for_thread = Arc::clone(&hwnd_slot);
+        let closing_slot = Arc::new(AtomicBool::new(false));
+        let closing_for_thread = Arc::clone(&closing_slot);
 
         let handle = thread::Builder::new()
             .name("lp-tray".into())
@@ -312,6 +320,11 @@ mod imp {
                     Box::into_raw(cb) as isize,
                 );
                 hwnd_for_thread.store(hwnd.0 as isize, Ordering::SeqCst);
+                if closing_for_thread.load(Ordering::SeqCst) {
+                    hwnd_for_thread.store(0, Ordering::SeqCst);
+                    let _ = DestroyWindow(hwnd);
+                    return;
+                }
 
                 add_tray_icon(hwnd, hicon);
 
@@ -326,8 +339,28 @@ mod imp {
 
         TrayGuard {
             hwnd: hwnd_slot,
+            closing: closing_slot,
             thread: handle,
         }
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn tray_guard_immediate_drop_never_deadlocks() {
+        let t0 = Instant::now();
+        for _ in 0..20 {
+            let g = start(|| {}, || {});
+            drop(g);
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "TrayGuard drop deadlocked or stalled"
+        );
     }
 }
 

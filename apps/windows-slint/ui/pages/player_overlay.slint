@@ -1047,6 +1047,7 @@ export component PlayerOverlayWindow inherits Window {
             height: 100%;
             background: transparent;
             for dm in root.danmaku-lines: Text {
+                visible: dm.text != "";
                 x: dm.x-frac * parent.width;
                 y: dm.y-frac * parent.height;
                 text: dm.text;

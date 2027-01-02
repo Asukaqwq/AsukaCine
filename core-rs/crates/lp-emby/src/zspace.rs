@@ -31,6 +31,14 @@ const RESUME_MISS_TTL: Duration = Duration::from_secs(5);
 const BOXSETS_TTL: Duration = Duration::from_secs(15 * 60);
 const BOXSETS_MISS_TTL: Duration = Duration::from_secs(60);
 const COUNTS_TTL: Duration = Duration::from_secs(15 * 60);
+const FOLDED_PAGE_TTL: Duration = Duration::from_secs(30);
+
+static FOLDED_LIBRARY_CACHE: OnceLock<Mutex<HashMap<String, (Instant, Vec<Item>)>>> =
+    OnceLock::new();
+
+fn folded_library_cache() -> &'static Mutex<HashMap<String, (Instant, Vec<Item>)>> {
+    FOLDED_LIBRARY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 const BATCH_CONCURRENCY: usize = 4;
 const LIST_BUDGET: Duration = Duration::from_millis(4500);
@@ -258,6 +266,9 @@ pub fn invalidate_all_for_server(server: &str) {
         g.retain(|k, _| !k.starts_with(&prefix));
     }
     if let Ok(mut g) = views_cache().lock() {
+        g.retain(|k, _| !k.starts_with(&prefix));
+    }
+    if let Ok(mut g) = folded_library_cache().lock() {
         g.retain(|k, _| !k.starts_with(&prefix));
     }
 }
@@ -1008,18 +1019,50 @@ pub fn postprocess_library_page(
                     && page.total > 0
                     && (page.total as usize) <= MAX_COLLAPSE_FETCH;
 
-                let full_items = if need_full {
-                    // 整库拉取折叠防跨页重复
-                    let full_url = format!("{raw_base_url}&Limit={MAX_COLLAPSE_FETCH}");
-                    client
-                        .fetch_page(s, &full_url)
-                        .map(|p| filter_blocked(p.items))
-                        .unwrap_or_else(|_| std::mem::take(&mut page.items))
+                let folded_key = format!(
+                    "{}|{}|{}|{}",
+                    user_key(s),
+                    parent_id,
+                    q.sort_by.as_deref().unwrap_or(""),
+                    q.sort_order.as_deref().unwrap_or("")
+                );
+                let cached_folded = if need_full {
+                    folded_library_cache()
+                        .lock()
+                        .ok()
+                        .and_then(|g| {
+                            g.get(&folded_key)
+                                .filter(|(at, _)| at.elapsed() < FOLDED_PAGE_TTL)
+                                .map(|(_, v)| v.clone())
+                        })
                 } else {
-                    std::mem::take(&mut page.items)
+                    None
                 };
 
-                let mut folded = collapse_items_in_place(full_items, child_map, &cache.by_id);
+                let mut folded = if let Some(hit) = cached_folded {
+                    hit
+                } else {
+                    let full_items = if need_full {
+                        // 整库拉取折叠防跨页重复，并缓存 30s 避免连续翻页重复拉全库
+                        let full_url = format!("{raw_base_url}&Limit={MAX_COLLAPSE_FETCH}");
+                        client
+                            .fetch_page(s, &full_url)
+                            .map(|p| filter_blocked(p.items))
+                            .unwrap_or_else(|_| std::mem::take(&mut page.items))
+                    } else {
+                        std::mem::take(&mut page.items)
+                    };
+                    let f = collapse_items_in_place(full_items, child_map, &cache.by_id);
+                    if need_full {
+                        if let Ok(mut g) = folded_library_cache().lock() {
+                            if g.len() >= 32 {
+                                g.clear();
+                            }
+                            g.insert(folded_key, (Instant::now(), f.clone()));
+                        }
+                    }
+                    f
+                };
                 let new_total = folded.len() as i64;
                 if need_full {
                     let s_idx = start.min(folded.len());

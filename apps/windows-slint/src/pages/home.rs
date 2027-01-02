@@ -617,21 +617,23 @@ fn load_with_mode(ctx: &AppCtx, force_refresh: bool) {
     let home_gen = images::begin_scope(Scope::Home);
 
     let views_key = format!("{scope_id}|home:views");
-    let has_cached_views = !force_refresh && metacache::has_hint(&views_key);
-
     let ctx = ctx.clone();
     let ui_weak = ctx.ui.clone();
-    let _ = slint::invoke_from_event_loop(move || {
-        if let Some(ui) = ui_weak.upgrade() {
-            if ui.get_current_route().as_str() == "home" {
-                images::set_active_route("home");
+    let views_key_bg = views_key.clone();
+    std::thread::spawn(move || {
+        let has_cached_views = !force_refresh && metacache::has_hint(&views_key_bg);
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                if ui.get_current_route().as_str() == "home" {
+                    images::set_active_route("home");
+                }
+                // 有本地持久化缓存时零白屏秒开，不展示 Loading 遮罩（仅在视图尚未就绪时开启）
+                if !has_cached_views && ui.get_home_libraries().row_count() == 0 {
+                    ui.set_home_loading(true);
+                }
+                ui.set_home_error("".into());
             }
-            // 有本地持久化缓存时零白屏秒开，不展示 Loading 遮罩
-            if !has_cached_views {
-                ui.set_home_loading(true);
-            }
-            ui.set_home_error("".into());
-        }
+        });
     });
 
     // 1. Hero 轮播(缓存秒开，过期则后台慢拉更新供下次展示，绝不打断当前预览)

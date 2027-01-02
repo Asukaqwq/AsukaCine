@@ -909,43 +909,53 @@ pub fn probe_server_lines(ctx: &AppCtx, server_id: String) {
         }
     });
 
-    for idx in 0..count {
+    // 限流并发池（最多 6 个 worker）逐条测速，避免线路较多时瞬间拉起数十个 OS 线程
+    let next_idx = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let workers = count.min(6);
+    for _ in 0..workers {
         let c = ctx.clone();
         let sid = server_id.clone();
+        let next = std::sync::Arc::clone(&next_idx);
         std::thread::spawn(move || {
-            let res = c.core.account_probe_line(json!({
-                "server_id": sid,
-                "index": idx,
-            }));
-            let (text, tier) = match res {
-                Ok(v) => match v.get("ms").and_then(Value::as_i64) {
-                    Some(ms) => {
-                        let tier = if ms < 150 {
-                            "good"
-                        } else if ms < 400 {
-                            "mid"
-                        } else {
-                            "slow"
-                        };
-                        (format!("{ms} ms"), tier.to_string())
-                    }
-                    None => ("—".to_string(), "dead".to_string()),
-                },
-                Err(_) => ("—".to_string(), "dead".to_string()),
-            };
-            let ui_w = c.ui.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_w.upgrade() {
-                    let model = ui.get_lines_modal_items();
-                    if let Some(vm) = model.as_any().downcast_ref::<VecModel<ServerLineItem>>() {
-                        if let Some(mut row) = vm.row_data(idx) {
-                            row.latency_text = SharedString::from(text);
-                            row.latency_tier = SharedString::from(tier);
-                            vm.set_row_data(idx, row);
+            loop {
+                let idx = next.fetch_add(1, Ordering::Relaxed);
+                if idx >= count {
+                    break;
+                }
+                let res = c.core.account_probe_line(json!({
+                    "server_id": sid,
+                    "index": idx,
+                }));
+                let (text, tier) = match res {
+                    Ok(v) => match v.get("ms").and_then(Value::as_i64) {
+                        Some(ms) => {
+                            let tier = if ms < 150 {
+                                "good"
+                            } else if ms < 400 {
+                                "mid"
+                            } else {
+                                "slow"
+                            };
+                            (format!("{ms} ms"), tier.to_string())
+                        }
+                        None => ("—".to_string(), "dead".to_string()),
+                    },
+                    Err(_) => ("—".to_string(), "dead".to_string()),
+                };
+                let ui_w = c.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_w.upgrade() {
+                        let model = ui.get_lines_modal_items();
+                        if let Some(vm) = model.as_any().downcast_ref::<VecModel<ServerLineItem>>() {
+                            if let Some(mut row) = vm.row_data(idx) {
+                                row.latency_text = SharedString::from(text);
+                                row.latency_tier = SharedString::from(tier);
+                                vm.set_row_data(idx, row);
+                            }
                         }
                     }
-                }
-            });
+                });
+            }
         });
     }
 }

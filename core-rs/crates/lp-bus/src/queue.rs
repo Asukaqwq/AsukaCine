@@ -124,6 +124,10 @@ impl EventQueue {
                         }
                     }
                 }
+                // 队列已满且未命中旧 key 时严守 QUEUE_CAP 有界内存契约，拒绝无界膨胀
+                if g.buf.len() >= QUEUE_CAP {
+                    return;
+                }
             }
             EvClass::Droppable => {
                 if g.buf.len() >= QUEUE_CAP {
@@ -260,5 +264,31 @@ impl EventQueue {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_events_with_distinct_keys_respect_queue_cap() {
+        let q = EventQueue::new();
+        for i in 0..(QUEUE_CAP + 200) {
+            q.push(Event {
+                t: "event",
+                seq: 0,
+                ts: 0,
+                name: Some("download.progress".into()),
+                ok: None,
+                data: None,
+                err: None,
+                dropped: 0,
+                merge_key: Some(format!("dl-{i}")),
+            });
+        }
+        let len = q.stats()["len"].as_u64().unwrap() as usize;
+        assert!(len <= QUEUE_CAP, "queue length {len} exceeded cap {QUEUE_CAP}");
+        q.close();
     }
 }

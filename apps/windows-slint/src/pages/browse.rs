@@ -204,17 +204,15 @@ fn active_browse_server_id(ctx: &AppCtx) -> String {
 }
 
 pub fn load_root(ctx: &AppCtx) {
-    ctx.load_local_progress_from_disk();
-    let pref_idx = load_quality_pref_from_disk(ctx);
     let srv_id = active_browse_server_id(ctx);
     let stack = vec![(String::new(), "全部文件".to_string())];
+    let initial_pref = state().read().map(|g| g.quality_pref_idx).unwrap_or(0);
     {
         if let Ok(mut g) = state().write() {
             g.server_id = srv_id.clone();
             g.stack = stack.clone();
             g.search_query.clear();
             g.entries.clear();
-            g.quality_pref_idx = pref_idx;
         }
     }
     let ui_weak = ctx.ui.clone();
@@ -223,9 +221,22 @@ pub fn load_root(ctx: &AppCtx) {
             ui.set_browse_search_query("".into());
         }
     });
-    sync_crumbs_ui(ctx, &stack, "", pref_idx);
-    refresh_history(ctx, srv_id.clone());
-    fetch_dir(ctx, srv_id, String::new());
+    sync_crumbs_ui(ctx, &stack, "", initial_pref);
+    let ctx_bg = ctx.clone();
+    let stack_bg = stack;
+    let srv_bg = srv_id.clone();
+    std::thread::spawn(move || {
+        ctx_bg.load_local_progress_from_disk();
+        let pref_idx = load_quality_pref_from_disk(&ctx_bg);
+        if let Ok(mut g) = state().write() {
+            g.quality_pref_idx = pref_idx;
+        }
+        if pref_idx != initial_pref {
+            sync_crumbs_ui(&ctx_bg, &stack_bg, "", pref_idx);
+        }
+        refresh_history(&ctx_bg, srv_bg.clone());
+        fetch_dir(&ctx_bg, srv_bg, String::new());
+    });
 }
 
 pub fn ensure_loaded(ctx: &AppCtx) {
@@ -237,14 +248,25 @@ pub fn ensure_loaded(ctx: &AppCtx) {
     if need_load {
         load_root(ctx);
     } else {
-        ctx.load_local_progress_from_disk();
         let (entries, stack, sq, pref_idx) = state()
             .read()
             .map(|g| (g.entries.clone(), g.stack.clone(), g.search_query.clone(), g.quality_pref_idx))
             .unwrap_or_default();
         sync_crumbs_ui(ctx, &stack, &sq, pref_idx);
         render_entries_ui(ctx, &entries);
-        refresh_history(ctx, srv_id);
+        let ctx_bg = ctx.clone();
+        let srv_bg = srv_id;
+        std::thread::spawn(move || {
+            ctx_bg.load_local_progress_from_disk();
+            if let Ok(g) = state().read() {
+                if g.server_id == srv_bg && !g.entries.is_empty() {
+                    let latest = g.entries.clone();
+                    drop(g);
+                    render_entries_ui(&ctx_bg, &latest);
+                }
+            }
+            refresh_history(&ctx_bg, srv_bg);
+        });
     }
 }
 

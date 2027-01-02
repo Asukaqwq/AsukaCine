@@ -64,6 +64,7 @@ pub struct LocalServer {
     gate: Semaphore,
     pace: StdMutex<PaceState>,
     inflight: StdMutex<HashMap<String, Arc<InflightCall>>>,
+    unshrinkable: StdMutex<HashSet<String>>,
     pub(crate) actor_state: Arc<AsyncMutex<ActorAvatarState>>,
     stop_tx: StdMutex<Option<oneshot::Sender<()>>>,
 }
@@ -166,11 +167,12 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 pub(crate) fn write_image_ex(
-    bytes: Vec<u8>,
+    bytes: impl Into<Bytes>,
     cached: bool,
     raw: bool,
     no_store: bool,
 ) -> Response<Full<Bytes>> {
+    let bytes: Bytes = bytes.into();
     let ct = lp_imgcache::sniff(&bytes);
     let len = bytes.len();
     let cc = if no_store {
@@ -188,10 +190,10 @@ pub(crate) fn write_image_ex(
     if raw {
         b = b.header("X-LP-Raw", "1");
     }
-    b.body(Full::new(Bytes::from(bytes))).unwrap()
+    b.body(Full::new(bytes)).unwrap()
 }
 
-pub(crate) fn write_image(bytes: Vec<u8>, cached: bool, raw: bool) -> Response<Full<Bytes>> {
+pub(crate) fn write_image(bytes: impl Into<Bytes>, cached: bool, raw: bool) -> Response<Full<Bytes>> {
     write_image_ex(bytes, cached, raw, false)
 }
 
@@ -219,6 +221,7 @@ impl LocalServer {
                 gate: Semaphore::new(FETCH_SLOTS),
                 pace: StdMutex::new(PaceState::default()),
                 inflight: StdMutex::new(HashMap::new()),
+                unshrinkable: StdMutex::new(HashSet::new()),
                 actor_state: new_actor_state(),
                 stop_tx: StdMutex::new(None),
             });
@@ -354,7 +357,7 @@ impl LocalServer {
         u.to_string()
     }
 
-    pub(crate) fn lookup_cached(
+    fn collect_lookup_candidates(
         &self,
         origin: &str,
         src: &str,
@@ -363,22 +366,21 @@ impl LocalServer {
         wq: &str,
         hq: &str,
         raw: bool,
-    ) -> Option<Arc<[u8]>> {
-        if let Some(b) = lp_imgcache::get_2l(key) {
-            return Some(b);
-        }
+    ) -> Vec<(String, Option<String>)> {
+        // 每项为 (查询键, 命中后需要额外回填到 L1 的 canonical 别名)
+        let mut cands = Vec::with_capacity(8);
+        cands.push((key.to_string(), None));
         if key != upstream {
-            if let Some(b) = lp_imgcache::get_2l(upstream) {
-                lp_imgcache::mem_put(key, Arc::clone(&b));
-                return Some(b);
-            }
+            cands.push((upstream.to_string(), Some(key.to_string())));
         }
         if raw || !wq.is_empty() || !all_digits(hq) {
-            return None;
+            return cands;
         }
-        let want_h: u32 = hq.parse().ok()?;
+        let Ok(want_h) = hq.parse::<u32>() else {
+            return cands;
+        };
         if want_h == 0 {
-            return None;
+            return cands;
         }
         let cap_h = max_reusable_height(want_h);
         for &r in IMG_HEIGHT_RUNGS {
@@ -390,17 +392,50 @@ impl LocalServer {
                 continue;
             };
             let alt_key = self.canonical_key(origin, &alt_up);
-            if let Some(b) = lp_imgcache::get_2l(&alt_key) {
+            cands.push((alt_key.clone(), None));
+            if alt_key != alt_up {
+                cands.push((alt_up, Some(alt_key)));
+            }
+        }
+        cands
+    }
+
+    pub(crate) async fn lookup_cached_async(
+        &self,
+        origin: &str,
+        src: &str,
+        upstream: &str,
+        key: &str,
+        wq: &str,
+        hq: &str,
+        raw: bool,
+    ) -> Option<Arc<[u8]>> {
+        let cands = self.collect_lookup_candidates(origin, src, upstream, key, wq, hq, raw);
+        // 1) 快路径：纯内存 L1 查询，微秒级零磁盘阻塞
+        for (k, alias) in &cands {
+            if let Some(b) = lp_imgcache::mem_get(k) {
+                if let Some(ak) = alias {
+                    lp_imgcache::mem_put(ak, Arc::clone(&b));
+                }
                 return Some(b);
             }
-            if alt_key != alt_up {
-                if let Some(b) = lp_imgcache::get_2l(&alt_up) {
-                    lp_imgcache::mem_put(&alt_key, Arc::clone(&b));
+        }
+        // 2) 慢路径：把全部 L2 磁盘 stat/read 移出 4 线程 Tokio worker，避免拖垮全局网络吞吐
+        tokio::task::spawn_blocking(move || {
+            for (k, alias) in cands {
+                if let Some(b) = lp_imgcache::get_disk(&k) {
+                    lp_imgcache::mem_put(&k, Arc::clone(&b));
+                    if let Some(ak) = alias {
+                        lp_imgcache::mem_put(&ak, Arc::clone(&b));
+                    }
                     return Some(b);
                 }
             }
-        }
-        None
+            None
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     pub(crate) fn cooldown_remaining(&self, origin: &str) -> Duration {
@@ -532,7 +567,7 @@ impl LocalServer {
         Ok(out)
     }
 
-    pub(crate) fn evict_cached_variants(&self, origin: &str, src: &str, keep_key: &str) {
+    pub(crate) async fn evict_cached_variants_async(&self, origin: &str, src: &str, keep_key: &str) {
         const EVICT_RUNGS: &[u32] = &[
             120, 180, 220, 240, 330, 450, 480, 600, 720, 800, 1080, 1440, 1920,
         ];
@@ -548,10 +583,20 @@ impl LocalServer {
                 keys.insert(alt_key);
             }
         }
+        let mut disk_keys = Vec::with_capacity(keys.len());
         for k in keys {
             if k != keep_key {
-                lp_imgcache::remove_2l(&k);
+                lp_imgcache::mem_remove(&k);
+                disk_keys.push(k);
             }
+        }
+        if !disk_keys.is_empty() {
+            let _ = tokio::task::spawn_blocking(move || {
+                for k in disk_keys {
+                    lp_imgcache::remove_disk(&k);
+                }
+            })
+            .await;
         }
     }
 
@@ -661,7 +706,17 @@ impl LocalServer {
             .map_err(|_| UpstreamErr::Network("服务已关闭".into()))?;
 
         if !force_refresh {
-            if let Some(b) = lp_imgcache::get_2l(key) {
+            if let Some(b) = lp_imgcache::mem_get(key) {
+                return Ok(b.to_vec());
+            }
+            let k_disk = key.to_string();
+            if let Ok(Some(b)) = tokio::task::spawn_blocking(move || {
+                let b = lp_imgcache::get_disk(&k_disk)?;
+                lp_imgcache::mem_put(&k_disk, Arc::clone(&b));
+                Some(b)
+            })
+            .await
+            {
                 return Ok(b.to_vec());
             }
         }
@@ -685,7 +740,10 @@ impl LocalServer {
             data = downscale_limited(data, want_h).await;
         }
         if is_likely_image(&data) {
-            lp_imgcache::put_2l(key, Arc::from(data.as_slice()));
+            let arc: Arc<[u8]> = Arc::from(data.as_slice());
+            lp_imgcache::mem_put(key, Arc::clone(&arc));
+            let k_disk = key.to_string();
+            tokio::task::spawn_blocking(move || lp_imgcache::put_disk(&k_disk, &arc));
         }
         Ok(data)
     }
@@ -747,16 +805,36 @@ impl LocalServer {
         let force_refresh = q.get("refresh").map(String::as_str) == Some("1");
 
         if !force_refresh {
-            if let Some(b) = self.lookup_cached(&origin, src, &upstream, &key, wq, hq, raw) {
-                let mut data = b.to_vec();
-                if !raw && data.len() > HEAL_SIZE_THRESHOLD {
-                    let shrunk = downscale_limited(data.clone(), want_h).await;
-                    if shrunk.len() < data.len() {
-                        data = shrunk;
-                        lp_imgcache::put_2l(&key, Arc::from(data.as_slice()));
+            if let Some(b) = self
+                .lookup_cached_async(&origin, src, &upstream, &key, wq, hq, raw)
+                .await
+            {
+                let should_heal = !raw
+                    && b.len() > HEAL_SIZE_THRESHOLD
+                    && !self
+                        .unshrinkable
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .contains(&key);
+                if should_heal {
+                    let orig_len = b.len();
+                    let shrunk = downscale_limited(b.to_vec(), want_h).await;
+                    if shrunk.len() < orig_len {
+                        let arc: Arc<[u8]> = Arc::from(shrunk.as_slice());
+                        lp_imgcache::mem_put(&key, Arc::clone(&arc));
+                        let k_disk = key.clone();
+                        tokio::task::spawn_blocking(move || lp_imgcache::put_disk(&k_disk, &arc));
+                        return write_image(shrunk, true, raw);
+                    } else {
+                        let mut g = self.unshrinkable.lock().unwrap_or_else(|e| e.into_inner());
+                        if g.len() >= 2048 {
+                            g.clear();
+                        }
+                        g.insert(key.clone());
                     }
                 }
-                return write_image(data, true, raw);
+                // L1 命中零拷贝输出：Bytes::from_owner 直接复用 Arc<[u8]>，免整图 to_vec() 拷贝
+                return write_image(Bytes::from_owner(b), true, raw);
             }
         }
 
@@ -785,7 +863,7 @@ impl LocalServer {
         {
             Ok(b) => {
                 if force_refresh {
-                    self.evict_cached_variants(&origin, src, &key);
+                    self.evict_cached_variants_async(&origin, src, &key).await;
                 }
                 write_image_ex(b, false, raw, force_refresh)
             }

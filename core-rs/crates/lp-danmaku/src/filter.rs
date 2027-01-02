@@ -38,25 +38,37 @@ impl Default for FilterOptions {
     }
 }
 
-fn should_filter(text: &str, user_id: Option<&str>, words: &[String], users: &[String]) -> bool {
+fn should_filter(
+    text: &str,
+    user_id: Option<&str>,
+    words: &[&str],
+    users: &HashSet<&str>,
+) -> bool {
     if let Some(uid) = user_id {
-        if users.iter().any(|u| u == uid) {
+        if !users.is_empty() && users.contains(uid) {
             return true;
         }
     }
-    words.iter().any(|w| !w.is_empty() && text.contains(w.as_str()))
+    words.iter().any(|&w| text.contains(w))
 }
 
 pub fn apply_filter_and_dedup(mut items: Vec<Comment>, opts: &FilterOptions) -> Vec<Comment> {
     if !opts.blockwords.is_empty() || !opts.user_blocklist.is_empty() {
-        items.retain(|it| {
-            !should_filter(
-                &it.text,
-                it.user_id.as_deref(),
-                &opts.blockwords,
-                &opts.user_blocklist,
-            )
-        });
+        let words: Vec<&str> = opts
+            .blockwords
+            .iter()
+            .map(String::as_str)
+            .filter(|w| !w.is_empty())
+            .collect();
+        let users: HashSet<&str> = opts
+            .user_blocklist
+            .iter()
+            .map(String::as_str)
+            .filter(|u| !u.is_empty())
+            .collect();
+        if !words.is_empty() || !users.is_empty() {
+            items.retain(|it| !should_filter(&it.text, it.user_id.as_deref(), &words, &users));
+        }
     }
     if !opts.blocked_modes.is_empty() {
         let blocked: HashSet<i32> = opts.blocked_modes.iter().copied().collect();

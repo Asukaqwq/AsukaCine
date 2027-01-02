@@ -293,14 +293,15 @@ pub(crate) fn register_icon_commands() {
             return Err(BusError::new(E_INVALID, "缺少 server_id 或 file_path"));
         }
         let uri = icon_set_from_file(&id, &path).map_err(|e| BusError::new(E_INVALID, e))?;
-        let mut c = lp_config::current();
-        let Some(acc) = c.find(&id).cloned() else {
-            return Err(BusError::new(E_NOTFOUND, format!("找不到该服务器: {id}")));
-        };
-        let mut a2 = acc;
-        a2.icon_url = Some(path);
-        c.upsert(a2);
-        crate::commit(&c)?;
+        crate::update_and_sync(|c| {
+            let Some(acc) = c.find(&id).cloned() else {
+                return Err(BusError::new(E_NOTFOUND, format!("找不到该服务器: {id}")));
+            };
+            let mut a2 = acc;
+            a2.icon_url = Some(path);
+            c.upsert(a2);
+            Ok(())
+        })?;
         Ok(serde_json::to_value(IconData { data_uri: uri }).unwrap())
     });
 

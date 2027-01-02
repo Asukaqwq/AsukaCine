@@ -639,6 +639,22 @@ private object SharedShimmer {
         }
     }
 
+    private val observedLifecycles = java.util.WeakHashMap<androidx.lifecycle.Lifecycle, Unit>()
+    val lifecycleStarted = mutableStateOf(true)
+
+    fun observeLifecycleOnce(lifecycle: androidx.lifecycle.Lifecycle) {
+        if (observedLifecycles.containsKey(lifecycle)) return
+        observedLifecycles[lifecycle] = Unit
+        lifecycleStarted.value = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_START -> lifecycleStarted.value = true
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> lifecycleStarted.value = false
+                else -> Unit
+            }
+        })
+    }
+
     fun release() {
         refs = (refs - 1).coerceAtLeast(0)
         if (refs == 0) {
@@ -651,7 +667,7 @@ private object SharedShimmer {
 
 /**
  * 骨架。**形状必须和真实内容一致**(海报骨架就是 2:3 的块)。
- * 绘制阶段平移单一预建 Brush（0 重组、0 每帧 Brush 分配，多骨架共享同一时钟）。
+ * 绘制阶段平移单一预建 Brush（0 重组、0 每帧 Brush 分配，多骨架共享同一时钟与单一生命周期监听）。
  */
 @Composable
 fun Skeleton(m: Modifier = Modifier, corner: androidx.compose.ui.unit.Dp = R.md) {
@@ -660,20 +676,8 @@ fun Skeleton(m: Modifier = Modifier, corner: androidx.compose.ui.unit.Dp = R.md)
     val composeScope = rememberCoroutineScope()
     val frameClock = remember(composeScope) { composeScope.coroutineContext[MonotonicFrameClock] }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    var started by remember(lifecycle) {
-        mutableStateOf(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
-    }
-    DisposableEffect(lifecycle) {
-        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_START -> started = true
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> started = false
-                else -> Unit
-            }
-        }
-        lifecycle.addObserver(obs)
-        onDispose { lifecycle.removeObserver(obs) }
-    }
+    remember(lifecycle) { SharedShimmer.observeLifecycleOnce(lifecycle); true }
+    val started = SharedShimmer.lifecycleStarted.value
     DisposableEffect(motion, frameClock, started) {
         if (started) {
             SharedShimmer.acquire(motion, frameClock)

@@ -52,10 +52,13 @@ object DanmakuStyle {
     /** 排好版的那一份。null = 还没灌语料。 */
     val layout = mutableStateOf<DmLayout?>(null)
 
-    /** 重新取一次排版。灌完语料、改完设置都要调。 */
+    /** 重新取一次排版。灌完语料、改完设置都要调。大弹幕池解析移至 Default 线程避免阻塞主线程掉帧。 */
     suspend fun reloadLayout(app: AppState) {
-        layout.value = parseDmLayout(
-            runCatching { app.call("player.danmakuLayout") }.getOrNull().obj())
+        val raw = runCatching { app.call("player.danmakuLayout") }.getOrNull().obj()
+        val parsed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            parseDmLayout(raw)
+        }
+        layout.value = parsed
     }
 
     suspend fun load(app: AppState) {

@@ -242,6 +242,11 @@ object MetaCache {
         }
     }
 
+    /** 仅释放 L1 内存缓存（保留 L2 磁盘 JSON），供系统 onTrimMemory 回调降内存占用。 */
+    fun trimMemory() {
+        mem.evictAll()
+    }
+
     /** 清空全部元数据磁盘与内存缓存（退登 / 手动清缓存）。 */
     fun clearAll() {
         mem.evictAll()
@@ -333,14 +338,18 @@ suspend fun AppState.fetchSeasonEpisodesCached(
             }
             if (cachedList.isNotEmpty()) {
                 if (!hit.isFresh) {
-                    MetaCache.scheduleBgRefresh(bg, fullKey, delayMs = 450L) {
+                    MetaCache.scheduleBgRefresh(swrScope, fullKey, delayMs = 450L) {
                         if (cacheScope() != sc) return@scheduleBgRefresh
                         val (freshItems, freshRaw) = fetchRemote(stream = false)
                         if (cacheScope() != sc) return@scheduleBgRefresh
                         if (freshItems.isNotEmpty()) {
                             val freshArr = JsonArray(freshRaw)
                             MetaCache.put(fullKey, freshArr)
-                            if (freshArr != hit.value) onPage(freshItems)
+                            if (freshArr != hit.value) {
+                                withContext(Dispatchers.Main.immediate) {
+                                    onPage(freshItems)
+                                }
+                            }
                         }
                     }
                 }

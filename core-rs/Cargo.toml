@@ -30,7 +30,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.2.0"
+version = "2.2.1"
 edition = "2024"
 license = "AGPL-3.0-only"
 
@@ -104,3 +104,16 @@ opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# 仅对图像处理/压缩/哈希热点 crate 启用 opt-level = 3，在几乎不增加包体的前提下解除 SIMD/循环展开抑制
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3
+
+[profile.release.package.bzip2-rs]
+opt-level = 3

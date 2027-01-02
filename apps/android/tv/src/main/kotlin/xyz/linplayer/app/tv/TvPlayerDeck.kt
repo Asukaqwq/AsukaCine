@@ -333,7 +333,6 @@ private fun BoxScope.PlayerTopHeader(ui: PlayerUi, exo: ExoPlayer?, onSkip: () -
             Spacer(Modifier.height(6.dp))
             val sub = activeSubName(ui, exo)
             val dmCount = if (DanmakuStyle.enabled.value) DanmakuStyle.layout.value?.items?.size ?: 0 else 0
-            val net = deckSpeedText(ui.netSpeed)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(TvSp.x8),
                 verticalAlignment = Alignment.CenterVertically,
@@ -342,17 +341,7 @@ private fun BoxScope.PlayerTopHeader(ui: PlayerUi, exo: ExoPlayer?, onSkip: () -
                 sub?.let { HeaderPill("字幕 · $it", Color(0xE6FFFFFF), Color(0x7A000000)) }
                 if (dmCount > 0) HeaderPill("弹幕 · $dmCount", TvC.acc, Color(0x88141418))
                 if (ui.speed != 1.0) HeaderPill("${ui.speed}x", TvC.acc, Color(0x991C1608))
-                net?.let {
-                    Text(
-                        text = it,
-                        style = TextStyle(
-                            color = Color(0xE0FFFFFF),
-                            fontSize = t.meta,
-                            fontFamily = FontFamily.Monospace,
-                            shadow = titleShadow,
-                        ),
-                    )
-                }
+                PlayerNetSpeedText(ui = ui, fontSize = t.meta, shadow = titleShadow)
             }
         }
         Row(
@@ -383,6 +372,24 @@ private fun BoxScope.PlayerTopHeader(ui: PlayerUi, exo: ExoPlayer?, onSkip: () -
             }
         }
     }
+}
+
+@Composable
+private fun PlayerNetSpeedText(
+    ui: PlayerUi,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    shadow: Shadow,
+) {
+    val net = deckSpeedText(ui.netSpeed) ?: return
+    Text(
+        text = net,
+        style = TextStyle(
+            color = Color(0xE0FFFFFF),
+            fontSize = fontSize,
+            fontFamily = FontFamily.Monospace,
+            shadow = shadow,
+        ),
+    )
 }
 
 @Composable
@@ -463,6 +470,12 @@ private fun ProgressMetaRow(ui: PlayerUi, focused: Boolean, onTogglePause: () ->
 private fun DeckSeekBar(ui: PlayerUi, focused: Boolean) {
     val d = ui.duration
     fun frac(v: Double) = if (d > 0) (v / d).toFloat().coerceIn(0f, 1f) else 0f
+    val chapterFracs = remember(ui.chapters, d) {
+        ui.chapters.map { frac(it.first) }.filter { it in 0.001f..0.999f }
+    }
+    val introRange = remember(ui.intro, d) {
+        ui.intro?.let { frac(it.start)..frac(it.endInclusive) }
+    }
     Box(
         Modifier
             .memo("osd.bar")
@@ -470,12 +483,12 @@ private fun DeckSeekBar(ui: PlayerUi, focused: Boolean) {
     ) {
         val bmp = ui.thumb
         ProgressBar(
-            played = frac(ui.position),
-            buffered = frac(maxOf(ui.buffered, ui.position)),
+            playedProvider = { frac(ui.position) },
+            bufferedProvider = { frac(maxOf(ui.buffered, ui.position)) },
             focused = focused,
             width = DeckBarW,
-            chapters = ui.chapters.map { frac(it.first) }.filter { it in 0.001f..0.999f },
-            intro = ui.intro?.let { frac(it.start)..frac(it.endInclusive) },
+            chapters = chapterFracs,
+            intro = introRange,
             heat = ui.heat,
             preview = ui.preview?.let(::frac),
             previewLabel = ui.preview?.let(::fmtTime) ?: "",

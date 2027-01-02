@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -13,6 +14,9 @@ const DISK_SWEEP_EVERY_BYTES: u64 = 8 * 1024 * 1024;
 const DEFAULT_MAX_STALE: Duration = Duration::from_secs(180 * 24 * 3600);
 /// 后台慢拉更新任务间的默认间隔，避免静默刷新瞬间打满服务器连接或触发风控。
 const BG_MIN_INTERVAL: Duration = Duration::from_millis(240);
+/// 后台 SWR 工作线程数：保持间隔节流的同时避免单个慢请求队头阻塞整条刷新队列。
+const BG_WORKERS: usize = 2;
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug)]
 pub struct CacheHit {
@@ -44,6 +48,10 @@ struct BgJob {
 struct MetaStore {
     dir: PathBuf,
     mem: HashMap<String, MemRecord>,
+    /// 进程内已知磁盘键索引（key -> ts），避免反复全目录反序列化 JSON 扫描。
+    known_disk_keys: HashMap<String, u64>,
+    /// 首次失效扫描前可能存在上次运行遗留的未索引磁盘文件；扫完一次后置 false。
+    unindexed_disk_files: bool,
     tick: u64,
     written_since_sweep: u64,
     bg_inflight: HashSet<String>,
@@ -101,6 +109,8 @@ impl MetaCache {
             state: Mutex::new(MetaStore {
                 dir,
                 mem: HashMap::new(),
+                known_disk_keys: HashMap::new(),
+                unindexed_disk_files: true,
                 tick: 0,
                 written_since_sweep: 0,
                 bg_inflight: HashSet::new(),
@@ -111,10 +121,12 @@ impl MetaCache {
             cv: Condvar::new(),
             bg_interval,
         });
-        let worker = Arc::clone(&cache);
-        let _ = std::thread::Builder::new()
-            .name("lp-meta-bg".into())
-            .spawn(move || worker.bg_loop());
+        for i in 0..BG_WORKERS {
+            let worker = Arc::clone(&cache);
+            let _ = std::thread::Builder::new()
+                .name(format!("lp-meta-bg-{i}"))
+                .spawn(move || worker.bg_loop());
+        }
         cache
     }
 
@@ -190,17 +202,24 @@ impl MetaCache {
         );
     }
 
-    /// 轻量级存在性探测（仅查 L1 内存或磁盘文件是否存在，绝不在 UI 线程读盘或反序列化整份 JSON）。
+    /// 轻量级存在性探测（优先查 L1 内存与已知键索引，未索引时才回退磁盘 stat，绝不反序列化整份 JSON）。
     pub fn has_hint(&self, key: &str, max_stale: Duration) -> bool {
         let now_ms = now_unix_ms();
-        let dir = {
+        let (dir, unindexed) = {
             let st = self.state.lock().unwrap();
             if let Some(rec) = st.mem.get(key) {
                 let age = Duration::from_millis(now_ms.saturating_sub(rec.updated_ms));
                 return age <= max_stale;
             }
-            st.dir.clone()
+            if let Some(&ts) = st.known_disk_keys.get(key) {
+                let age = Duration::from_millis(now_ms.saturating_sub(ts));
+                return age <= max_stale;
+            }
+            (st.dir.clone(), st.unindexed_disk_files)
         };
+        if !unindexed {
+            return false;
+        }
         file_for(&dir, key).is_file()
     }
 
@@ -251,6 +270,7 @@ impl MetaCache {
         }
         if let Ok(mut st) = self.state.lock() {
             Self::insert_mem_locked(&mut st, key.to_string(), rec.v.clone(), rec.ts);
+            st.known_disk_keys.insert(key.to_string(), rec.ts);
         }
         Some(CacheHit {
             value: rec.v,
@@ -276,9 +296,12 @@ impl MetaCache {
         let Ok(bytes) = serde_json::to_vec(&rec) else {
             return;
         };
+        let tmp_seq = TMP_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
         let tmp = path.with_extension(format!(
-            "tmp.{}",
-            now_ms.wrapping_add(std::process::id() as u64)
+            "tmp.{}.{}.{}",
+            std::process::id(),
+            now_ms,
+            tmp_seq
         ));
         if fs::write(&tmp, &bytes).is_ok() {
             if fs::rename(&tmp, &path).is_err() {
@@ -291,6 +314,7 @@ impl MetaCache {
             }
             let should_sweep = {
                 let mut st = self.state.lock().unwrap();
+                st.known_disk_keys.insert(key.to_string(), now_ms);
                 st.written_since_sweep = st.written_since_sweep.saturating_add(bytes.len() as u64);
                 if st.written_since_sweep >= DISK_SWEEP_EVERY_BYTES {
                     st.written_since_sweep = 0;
@@ -405,35 +429,44 @@ impl MetaCache {
         let dir = {
             let mut st = self.state.lock().unwrap();
             st.mem.remove(key);
+            st.known_disk_keys.remove(key);
             st.dir.clone()
         };
         let _ = fs::remove_file(file_for(&dir, key));
     }
 
-    pub fn invalidate_prefix(&self, prefix: &str) {
+    pub fn invalidate_prefix(self: &Arc<Self>, prefix: &str) {
         self.invalidate_prefixes(&[prefix]);
     }
 
-    pub fn invalidate_prefixes(&self, prefixes: &[&str]) {
+    pub fn invalidate_prefixes(self: &Arc<Self>, prefixes: &[&str]) {
         if prefixes.is_empty() {
             return;
         }
         let prefixes_owned: Vec<String> = prefixes.iter().map(|s| (*s).to_string()).collect();
         let cutoff_ms = now_unix_ms();
-        let (dir, removed) = {
+        let (dir, removed, need_full_scan) = {
             let mut st = self.state.lock().unwrap();
-            let removed: Vec<String> = st
-                .mem
-                .keys()
-                .filter(|k| prefixes_owned.iter().any(|p| k.starts_with(p)))
-                .cloned()
-                .collect();
+            let mut removed_set: HashSet<String> = HashSet::new();
+            for k in st.mem.keys() {
+                if prefixes_owned.iter().any(|p| k.starts_with(p)) {
+                    removed_set.insert(k.clone());
+                }
+            }
+            for (k, &ts) in &st.known_disk_keys {
+                if ts <= cutoff_ms && prefixes_owned.iter().any(|p| k.starts_with(p)) {
+                    removed_set.insert(k.clone());
+                }
+            }
+            let removed: Vec<String> = removed_set.into_iter().collect();
             for k in &removed {
                 st.mem.remove(k);
+                st.known_disk_keys.remove(k);
             }
-            (st.dir.clone(), removed)
+            (st.dir.clone(), removed, st.unindexed_disk_files)
         };
-        // 合并单次后台磁盘扫描，并按 cutoff_ms 仅删旧记录，杜绝误删 F5 刚落盘的新缓存
+        let mc = Arc::clone(self);
+        // 已知键直接按路径校验时间戳删除；仅在尚未建立磁盘键索引时做一次全目录扫描并回填索引。
         std::thread::spawn(move || {
             for k in removed {
                 let p = file_for(&dir, &k);
@@ -445,6 +478,10 @@ impl MetaCache {
                     }
                 }
             }
+            if !need_full_scan {
+                return;
+            }
+            let mut discovered: Vec<(String, u64)> = Vec::new();
             if let Ok(rd) = fs::read_dir(&dir) {
                 for ent in rd.flatten() {
                     let p = ent.path();
@@ -457,10 +494,21 @@ impl MetaCache {
                                 && prefixes_owned.iter().any(|pref| rec.k.starts_with(pref))
                             {
                                 let _ = fs::remove_file(&p);
+                            } else {
+                                discovered.push((rec.k, rec.ts));
                             }
                         }
                     }
                 }
+            }
+            if let Ok(mut st) = mc.state.lock() {
+                for (k, ts) in discovered {
+                    st.known_disk_keys
+                        .entry(k)
+                        .and_modify(|cur| *cur = (*cur).max(ts))
+                        .or_insert(ts);
+                }
+                st.unindexed_disk_files = false;
             }
         });
     }
@@ -469,6 +517,8 @@ impl MetaCache {
         let dir = {
             let mut st = self.state.lock().unwrap();
             st.mem.clear();
+            st.known_disk_keys.clear();
+            st.unindexed_disk_files = false;
             st.written_since_sweep = 0;
             st.dir.clone()
         };
@@ -756,7 +806,37 @@ mod tests {
         // 后台扫描结束后，新写入的磁盘记录必须完好保留，旧记录已删除
         assert!(file_for(&dir, "acct|home:shelf:fresh").exists());
         assert!(!file_for(&dir, "acct|home:shelf:old").exists());
+        // 初次扫描完成后索引已建立，后续前缀失效直接命中内存索引
+        assert!(!mc.state.lock().unwrap().unindexed_disk_files);
 
+        mc.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_puts_never_collide_on_tmp_filename() {
+        let dir = temp_dir("concurrent_put");
+        let mc = MetaCache::new(dir.clone(), Duration::from_millis(10));
+        let mut handles = Vec::new();
+        for t in 0..4 {
+            let c = Arc::clone(&mc);
+            handles.push(std::thread::spawn(move || {
+                for i in 0..50 {
+                    c.put(&format!("acct|item:{t}:{i}"), json!({"t": t, "i": i}));
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        for t in 0..4 {
+            for i in 0..50 {
+                let hit = mc
+                    .get(&format!("acct|item:{t}:{i}"), Duration::from_secs(60), DEFAULT_MAX_STALE)
+                    .expect("entry must persist cleanly without tmp rename collision");
+                assert_eq!(hit.value["i"], i);
+            }
+        }
         mc.shutdown();
         let _ = fs::remove_dir_all(&dir);
     }

@@ -338,8 +338,8 @@ pub fn start_proxy(
     })
 }
 
-struct StreamChannelBody {
-    rx: mpsc::Receiver<Result<Bytes, std::io::Error>>,
+pub(crate) struct StreamChannelBody {
+    pub(crate) rx: mpsc::Receiver<Result<Bytes, std::io::Error>>,
 }
 
 impl Body for StreamChannelBody {
@@ -359,7 +359,7 @@ impl Body for StreamChannelBody {
     }
 }
 
-type ProxyBody = Either<Full<Bytes>, StreamChannelBody>;
+pub(crate) type ProxyBody = Either<Full<Bytes>, StreamChannelBody>;
 
 async fn proxy_once(state: Arc<RwLock<ProxyInner>>, req: Request<Incoming>) -> Response<ProxyBody> {
     let (client, scheme, host, port) = {

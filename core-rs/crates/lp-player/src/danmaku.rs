@@ -14,7 +14,7 @@ const LANE_HEIGHT: f64 = 54.0;
 const ROLL_SECONDS: f64 = 8.0;
 const FIX_SECONDS: f64 = 5.0;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct DanmakuItem {
     pub time: f64,
     pub mode: i32,
@@ -86,12 +86,18 @@ pub fn clear_danmaku() {
 }
 
 pub fn load_danmaku_style() {
-    let p = lp_config::current().prefs_of();
+    let p = lp_config::current_prefs();
     sty_lock()
         .write()
         .unwrap_or_else(|e| e.into_inner())
         .style = DmStyle::from_prefs(&p);
     relayout();
+}
+
+fn ensure_sorted_by_time(items: &mut [DanmakuItem]) {
+    if items.windows(2).any(|w| w[0].time > w[1].time) {
+        items.sort_by(|a, b| a.time.total_cmp(&b.time));
+    }
 }
 
 fn relayout() {
@@ -100,25 +106,29 @@ fn relayout() {
         (g.style, g.raw.clone())
     };
     let merged = if style.merge {
-        merge_same(&src, 10.0)
+        merge_same_owned(src, 10.0)
     } else {
         src
     };
-    let laid = layout(&merged, style);
+    let laid = layout_owned(merged, style);
     *items_lock().lock().unwrap_or_else(|e| e.into_inner()) = laid;
 }
 
 pub fn merge_same(input: &[DanmakuItem], window: f64) -> Vec<DanmakuItem> {
-    let mut sorted = input.to_vec();
-    sorted.sort_by(|a, b| a.time.total_cmp(&b.time));
-    let mut used = vec![false; sorted.len()];
-    let mut out = Vec::with_capacity(sorted.len());
-    for i in 0..sorted.len() {
+    merge_same_owned(input.to_vec(), window)
+}
+
+fn merge_same_owned(mut sorted: Vec<DanmakuItem>, window: f64) -> Vec<DanmakuItem> {
+    ensure_sorted_by_time(&mut sorted);
+    let n_total = sorted.len();
+    let mut used = vec![false; n_total];
+    let mut out = Vec::with_capacity(n_total);
+    for i in 0..n_total {
         if used[i] {
             continue;
         }
         let mut n = 1;
-        for j in (i + 1)..sorted.len() {
+        for j in (i + 1)..n_total {
             if used[j] {
                 continue;
             }
@@ -130,7 +140,7 @@ pub fn merge_same(input: &[DanmakuItem], window: f64) -> Vec<DanmakuItem> {
                 used[j] = true;
             }
         }
-        let mut c = sorted[i].clone();
+        let mut c = std::mem::take(&mut sorted[i]);
         c.count = n;
         out.push(c);
     }
@@ -150,8 +160,11 @@ fn pick_lane(free: &[f64], now: f64) -> Option<usize> {
 }
 
 pub fn layout(input: &[DanmakuItem], s: DmStyle) -> Vec<DanmakuItem> {
-    let mut items = input.to_vec();
-    items.sort_by(|a, b| a.time.total_cmp(&b.time));
+    layout_owned(input.to_vec(), s)
+}
+
+fn layout_owned(mut items: Vec<DanmakuItem>, s: DmStyle) -> Vec<DanmakuItem> {
+    ensure_sorted_by_time(&mut items);
 
     let lane_h = LANE_HEIGHT * s.scale.max(0.1);
     let roll = ROLL_SECONDS / s.speed.max(0.1);
@@ -334,13 +347,10 @@ pub fn register_danmaku_commands() {
         let Some(on) = a.get("enabled").and_then(Value::as_bool) else {
             return Err(BusError::new(E_INVALID, "缺少 enabled"));
         };
-        let mut c = lp_config::current();
-        let mut p = c.prefs_of();
-        p.danmaku_enabled = on;
-        c.set_prefs(p)
-            .map_err(|e| BusError::new(E_INTERNAL, format!("偏好序列化失败: {e}")))?;
-        c.save()
-            .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
+        lp_config::update_prefs(false, |p| {
+            p.danmaku_enabled = on;
+        })
+        .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
         Ok(json!({"enabled": on}))
     });
 
@@ -350,59 +360,56 @@ pub fn register_danmaku_commands() {
     });
 
     lp_bus::register("player.setDanmakuStyle", |_ctx, _seq, a| {
-        let mut c = lp_config::current();
-        let mut p = c.prefs_of();
-        let mut need_relayout = false;
-        if let Some(v) = num_arg(&a, "area") {
-            if v != p.danmaku_area {
-                p.danmaku_area = v;
-                need_relayout = true;
+        let (clamped, need_relayout) = lp_config::update_prefs(false, |p| {
+            let mut need_relayout = false;
+            if let Some(v) = num_arg(&a, "area") {
+                if v != p.danmaku_area {
+                    p.danmaku_area = v;
+                    need_relayout = true;
+                }
             }
-        }
-        if let Some(v) = num_arg(&a, "scale") {
-            if v != p.danmaku_scale {
-                p.danmaku_scale = v;
-                need_relayout = true;
+            if let Some(v) = num_arg(&a, "scale") {
+                if v != p.danmaku_scale {
+                    p.danmaku_scale = v;
+                    need_relayout = true;
+                }
             }
-        }
-        if let Some(v) = num_arg(&a, "opacity") {
-            p.danmaku_opacity = v;
-        }
-        if let Some(v) = num_arg(&a, "speed") {
-            if v != p.danmaku_speed {
-                p.danmaku_speed = v;
-                need_relayout = true;
+            if let Some(v) = num_arg(&a, "opacity") {
+                p.danmaku_opacity = v;
             }
-        }
-        if let Some(v) = num_arg(&a, "top_lines") {
-            if v as i32 != p.danmaku_top_lines {
-                p.danmaku_top_lines = v as i32;
-                need_relayout = true;
+            if let Some(v) = num_arg(&a, "speed") {
+                if v != p.danmaku_speed {
+                    p.danmaku_speed = v;
+                    need_relayout = true;
+                }
             }
-        }
-        if let Some(v) = num_arg(&a, "bottom_lines") {
-            if v as i32 != p.danmaku_bottom_lines {
-                p.danmaku_bottom_lines = v as i32;
-                need_relayout = true;
+            if let Some(v) = num_arg(&a, "top_lines") {
+                if v as i32 != p.danmaku_top_lines {
+                    p.danmaku_top_lines = v as i32;
+                    need_relayout = true;
+                }
             }
-        }
-        if let Some(v) = a.get("merge").and_then(Value::as_bool) {
-            if v != p.danmaku_merge {
-                p.danmaku_merge = v;
-                need_relayout = true;
+            if let Some(v) = num_arg(&a, "bottom_lines") {
+                if v as i32 != p.danmaku_bottom_lines {
+                    p.danmaku_bottom_lines = v as i32;
+                    need_relayout = true;
+                }
             }
-        }
-        if let Some(v) = a.get("bold").and_then(Value::as_bool) {
-            p.danmaku_bold = v;
-        }
-        if let Some(v) = a.get("heatmap").and_then(Value::as_bool) {
-            p.danmaku_heatmap = v;
-        }
-        c.set_prefs(p)
-            .map_err(|e| BusError::new(E_INTERNAL, format!("偏好序列化失败: {e}")))?;
-        c.save()
-            .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
-        let clamped = lp_config::current().prefs_of();
+            if let Some(v) = a.get("merge").and_then(Value::as_bool) {
+                if v != p.danmaku_merge {
+                    p.danmaku_merge = v;
+                    need_relayout = true;
+                }
+            }
+            if let Some(v) = a.get("bold").and_then(Value::as_bool) {
+                p.danmaku_bold = v;
+            }
+            if let Some(v) = a.get("heatmap").and_then(Value::as_bool) {
+                p.danmaku_heatmap = v;
+            }
+            (p.clone().clamped(), need_relayout)
+        })
+        .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
         if need_relayout {
             load_danmaku_style();
         } else {

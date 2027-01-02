@@ -130,10 +130,24 @@ impl CoreClient {
             local_token: RwLock::new(String::new()),
         });
 
+        let (ev_tx, ev_rx) = mpsc::channel::<CoreEvent>();
+        let dispatch_inner = Arc::clone(&inner);
+        let _ = thread::Builder::new()
+            .name("lp-event-dispatch".into())
+            .spawn(move || {
+                while let Ok(ev) = ev_rx.recv() {
+                    if let Ok(list) = dispatch_inner.listeners.read() {
+                        for cb in list.iter() {
+                            cb(&ev);
+                        }
+                    }
+                }
+            });
+
         let pump_inner = Arc::clone(&inner);
         let handle = thread::Builder::new()
             .name("lp-event-pump".into())
-            .spawn(move || pump_loop(pump_inner))?;
+            .spawn(move || pump_loop(pump_inner, ev_tx))?;
 
         Ok(Self {
             inner,
@@ -273,12 +287,12 @@ impl LinPlayerCommands for CoreClient {
     }
 }
 
-fn pump_loop(inner: Arc<Inner>) {
+fn pump_loop(inner: Arc<Inner>, ev_tx: mpsc::Sender<CoreEvent>) {
     while !inner.stopped.load(Ordering::Relaxed) {
         let Some(raw) = inner.lib.next_event(-1) else {
             continue;
         };
-        let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+        let Ok(mut doc) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
         let t = doc.get("t").and_then(Value::as_str).unwrap_or("");
@@ -289,7 +303,10 @@ fn pump_loop(inner: Arc<Inner>) {
                 };
                 let ok = doc.get("ok").and_then(Value::as_bool).unwrap_or(false);
                 let out = if ok {
-                    Ok(doc.get("data").cloned().unwrap_or(Value::Null))
+                    Ok(doc
+                        .as_object_mut()
+                        .and_then(|o| o.remove("data"))
+                        .unwrap_or(Value::Null))
                 } else {
                     let err_obj = doc.get("err");
                     Err(CoreError {
@@ -319,7 +336,10 @@ fn pump_loop(inner: Arc<Inner>) {
             }
             "partial" => {
                 if let Some(seq) = doc.get("seq").and_then(Value::as_i64) {
-                    let data = doc.get("data").cloned().unwrap_or(Value::Null);
+                    let data = doc
+                        .as_object_mut()
+                        .and_then(|o| o.remove("data"))
+                        .unwrap_or(Value::Null);
                     if let Some(cb) = inner.partials.lock().unwrap().get(&seq) {
                         cb(data);
                     }
@@ -327,11 +347,17 @@ fn pump_loop(inner: Arc<Inner>) {
             }
             "event" => {
                 let name = doc
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let data = doc.get("data").cloned().unwrap_or(Value::Null);
+                    .as_object_mut()
+                    .and_then(|o| o.remove("name"))
+                    .and_then(|v| match v {
+                        Value::String(s) => Some(s),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let data = doc
+                    .as_object_mut()
+                    .and_then(|o| o.remove("data"))
+                    .unwrap_or(Value::Null);
 
                 if name == "localserve.ready" {
                     if let Some(u) = data.get("baseUrl").and_then(Value::as_str) {
@@ -342,12 +368,7 @@ fn pump_loop(inner: Arc<Inner>) {
                     }
                 }
 
-                let ev = CoreEvent { name, data };
-                if let Ok(list) = inner.listeners.read() {
-                    for cb in list.iter() {
-                        cb(&ev);
-                    }
-                }
+                let _ = ev_tx.send(CoreEvent { name, data });
             }
             "eof" => break,
             _ => {}

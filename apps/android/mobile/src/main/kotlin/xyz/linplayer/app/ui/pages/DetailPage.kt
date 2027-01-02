@@ -220,7 +220,15 @@ fun DetailPage(nav: NavController, entry: NavBackStackEntry) {
         preSeasons.firstOrNull { it.id == preSeasonId } ?: preSeasons.firstOrNull()
     }
     val preEpisodes = remember(preCurSeason?.id) {
-        preCurSeason?.id?.let { sid -> app.peekCached("season_eps_v1:$sid")?.let { Item.list(it) } }.orEmpty()
+        // 长番（>50 集）首帧仅同步解析前 20 集避免主线程掉帧，其余由下方 LaunchedEffect 在 Default 线程补全
+        preCurSeason?.id?.let { sid ->
+            val raw = app.peekCached("season_eps_v1:$sid")
+            if (raw is kotlinx.serialization.json.JsonArray && raw.size > 50) {
+                Item.list(kotlinx.serialization.json.JsonArray(raw.take(20)))
+            } else {
+                raw?.let { Item.list(it) }
+            }
+        }.orEmpty()
     }
 
     var detail by remember(route.itemId) {

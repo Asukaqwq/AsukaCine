@@ -32,13 +32,10 @@ pub(crate) fn register_misc_commands() {
         let Some(enabled) = a.get("enabled").and_then(Value::as_bool) else {
             return Err(BusError::new(E_INVALID, "缺少 enabled"));
         };
-        let mut c = lp_config::current();
-        let mut p = c.prefs_of();
-        p.cross_server_resume = enabled;
-        c.set_prefs(p)
-            .map_err(|e| BusError::new(E_INTERNAL, format!("偏好写回失败: {e}")))?;
-        c.save()
-            .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
+        lp_config::update_prefs(false, |p| {
+            p.cross_server_resume = enabled;
+        })
+        .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
         Ok(Value::Null)
     });
 

@@ -70,7 +70,8 @@ open class MainActivity : ComponentActivity() {
             ),
         )
 
-        app = AppState((application as LinPlayerApp).core, lifecycleScope)
+        val lpApp = application as LinPlayerApp
+        app = AppState(lpApp.core, lifecycleScope, lpApp.appScope)
         // 元数据缓存放 filesDir（与图片缓存同级，不被手机管家/系统缓存清理回收），自动迁移旧 cacheDir 数据
         xyz.linplayer.app.data.MetaCache.init(filesDir, cacheDir)
         // 设备 id 必须**持久**:每次换一个会把服务器的设备列表刷满,续播会话也对不上
@@ -79,12 +80,12 @@ open class MainActivity : ComponentActivity() {
         }.getOrNull()?.let { app.setDeviceId(it) }
 
         handleIntent(intent)
-        // 自检直达:adb shell am start ... -e lp_login "<地址>|<用户>|<密码>"
-        // 不能靠 input text —— 焦点落在哪儿不确定,实测一个字符都没进去(PC 端同一条教训)
-        intent?.getStringExtra("lp_login")?.let { SelfCheck.login = it }
-        intent?.getStringExtra("lp_page")?.let { SelfCheck.page = it }
-        // 自检:先用开发版加载一个本地插件目录(不必先打包再安装)
-        intent?.getStringExtra("lp_devplugin")?.let { SelfCheck.devPlugin = it }
+        // 自检直达仅限 Debuggable 构建开放，防止 Release 导出入口被第三方应用通过 Intent 注入登录或本地插件
+        if (isDebuggableBuild()) {
+            intent?.getStringExtra("lp_login")?.let { SelfCheck.login = it }
+            intent?.getStringExtra("lp_page")?.let { SelfCheck.page = it }
+            intent?.getStringExtra("lp_devplugin")?.let { SelfCheck.devPlugin = it }
+        }
 
         xyz.linplayer.app.data.UiPrefs.load(this)
 
@@ -96,8 +97,15 @@ open class MainActivity : ComponentActivity() {
             }
         }
 
-        // 追剧日历已精简移除，主动注销旧版遗留的每小时 WorkManager 后台唤醒以降低功耗
-        CalendarWorker.cancel(this)
+        // 追剧日历已精简移除：首次在 IO 线程一次性注销旧版 WorkManager 周期任务，避免冷启动主线程初始化 SQLite
+        val appCtx = applicationContext
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val sp = appCtx.getSharedPreferences("lp_meta_flags", Context.MODE_PRIVATE)
+            if (!sp.getBoolean("cal_worker_cancelled_v1", false)) {
+                CalendarWorker.cancel(appCtx)
+                sp.edit().putBoolean("cal_worker_cancelled_v1", true).apply()
+            }
+        }
 
         // 深链交给核心层解析,**UI 不自己解析 URL**(SPEC §8.5)
         lifecycleScope.launch {
@@ -110,6 +118,11 @@ open class MainActivity : ComponentActivity() {
                 deepLink.value = null
             }
         }
+    }
+
+    override fun onDestroy() {
+        if (::app.isInitialized) app.close()
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -131,9 +144,14 @@ open class MainActivity : ComponentActivity() {
         @Volatile var devPlugin: String? = null
     }
 
+    private fun isDebuggableBuild(): Boolean =
+        (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
     private fun handleIntent(i: Intent?) {
         if (i?.action == Intent.ACTION_VIEW) deepLink.value = i.dataString
-        i?.getStringExtra("lp_page")?.let { SelfCheck.page = it; SelfCheck.pageTick.intValue++ }
+        if (isDebuggableBuild()) {
+            i?.getStringExtra("lp_page")?.let { SelfCheck.page = it; SelfCheck.pageTick.intValue++ }
+        }
     }
 
     /**

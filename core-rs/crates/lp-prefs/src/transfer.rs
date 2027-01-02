@@ -107,16 +107,17 @@ pub(crate) fn register_transfer_commands() {
         let incoming = lp_config::decode_transfer(&payload)
             .map_err(|e| BusError::new(E_INVALID, e))?;
         let n = incoming.len();
-        let mut c = lp_config::current();
-        let existing = std::mem::take(&mut c.accounts);
-        c.accounts = lp_config::merge_accounts(existing, incoming);
-        if c.active.is_none() && !c.accounts.is_empty() {
-            c.active = Some(0);
-        }
-        c.save()
-            .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
-        apply_restored_runtime(&c);
-        Ok(json!({ "imported": n, "total": c.accounts.len() }))
+        let total = lp_config::update(|c| {
+            let existing = std::mem::take(&mut c.accounts);
+            c.accounts = lp_config::merge_accounts(existing, incoming);
+            if c.active.is_none() && !c.accounts.is_empty() {
+                c.active = Some(0);
+            }
+            c.accounts.len()
+        })
+        .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
+        apply_restored_runtime(&lp_config::current());
+        Ok(json!({ "imported": n, "total": total }))
     });
 
     lp_bus::register("prefs.backupExport", |_ctx, _seq, a| {
@@ -172,19 +173,18 @@ pub(crate) fn register_transfer_commands() {
         let raw = backup_bytes(&str_arg(&a, "content"), &str_arg(&a, "path"))?;
         let container = lp_config::decode_backup(&raw)
             .map_err(|e| BusError::new(E_INVALID, e))?;
-        let mut c = lp_config::current();
-        let (n, restored) = lp_config::apply_backup(
-            &mut c,
-            &container,
-            bool_arg(&a, "accounts", true),
-            bool_arg(&a, "settings", true),
-        );
-        c.save()
-            .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
-        apply_restored_runtime(&c);
+        let with_accounts = bool_arg(&a, "accounts", true);
+        let with_settings = bool_arg(&a, "settings", true);
+        let (n, restored, total) = lp_config::update(|c| {
+            let (n, restored) =
+                lp_config::apply_backup(c, &container, with_accounts, with_settings);
+            (n, restored, c.accounts.len())
+        })
+        .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
+        apply_restored_runtime(&lp_config::current());
         Ok(serde_json::to_value(BackupImported {
             imported: n,
-            total: c.accounts.len(),
+            total,
             settings_restored: restored,
         })
         .unwrap())

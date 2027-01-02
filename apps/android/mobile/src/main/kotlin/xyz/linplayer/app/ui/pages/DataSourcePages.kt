@@ -185,13 +185,21 @@ fun SourceHomePage(nav: NavController, serverId: String, name: String) {
                     f == null -> header { Dim3("搜索中…") }
                     f.isFailure -> header { SourceError(serverId, f.exceptionOrNull()!!, { searchGen++ }) }
                     f.getOrNull()!!.isEmpty() -> header { Dim2("没有找到「$q」") }
-                    else -> items(f.getOrNull()!!) { SourceCard(it, { open(it) }) }
+                    else -> items(
+                        items = f.getOrNull()!!,
+                        key = { "f:${it.str("source") ?: serverId}:${it.str("id") ?: it.hashCode()}" },
+                        contentType = { "src-card" },
+                    ) { SourceCard(it, { open(it) }) }
                 }
                 return@LazyVerticalGrid
             }
             if (cont.isNotEmpty()) {
                 header { H2("继续观看") }
-                items(cont.take(12)) { c ->
+                items(
+                    items = cont.take(12),
+                    key = { "c:${it["ref"].obj()?.get("item").obj().str("id") ?: it.hashCode()}" },
+                    contentType = { "src-cont" },
+                ) { c ->
                     val r = c["ref"].obj() ?: return@items
                     val dur = c.dbl("duration_secs") ?: 0.0
                     val pos = c.dbl("position_secs") ?: 0.0
@@ -213,7 +221,14 @@ fun SourceHomePage(nav: NavController, serverId: String, name: String) {
                             cats.forEach { c -> ToneChip(c.str("name") ?: "", on = false) { nav.navigate(Route.SourceCategory(serverId, c.toString())) } }
                         }
                     }
-                    if (rec.isNotEmpty()) { header { H2("推荐") }; items(rec) { SourceCard(it, { open(it) }) } }
+                    if (rec.isNotEmpty()) {
+                        header { H2("推荐") }
+                        items(
+                            items = rec,
+                            key = { "r:${it.str("source") ?: serverId}:${it.str("id") ?: it.hashCode()}" },
+                            contentType = { "src-card" },
+                        ) { SourceCard(it, { open(it) }) }
+                    }
                     else if (cats.isNotEmpty()) header { Dim3("点上面的分类看内容") }
                     if (cats.isEmpty() && rec.isEmpty() && cont.isEmpty()) header { Dim2("这个源的首页是空的,在上面的搜索框里找想看的。") }
                 }
@@ -280,7 +295,11 @@ fun SourceCategoryPage(nav: NavController, entry: NavBackStackEntry) {
                     }
                 }
             }
-            items(items) { SourceCard(it, { nav.navigate(Route.SourceDetail(it.str("source") ?: r.serverId, it.str("id") ?: "")) }, shape = cat.str("shape") ?: "portrait") }
+            items(
+                items = items,
+                key = { "cat:${it.str("source") ?: r.serverId}:${it.str("id") ?: it.hashCode()}" },
+                contentType = { "src-cat-card" },
+            ) { SourceCard(it, { nav.navigate(Route.SourceDetail(it.str("source") ?: r.serverId, it.str("id") ?: "")) }, shape = cat.str("shape") ?: "portrait") }
             err?.let { e -> header { SourceError(r.serverId, e, { gen++ }) } }
             if (busy) header { Dim3("加载中…") }
             else if (done && items.isEmpty() && err == null) header { Dim2("这个分类下没有内容") }
@@ -288,7 +307,11 @@ fun SourceCategoryPage(nav: NavController, entry: NavBackStackEntry) {
     }
 }
 
-private val rememberedFilters = HashMap<String, androidx.compose.runtime.snapshots.SnapshotStateMap<String, List<String>>>()
+private val rememberedFilters = object : LinkedHashMap<String, androidx.compose.runtime.snapshots.SnapshotStateMap<String, List<String>>>(32, 0.75f, true) {
+    override fun removeEldestEntry(
+        eldest: MutableMap.MutableEntry<String, androidx.compose.runtime.snapshots.SnapshotStateMap<String, List<String>>>?,
+    ): Boolean = size > 32
+}
 
 // ---------------------------------------------------------------- 详情
 
@@ -365,8 +388,13 @@ fun SourceDetailPage(nav: NavController, entry: NavBackStackEntry) {
                     }
                 }
                 val eps = episodesOf(x, line)
-                if (eps.size == 1) item { LpButton("播放", { play(x, line, eps[0], 0.0) }, Modifier.padding(Sp.x16)) }
-                else items(eps.chunked(4)) { row ->
+                val epRows = eps.chunked(4)
+                if (eps.size == 1) item(key = "play-single") { LpButton("播放", { play(x, line, eps[0], 0.0) }, Modifier.padding(Sp.x16)) }
+                else items(
+                    items = epRows,
+                    key = { row -> "eprow:$line:${row.first().str("id") ?: row.first().hashCode()}" },
+                    contentType = { "ep-row" },
+                ) { row ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = Sp.x16, vertical = Sp.x4), horizontalArrangement = Arrangement.spacedBy(Sp.x6)) {
                         row.forEach { ep -> Box(Modifier.weight(1f)) { ToneChip(ep.str("name") ?: "", on = false, Modifier.fillMaxWidth()) { play(x, line, ep, 0.0) } } }
                         repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
@@ -429,7 +457,15 @@ fun SwitchSourceDialog(nav: NavController, serverId: String, item: JsonObject, l
             if (!done) Dim3("找其它源…")
             else if (cands.isEmpty()) Dim2("别的源里都没找到这部片。可以给更多源打开「允许聚合」。")
             LazyColumn(Modifier.height(360.dp)) {
-                items(cands) { c ->
+                items(
+                    items = cands,
+                    key = { c ->
+                        val layer = c.long("layer") ?: 0L
+                        val id = c.str("episode_id") ?: c["emby_item"].obj().str("id") ?: c["item"].obj().str("id") ?: c.hashCode().toString()
+                        "$layer:${c.str("server_id")}:$id"
+                    },
+                    contentType = { "switch-cand" },
+                ) { c ->
                     val layer = (c.long("layer") ?: 0L).toInt()
                     val tier = when ((c.long("tier") ?: 0L).toInt()) { 0 -> "同一部"; 1 -> "可能是"; else -> "不像" }
                     val (title, where) = when (layer) {
@@ -489,7 +525,11 @@ fun SourceFavoritesPage(nav: NavController) {
                 groups.forEach { g ->
                     val removed = g.bool("removed")
                     header { H2((g.str("server_name") ?: "") + if (removed) "(已移除)" else "") }
-                    items(g["items"].arr().mapNotNull { it.obj() }) { it ->
+                    items(
+                        items = g["items"].arr().mapNotNull { it.obj() },
+                        key = { "fav:${g.str("server_id")}:${it.str("id") ?: it.hashCode()}" },
+                        contentType = { "src-fav" },
+                    ) { it ->
                         SourceCard(it, {
                             if (removed) app.toast("这个来源已经移除了") else nav.navigate(Route.SourceDetail(g.str("server_id") ?: "", it.str("id") ?: ""))
                         })
@@ -507,15 +547,27 @@ internal fun SourceHistoryRow(nav: NavController) {
     var rows by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     LaunchedEffect(Unit) { rows = runCatching { app.call("source.history") }.getOrNull().arr().mapNotNull { it.obj() } }
     if (rows.isEmpty()) return
+    val visibleRows = remember(rows) { rows.take(30) }
     Column(Modifier.padding(vertical = Sp.x8)) {
         H2("数据源观看记录", Modifier.padding(horizontal = Sp.x16))
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(Sp.x16), horizontalArrangement = Arrangement.spacedBy(Sp.x10)) {
-            rows.take(30).forEach { c ->
-                val r = c["ref"].obj() ?: return@forEach
+        androidx.compose.foundation.lazy.LazyRow(
+            Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(Sp.x16),
+            horizontalArrangement = Arrangement.spacedBy(Sp.x10),
+        ) {
+            items(
+                items = visibleRows,
+                key = { c ->
+                    val r = c["ref"].obj()
+                    "sh:${c.str("server_id")}:${r?.get("item").obj().str("id") ?: c.hashCode()}"
+                },
+                contentType = { "src-hist" },
+            ) { c ->
+                val r = c["ref"].obj() ?: return@items
                 val dur = c.dbl("duration_secs") ?: 0.0
                 val pos = c.dbl("position_secs") ?: 0.0
                 val removed = c.bool("removed")
-                SourceCard(r["item"].obj() ?: return@forEach, {
+                SourceCard(r["item"].obj() ?: return@items, {
                     if (removed) app.toast("这个来源已经移除了")
                     else nav.navigate(Route.SourceDetail(c.str("server_id") ?: "", r["item"].obj().str("id") ?: "", r.str("lineId"), r.str("episodeId"), pos))
                 }, Modifier.width(108.dp), badge = if (removed) "来源已移除" else r.str("episodeName"), progress = if (dur > 0) pos / dur else -1.0)

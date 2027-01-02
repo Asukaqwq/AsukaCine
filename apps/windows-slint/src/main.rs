@@ -549,11 +549,12 @@ fn main() -> Result<()> {
         let c = ctx.clone();
         main_ui.on_window_minimize(move || {
             if let Some(ui) = ui_weak.upgrade() {
+                pages::release_inactive_page_posters(&ui, ui.get_current_route().as_str());
                 win_chrome::minimize(ui.window());
             }
-            crate::core::images::trim_memory_cache(32 * 1024 * 1024);
             let core_bg = c.core.clone();
             std::thread::spawn(move || {
+                crate::core::images::trim_memory_cache(32 * 1024 * 1024);
                 let _ = core_bg.call("system.trimMemory", json!({}));
             });
         });
@@ -591,13 +592,14 @@ fn main() -> Result<()> {
                         let _ = core_pref.prefs_set_prefs(p);
                     });
                 }
+                pages::release_inactive_page_posters(&ui, ui.get_current_route().as_str());
                 let _ = ui.hide();
                 c.main_visible.store(false, std::sync::atomic::Ordering::Relaxed);
                 win_chrome::set_high_res_timer(false);
                 crate::core::images::set_active_route("");
-                crate::core::images::trim_memory_cache(16 * 1024 * 1024);
                 let core_bg = c.core.clone();
                 std::thread::spawn(move || {
+                    crate::core::images::trim_memory_cache(16 * 1024 * 1024);
                     let _ = core_bg.call("system.trimMemory", json!({}));
                 });
             }
@@ -858,6 +860,9 @@ fn main() -> Result<()> {
             if r != "servers" {
                 servers::cancel_quark_qr(&c);
             }
+            if let Some(ui) = ui_weak.upgrade() {
+                pages::release_inactive_page_posters(&ui, r.as_str());
+            }
             c.navigate(&r);
             // 切回首页 0ms 秒显：若当前服首页已加载则直接恢复视图，绝不重复加载整页与重新解码图片
             if r == "home" {
@@ -868,45 +873,41 @@ fn main() -> Result<()> {
                 browse::ensure_loaded(&c);
                 return;
             }
-            let c_bg = c.clone();
+            let c_run = c.clone();
             let ui_chk = ui_weak.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(90));
-                let c_run = c_bg.clone();
-                let r_run = r.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    let still_on = ui_chk
-                        .upgrade()
-                        .map(|u| u.get_current_route().as_str() == r_run.as_str())
-                        .unwrap_or(false);
-                    if !still_on {
-                        return;
-                    }
-                    match r_run.as_str() {
-                        "home" => home::ensure_loaded(&c_run),
-                        "browse" => browse::ensure_loaded(&c_run),
-                        "library" => library::open_overview(&c_run),
-                        "discover" => favorites::load_rankings(&c_run, false),
-                        "favorites" => favorites::load_favorites(&c_run),
-                        "calendar" => favorites::load_calendar(&c_run),
-                        "aggregate" => favorites::load_aggregate(&c_run),
-                        "search" => {
-                            if let Some(ui) = ui_chk.upgrade() {
-                                if ui.get_search_person_mode() {
-                                    ui.set_search_person_mode(false);
-                                    ui.set_search_header_title("搜索".into());
-                                    ui.set_search_scope_id("".into());
-                                    ui.set_search_scope_name("".into());
-                                }
+            let r_run = r.clone();
+            slint::Timer::single_shot(std::time::Duration::from_millis(90), move || {
+                let still_on = ui_chk
+                    .upgrade()
+                    .map(|u| u.get_current_route().as_str() == r_run.as_str())
+                    .unwrap_or(false);
+                if !still_on {
+                    return;
+                }
+                match r_run.as_str() {
+                    "home" => home::ensure_loaded(&c_run),
+                    "browse" => browse::ensure_loaded(&c_run),
+                    "library" => library::open_overview(&c_run),
+                    "discover" => favorites::load_rankings(&c_run, false),
+                    "favorites" => favorites::load_favorites(&c_run),
+                    "calendar" => favorites::load_calendar(&c_run),
+                    "aggregate" => favorites::load_aggregate(&c_run),
+                    "search" => {
+                        if let Some(ui) = ui_chk.upgrade() {
+                            if ui.get_search_person_mode() {
+                                ui.set_search_person_mode(false);
+                                ui.set_search_header_title("搜索".into());
+                                ui.set_search_scope_id("".into());
+                                ui.set_search_scope_name("".into());
                             }
-                            search::load_history(&c_run);
                         }
-                        "downloads" => downloads::refresh(&c_run),
-                        "servers" => servers::refresh_accounts_silent(&c_run),
-                        "settings" => settings::load(&c_run, LP_VERSION),
-                        _ => {}
+                        search::load_history(&c_run);
                     }
-                });
+                    "downloads" => downloads::refresh(&c_run),
+                    "servers" => servers::refresh_accounts_silent(&c_run),
+                    "settings" => settings::load(&c_run, LP_VERSION),
+                    _ => {}
+                }
             });
         });
     }
@@ -2134,56 +2135,66 @@ fn main() -> Result<()> {
     settings::load(&ctx, LP_VERSION);
     search::load_history(&ctx);
 
-    // 离线下载实时进度轮询（后台原子过滤非下载页/最小化/托盘态，空闲零 UI 唤醒）
+    // 离线下载实时进度轮询（后台原子过滤非下载页/最小化/托盘态，空闲零 UI 唤醒，退出时主动收敛）
     {
         let c = ctx.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_millis(800));
-            if !c.main_visible.load(std::sync::atomic::Ordering::Relaxed)
-                || win_chrome::is_main_minimized()
-                || !pages::is_downloads_route()
-                || !downloads::has_active_tasks()
-            {
-                continue;
-            }
-            let ui_weak = c.ui.clone();
-            let c2 = c.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    if ui.get_current_route().as_str() == "downloads" && !ui.get_playing_active() {
-                        downloads::refresh_poll(&c2);
-                    }
+        std::thread::spawn(move || {
+            while !pages::is_app_shutting_down() {
+                std::thread::sleep(std::time::Duration::from_millis(800));
+                if pages::is_app_shutting_down() {
+                    break;
                 }
-            });
+                if !c.main_visible.load(std::sync::atomic::Ordering::Relaxed)
+                    || win_chrome::is_main_minimized()
+                    || !pages::is_downloads_route()
+                    || !downloads::has_active_tasks()
+                {
+                    continue;
+                }
+                let ui_weak = c.ui.clone();
+                let c2 = c.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        if ui.get_current_route().as_str() == "downloads" && !ui.get_playing_active() {
+                            downloads::refresh_poll(&c2);
+                        }
+                    }
+                });
+            }
         });
     }
 
     // 自动轮播首页 Hero（每 8 秒轻柔切换，后台过滤非首页/最小化/托盘态，避免触发不可见动画）
     {
         let c = ctx.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_secs(8));
-            if !c.main_visible.load(std::sync::atomic::Ordering::Relaxed)
-                || win_chrome::is_main_minimized()
-                || !pages::is_home_route()
-            {
-                continue;
-            }
-            let ui_weak = c.ui.clone();
-            let c2 = c.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    if c2.main_visible.load(std::sync::atomic::Ordering::Relaxed)
-                        && !win_chrome::is_main_minimized()
-                        && ui.get_current_route().as_str() == "home"
-                        && !ui.get_playing_active()
-                        && ui.get_home_hero_count() > 1
-                        && ui.get_home_scroll_y() > -280.0
-                    {
-                        home::step_hero(&c2, 1);
-                    }
+        std::thread::spawn(move || {
+            while !pages::is_app_shutting_down() {
+                std::thread::sleep(std::time::Duration::from_secs(8));
+                if pages::is_app_shutting_down() {
+                    break;
                 }
-            });
+                if !c.main_visible.load(std::sync::atomic::Ordering::Relaxed)
+                    || win_chrome::is_main_minimized()
+                    || !pages::is_home_route()
+                {
+                    continue;
+                }
+                let ui_weak = c.ui.clone();
+                let c2 = c.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        if c2.main_visible.load(std::sync::atomic::Ordering::Relaxed)
+                            && !win_chrome::is_main_minimized()
+                            && ui.get_current_route().as_str() == "home"
+                            && !ui.get_playing_active()
+                            && ui.get_home_hero_count() > 1
+                            && ui.get_home_scroll_y() > -280.0
+                        {
+                            home::step_hero(&c2, 1);
+                        }
+                    }
+                });
+            }
         });
     }
 
@@ -2259,6 +2270,7 @@ fn main() -> Result<()> {
     }
 
     slint::run_event_loop_until_quit()?;
+    pages::mark_app_shutting_down();
 
     // 退出前记忆窗口几何(滤掉 -32000 最小化哨兵) + 停播落盘进度 + 核心层安全落盘(UI_PC.md §3.5)
     if let Some((w, h, maxed)) = win_chrome::read_window_memory(main_ui.window()) {

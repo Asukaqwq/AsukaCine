@@ -452,26 +452,23 @@ private fun LibassLayer(player: ExoPlayer, m: Modifier, videoW: Int, videoH: Int
         player.addListener(l)
         onDispose { player.removeListener(l) }
     }
-    // 仅在 libass 真正激活且画布有效时分配双缓冲 ARGB_8888 位图，避免无 ASS 字幕时白占 16~20MB
+    // 仅在 libass 真正激活且画布有效时分配双缓冲 ARGB_8888 位图，避免无 ASS 字幕时白占 16~20MB；
+    // minSdk=24+ 不再在 onDispose 显式 recycle()，防止 RenderThread 异步光栅化上一帧时触发 recycled bitmap 崩溃。
     val buffers = remember(assActive, size, videoW, videoH) {
         if (!assActive || size.width <= 0 || size.height <= 0) null
         else Array(2) { Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888) }
             .also {
                 Logs.d(TAG_EXO, "libass 画布 ${size.width}×${size.height} 片源 ${videoW}×${videoH} ×2")
-                Libass.setSize(size.width, size.height, videoW, videoH)
             }
     }
-    val renderLock = remember(buffers) { Any() }
-    DisposableEffect(buffers) {
-        onDispose {
-            val bufs = buffers ?: return@onDispose
-            synchronized(renderLock) {
-                for (b in bufs) {
-                    if (!b.isRecycled) b.recycle()
-                }
+    LaunchedEffect(assActive, size, videoW, videoH) {
+        if (assActive && size.width > 0 && size.height > 0) {
+            withContext(Dispatchers.Default) {
+                Libass.setSize(size.width, size.height, videoW, videoH)
             }
         }
     }
+    val renderLock = remember(buffers) { Any() }
     var front by remember(buffers) { mutableIntStateOf(0) }
     var hasBitmap by remember(buffers) { mutableStateOf(false) }
 

@@ -396,6 +396,7 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
         let ui_hide = c.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_hide.upgrade() {
+                crate::pages::release_inactive_page_posters(&ui, "");
                 let _ = ui.hide();
             }
         });
@@ -531,14 +532,16 @@ struct DrawerEpisodeEntry {
 }
 
 pub struct PlayerController {
-    host: Mutex<VideoSurfaceHost>,
+    host: Arc<Mutex<VideoSurfaceHost>>,
     host_ui: Option<slint::Weak<PlayerHostWindow>>,
     overlay: slint::Weak<PlayerOverlayWindow>,
     danmaku: Arc<RwLock<DanmakuLayout>>,
-    playing: Arc<Mutex<bool>>,
+    playing: Arc<AtomicBool>,
     /// 帧循环代际号：快速停播再起播时旧线程唤醒即自退，杜绝双帧循环并发竞态
     tick_gen: Arc<AtomicU64>,
-    danmaku_on: Arc<Mutex<bool>>,
+    danmaku_on: Arc<AtomicBool>,
+    dm_style_seq: Arc<AtomicU64>,
+    dm_style_pending: Arc<Mutex<serde_json::Map<String, Value>>>,
     clock: Arc<Mutex<PlaybackClock>>,
     active_item: Arc<RwLock<ActivePlayItem>>,
     last_tracks: Arc<RwLock<Vec<TrackRecord>>>,
@@ -546,8 +549,10 @@ pub struct PlayerController {
     overlay_drop_installed: Mutex<bool>,
     /// 独立播放窗启动时从主进程透传的偏好快照（运行时同步更新，切集/切源不再回弹旧值）
     launch_prefs: Mutex<Option<PlayerLaunchPrefs>>,
-    /// 退出软件前先在 UI 线程瞬时隐藏所有窗口并暂存待上报位置，由事件循环结束后的 stop_for_exit 同步落盘
+    /// 退出软件前先在 UI 线程瞬时隐藏所有窗口并暂存待上报位置与落盘数据，由事件循环结束后的 stop_for_exit 同步落盘
     pending_exit_stop_pos: Mutex<Option<f64>>,
+    pending_exit_player_window_json: Mutex<Option<Vec<u8>>>,
+    pending_exit_local_save: Mutex<Option<(String, f64, f64, f64)>>,
     /// 左上角实时统计浮层显隐与后台 1Hz 轮询保护标志
     stats_visible: Arc<AtomicBool>,
     stats_loop_running: Arc<AtomicBool>,
@@ -602,13 +607,15 @@ impl PlayerController {
         result_path: Option<std::path::PathBuf>,
     ) -> Arc<Self> {
         let ctrl = Arc::new(Self {
-            host: Mutex::new(VideoSurfaceHost::new()),
+            host: Arc::new(Mutex::new(VideoSurfaceHost::new())),
             host_ui,
             overlay: overlay.as_weak(),
             danmaku: Arc::new(RwLock::new(DanmakuLayout::default())),
-            playing: Arc::new(Mutex::new(false)),
+            playing: Arc::new(AtomicBool::new(false)),
             tick_gen: Arc::new(AtomicU64::new(0)),
-            danmaku_on: Arc::new(Mutex::new(true)),
+            danmaku_on: Arc::new(AtomicBool::new(true)),
+            dm_style_seq: Arc::new(AtomicU64::new(0)),
+            dm_style_pending: Arc::new(Mutex::new(serde_json::Map::new())),
             clock: Arc::new(Mutex::new(PlaybackClock {
                 base_pos: 0.0,
                 duration: 0.0,
@@ -660,6 +667,8 @@ impl PlayerController {
             overlay_drop_installed: Mutex::new(false),
             launch_prefs: Mutex::new(launch_prefs),
             pending_exit_stop_pos: Mutex::new(None),
+            pending_exit_player_window_json: Mutex::new(None),
+            pending_exit_local_save: Mutex::new(None),
             stats_visible: Arc::new(AtomicBool::new(false)),
             stats_loop_running: Arc::new(AtomicBool::new(false)),
             drawer_all_episodes: Arc::new(RwLock::new(Vec::new())),
@@ -2051,11 +2060,7 @@ impl PlayerController {
             let ctx = ctx.clone();
             let ctrl_c = Arc::clone(&ctrl);
             overlay.on_toggle_danmaku(move || {
-                let next = {
-                    let mut g = ctrl_c.danmaku_on.lock().unwrap();
-                    *g = !*g;
-                    *g
-                };
+                let next = !ctrl_c.danmaku_on.fetch_xor(true, Ordering::AcqRel);
                 if let Ok(mut g) = ctrl_c.launch_prefs.lock() {
                     if let Some(ref mut lp) = *g {
                         lp.danmaku_enabled = next;
@@ -2112,14 +2117,7 @@ impl PlayerController {
                         _ => {}
                     }
                 }
-                let c = ctx.clone();
-                let ctrl_bg = Arc::clone(&ctrl_c);
-                std::thread::spawn(move || {
-                    let mut obj = serde_json::Map::new();
-                    obj.insert(k, json!(clamped));
-                    let _ = c.core.player_set_danmaku_style(Value::Object(obj));
-                    ctrl_bg.relayout_danmaku(&c);
-                });
+                ctrl_c.schedule_danmaku_style_commit(&ctx, k, json!(clamped));
             });
         }
         {
@@ -2151,14 +2149,7 @@ impl PlayerController {
                         _ => {}
                     }
                 }
-                let c = ctx.clone();
-                let ctrl_bg = Arc::clone(&ctrl_c);
-                std::thread::spawn(move || {
-                    let mut obj = serde_json::Map::new();
-                    obj.insert(k, json!(clamped));
-                    let _ = c.core.player_set_danmaku_style(Value::Object(obj));
-                    ctrl_bg.relayout_danmaku(&c);
-                });
+                ctrl_c.schedule_danmaku_style_commit(&ctx, k, json!(clamped));
             });
         }
         {
@@ -2192,14 +2183,7 @@ impl PlayerController {
                         _ => {}
                     }
                 }
-                let c = ctx.clone();
-                let ctrl_bg = Arc::clone(&ctrl_c);
-                std::thread::spawn(move || {
-                    let mut obj = serde_json::Map::new();
-                    obj.insert(k, json!(val));
-                    let _ = c.core.player_set_danmaku_style(Value::Object(obj));
-                    ctrl_bg.relayout_danmaku(&c);
-                });
+                ctrl_c.schedule_danmaku_style_commit(&ctx, k, json!(val));
             });
         }
         {
@@ -2639,7 +2623,7 @@ impl PlayerController {
                 if ev.name != "player.status" {
                     return;
                 }
-                if !*ctrl_c.playing.lock().unwrap() {
+                if !ctrl_c.playing.load(Ordering::Acquire) {
                     return;
                 }
                 let pos = ev.data.get("position").and_then(Value::as_f64).unwrap_or(0.0);
@@ -2931,7 +2915,34 @@ impl PlayerController {
     }
 
     pub fn is_playing(&self) -> bool {
-        *self.playing.lock().unwrap()
+        self.playing.load(Ordering::Acquire)
+    }
+
+    fn schedule_danmaku_style_commit(self: &Arc<Self>, ctx: &AppCtx, key: String, val: Value) {
+        if let Ok(mut pending) = self.dm_style_pending.lock() {
+            pending.insert(key, val);
+        }
+        let ticket = self.dm_style_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let c = ctx.clone();
+        let ctrl_c = Arc::clone(self);
+        slint::Timer::single_shot(Duration::from_millis(80), move || {
+            if ctrl_c.dm_style_seq.load(Ordering::SeqCst) != ticket {
+                return;
+            }
+            let payload = ctrl_c
+                .dm_style_pending
+                .lock()
+                .ok()
+                .map(|mut g| std::mem::take(&mut *g))
+                .unwrap_or_default();
+            if payload.is_empty() {
+                return;
+            }
+            std::thread::spawn(move || {
+                let _ = c.core.player_set_danmaku_style(Value::Object(payload));
+                ctrl_c.relayout_danmaku(&c);
+            });
+        });
     }
 
     /// 播放态统一快捷键分发（支持用户自定义改键 + 主窗/浮层双窗口兜底 + 中文输入法全角标点）。
@@ -3418,7 +3429,7 @@ impl PlayerController {
         match dropped {
             win_chrome::DroppedFile::Video(path) => self.play_local_file(ctx, path),
             win_chrome::DroppedFile::Subtitle(path) => {
-                if !*self.playing.lock().unwrap() {
+                if !self.playing.load(Ordering::Acquire) {
                     ctx.toast("请先播放视频后再拖入外挂字幕文件", true);
                     return;
                 }
@@ -3438,7 +3449,7 @@ impl PlayerController {
                 });
             }
             win_chrome::DroppedFile::Danmaku(path) => {
-                if !*self.playing.lock().unwrap() {
+                if !self.playing.load(Ordering::Acquire) {
                     ctx.toast("请先播放视频后再拖入本地弹幕文件", true);
                     return;
                 }
@@ -3919,28 +3930,54 @@ impl PlayerController {
                 lp.default_speed.clamp(0.25, 4.0),
             )
         } else {
-            let prefs = ctx.core.prefs_get_prefs(json!({})).unwrap_or(Value::Null);
-            let pb = ctx.core.player_get_playback_prefs(json!({})).unwrap_or(Value::Null);
-            let dm = ctx.core.player_get_danmaku_style(json!({})).unwrap_or(Value::Null);
-            let sub = ctx.core.player_get_sub_style(json!({})).unwrap_or(Value::Null);
-            let dm_on = prefs.get("danmaku_enabled").and_then(Value::as_bool).unwrap_or(false);
-            let dm_op = dm.get("opacity").and_then(Value::as_f64).unwrap_or(0.85).clamp(0.1, 1.0) as f32;
-            let dm_area = dm.get("area").and_then(Value::as_f64).unwrap_or(0.5).clamp(0.1, 1.0) as f32;
-            let dm_scale = dm.get("scale").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.2, 4.0) as f32;
-            let dm_speed = dm.get("speed").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.2, 4.0) as f32;
-            let dm_top = dm.get("top_lines").and_then(Value::as_i64).unwrap_or(0).clamp(0, 999) as i32;
-            let dm_bot = dm.get("bottom_lines").and_then(Value::as_i64).unwrap_or(0).clamp(0, 999) as i32;
-            let dm_merge = dm.get("merge").and_then(Value::as_bool).unwrap_or(true);
-            let dm_bold = dm.get("bold").and_then(Value::as_bool).unwrap_or(true);
-            let dm_heat = dm.get("heatmap").and_then(Value::as_bool).unwrap_or(false);
-            let skip_auto = pb.get("skip_auto").and_then(Value::as_bool).unwrap_or(false);
-            let sub_scale = sub.get("scale").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.5, 2.0) as f32;
-            let sub_pos = sub.get("position").and_then(Value::as_f64).unwrap_or(100.0).round().clamp(0.0, 150.0) as i32;
-            let def_speed = pb.get("default_speed").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.25, 4.0);
-            (
-                dm_on, dm_op, dm_area, dm_scale, dm_speed, dm_top, dm_bot, dm_merge, dm_bold,
-                dm_heat, skip_auto, sub_scale, sub_pos, def_speed,
-            )
+            // 绝不在 UI 线程同步阻塞 4 次 RPC；先以默认偏好瞬时建面，后台异步拉取后回填浮层
+            let c_bg = ctx.clone();
+            let ctrl_bg = Arc::clone(self);
+            std::thread::spawn(move || {
+                let prefs = c_bg.core.prefs_get_prefs(json!({})).unwrap_or(Value::Null);
+                let pb = c_bg.core.player_get_playback_prefs(json!({})).unwrap_or(Value::Null);
+                let dm = c_bg.core.player_get_danmaku_style(json!({})).unwrap_or(Value::Null);
+                let sub = c_bg.core.player_get_sub_style(json!({})).unwrap_or(Value::Null);
+                let dm_on = prefs.get("danmaku_enabled").and_then(Value::as_bool).unwrap_or(false);
+                let dm_op = dm.get("opacity").and_then(Value::as_f64).unwrap_or(0.85).clamp(0.1, 1.0) as f32;
+                let dm_area = dm.get("area").and_then(Value::as_f64).unwrap_or(0.5).clamp(0.1, 1.0) as f32;
+                let dm_scale = dm.get("scale").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.2, 4.0) as f32;
+                let dm_speed = dm.get("speed").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.2, 4.0) as f32;
+                let dm_top = dm.get("top_lines").and_then(Value::as_i64).unwrap_or(0).clamp(0, 999) as i32;
+                let dm_bot = dm.get("bottom_lines").and_then(Value::as_i64).unwrap_or(0).clamp(0, 999) as i32;
+                let dm_merge = dm.get("merge").and_then(Value::as_bool).unwrap_or(true);
+                let dm_bold = dm.get("bold").and_then(Value::as_bool).unwrap_or(true);
+                let dm_heat = dm.get("heatmap").and_then(Value::as_bool).unwrap_or(false);
+                let skip_auto = pb.get("skip_auto").and_then(Value::as_bool).unwrap_or(false);
+                let sub_scale = sub.get("scale").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.5, 2.0) as f32;
+                let sub_pos = sub.get("position").and_then(Value::as_f64).unwrap_or(100.0).round().clamp(0.0, 150.0) as i32;
+                let def_speed = pb.get("default_speed").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.25, 4.0);
+                ctrl_bg.danmaku_on.store(dm_on, Ordering::Release);
+                if let Ok(mut ck) = ctrl_bg.clock.lock() {
+                    ck.skip_auto = skip_auto;
+                    ck.speed = def_speed;
+                }
+                let ov_weak = ctrl_bg.overlay.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ov) = ov_weak.upgrade() {
+                        ov.set_danmaku_enabled(dm_on);
+                        ov.set_danmaku_opacity(dm_op);
+                        ov.set_danmaku_area(dm_area);
+                        ov.set_danmaku_scale(dm_scale);
+                        ov.set_danmaku_speed(dm_speed);
+                        ov.set_danmaku_top_lines(dm_top);
+                        ov.set_danmaku_bottom_lines(dm_bot);
+                        ov.set_danmaku_merge(dm_merge);
+                        ov.set_danmaku_bold(dm_bold);
+                        ov.set_danmaku_heatmap(dm_heat);
+                        ov.set_skip_auto_mode(skip_auto);
+                        ov.set_sub_scale(sub_scale);
+                        ov.set_sub_position(sub_pos);
+                        ov.set_speed(def_speed as f32);
+                    }
+                });
+            });
+            (false, 0.85, 0.5, 1.0, 1.0, 0, 0, true, true, false, false, 1.0, 100, 1.0)
         };
         let skip_key_label = ctx
             .shortcuts
@@ -3954,7 +3991,7 @@ impl PlayerController {
             })
             .unwrap_or_else(|| "Enter".into());
         let init_aspect = load_persisted_aspect(&ctx.data_dir);
-        *self.danmaku_on.lock().unwrap() = init_dm_on;
+        self.danmaku_on.store(init_dm_on, Ordering::Release);
         win_chrome::set_keep_awake_on_current_thread(true);
 
         if let Some(ui) = ctx.ui.upgrade() {
@@ -3962,18 +3999,23 @@ impl PlayerController {
         }
         let (w, h) = client_size(parent_hwnd);
         // 仅在 UI 线程做 <1ms 的 Win32 子窗创建，把耗时的 mpv D3D11/gpu-next 初始化移至后台与网络取流并发
-        let (video_hwnd, already_bound) = {
+        let (video_hwnd, already_bound, surface_op_mu) = {
             let mut host = self.host.lock().unwrap();
-            host.ensure_window(parent_hwnd, w, h)
+            let (vh, ab) = host.ensure_window(parent_hwnd, w, h);
+            (vh, ab, host.op_lock())
         };
         let bind_handle = if video_hwnd != 0 && !already_bound {
             let core_bind = ctx.core.clone();
             let ctrl_bind = Arc::clone(self);
             Some(std::thread::spawn(move || {
-                let ok = VideoSurfaceHost::bind_surface(&core_bind, video_hwnd, w, h);
-                if let Ok(mut host) = ctrl_bind.host.lock() {
-                    host.mark_bound(&core_bind, video_hwnd, ok);
-                }
+                VideoSurfaceHost::bind_surface_guarded(
+                    &surface_op_mu,
+                    &ctrl_bind.host,
+                    &core_bind,
+                    video_hwnd,
+                    w,
+                    h,
+                );
             }))
         } else {
             None
@@ -4012,12 +4054,7 @@ impl PlayerController {
             ck.viewport_w = w as f64;
             ck.viewport_h = h as f64;
         }
-        let already_looping = {
-            let mut pl = self.playing.lock().unwrap();
-            let prev = *pl;
-            *pl = true;
-            prev
-        };
+        let already_looping = self.playing.swap(true, Ordering::AcqRel);
 
         // 切集/换片时立刻清空上一集的弹幕布局，防止旧弹幕残留漂浮到新片上
         if let Ok(mut dm) = self.danmaku.write() {
@@ -4143,11 +4180,17 @@ impl PlayerController {
                 let mut last_cursor_hidden: Option<bool> = None;
                 let mut last_dm_empty = true;
                 let mut last_dm_pos: f64 = -1.0;
-                let mut last_dm_cache: Vec<DanmakuLineData> = Vec::new();
+                let mut last_layout_sig: (usize, usize) = (0, 0);
+                // 稳定槽位池：每条存活弹幕固定占用一个槽位，前一条滚出仅释放 1 槽，避免 60Hz 全表前移与 89 次 SharedString 重分配
+                let mut slot_owner: Vec<Option<usize>> = Vec::with_capacity(90);
+                let mut slot_cache: Vec<DanmakuLineData> = Vec::with_capacity(90);
+                let mut active_buf: Vec<(usize, f64, f64)> = Vec::with_capacity(96);
+                let mut active_pos_map: HashMap<usize, (f64, f64)> = HashMap::with_capacity(96);
+                let mut new_active_ids: Vec<(usize, f64, f64)> = Vec::with_capacity(96);
                 let mut last_geo: Option<(bool, i32, i32, i32, i32)> = None;
 
                 while ctrl_tick.tick_gen.load(Ordering::Acquire) == my_tick_gen
-                    && *ctrl_tick.playing.lock().unwrap()
+                    && ctrl_tick.playing.load(Ordering::Acquire)
                 {
                     let tick_start = Instant::now();
                     let poll_20hz = last_geo_sync.elapsed() >= Duration::from_millis(50);
@@ -4256,7 +4299,7 @@ impl PlayerController {
                         )
                     };
 
-                    let dm_enabled = *ctrl_tick.danmaku_on.lock().unwrap();
+                    let dm_enabled = ctrl_tick.danmaku_on.load(Ordering::Acquire);
                     let dm_active_motion = if dm_enabled {
                         let layout = ctrl_tick.danmaku.read().unwrap();
                         !layout.items.is_empty()
@@ -4269,51 +4312,92 @@ impl PlayerController {
                     if dm_enabled && dm_active_motion {
                         if !is_paused || last_dm_empty || (now_pos - last_dm_pos).abs() > 0.005 {
                             let layout = ctrl_tick.danmaku.read().unwrap();
-                            let mut active_buf = Vec::new();
-                            layout.active_at_into(now_pos, vw, vh, &mut active_buf);
-                            let mut lines: Vec<DanmakuLineData> =
-                                Vec::with_capacity(active_buf.len().min(90));
-                            let mut changed = active_buf.len().min(90) != last_dm_cache.len();
+                            let sig = (layout.items.as_ptr() as usize, layout.items.len());
+                            let mut changed = false;
+                            if sig != last_layout_sig {
+                                last_layout_sig = sig;
+                                slot_owner.clear();
+                                slot_cache.clear();
+                                changed = true;
+                            }
+                            layout.active_at_indices_into(now_pos, vw, vh, &mut active_buf);
+                            active_pos_map.clear();
+                            for &(item_idx, x, y) in active_buf.iter().take(90) {
+                                active_pos_map.insert(item_idx, (x, y));
+                            }
                             let min_dx = (0.5 / vw) as f32;
-                            for (idx, (x, y, it)) in active_buf.into_iter().take(90).enumerate() {
-                                let x_frac = (x / vw) as f32;
-                                let y_frac = (y / vh).clamp(0.02, 0.92) as f32;
-                                let color = Color::from_rgb_u8(
-                                    ((it.color >> 16) & 0xFF) as u8,
-                                    ((it.color >> 8) & 0xFF) as u8,
-                                    (it.color & 0xFF) as u8,
-                                );
-                                // 复用相同文本的 SharedString（仅 refcount 递增），避免 60Hz 反复堆拷贝
-                                let text = if let Some(prev) = last_dm_cache.get(idx) {
-                                    if prev.text.as_str() == it.text.as_str() {
-                                        if (prev.x_frac - x_frac).abs() >= min_dx
-                                            || (prev.y_frac - y_frac).abs() >= min_dx
-                                            || prev.color != color
+                            // 1) 更新仍存活的已有槽位；释放已过期槽位
+                            for s in 0..slot_owner.len() {
+                                if let Some(owner_idx) = slot_owner[s] {
+                                    if let Some((x, y)) = active_pos_map.remove(&owner_idx) {
+                                        let it = &layout.items[owner_idx];
+                                        let x_frac = (x / vw) as f32;
+                                        let y_frac = (y / vh).clamp(0.02, 0.92) as f32;
+                                        let color = Color::from_rgb_u8(
+                                            ((it.color >> 16) & 0xFF) as u8,
+                                            ((it.color >> 8) & 0xFF) as u8,
+                                            (it.color & 0xFF) as u8,
+                                        );
+                                        let slot = &mut slot_cache[s];
+                                        if (slot.x_frac - x_frac).abs() >= min_dx
+                                            || (slot.y_frac - y_frac).abs() >= min_dx
+                                            || slot.color != color
                                         {
+                                            slot.x_frac = x_frac;
+                                            slot.y_frac = y_frac;
+                                            slot.color = color;
                                             changed = true;
                                         }
-                                        prev.text.clone()
                                     } else {
-                                        changed = true;
-                                        SharedString::from(it.text.as_str())
+                                        slot_owner[s] = None;
+                                        if !slot_cache[s].text.is_empty() {
+                                            slot_cache[s].text = SharedString::new();
+                                            slot_cache[s].x_frac = -2.0;
+                                            changed = true;
+                                        }
                                     }
-                                } else {
-                                    changed = true;
-                                    SharedString::from(it.text.as_str())
-                                };
-                                lines.push(DanmakuLineData {
-                                    text,
-                                    x_frac,
-                                    y_frac,
-                                    color,
-                                });
+                                }
                             }
-                            has_visible_dm = !lines.is_empty();
+                            // 2) 为新进入视口的弹幕分配空闲槽位或追加槽位（总槽位封顶 90）
+                            new_active_ids.clear();
+                            for &(item_idx, x, y) in active_buf.iter().take(90) {
+                                if active_pos_map.remove(&item_idx).is_some() {
+                                    new_active_ids.push((item_idx, x, y));
+                                }
+                            }
+                            for &(item_idx, x, y) in &new_active_ids {
+                                let it = &layout.items[item_idx];
+                                let line = DanmakuLineData {
+                                    text: SharedString::from(it.text.as_str()),
+                                    x_frac: (x / vw) as f32,
+                                    y_frac: (y / vh).clamp(0.02, 0.92) as f32,
+                                    color: Color::from_rgb_u8(
+                                        ((it.color >> 16) & 0xFF) as u8,
+                                        ((it.color >> 8) & 0xFF) as u8,
+                                        (it.color & 0xFF) as u8,
+                                    ),
+                                };
+                                if let Some(free_s) = slot_owner.iter().position(|o| o.is_none()) {
+                                    slot_owner[free_s] = Some(item_idx);
+                                    slot_cache[free_s] = line;
+                                    changed = true;
+                                } else if slot_owner.len() < 90 {
+                                    slot_owner.push(Some(item_idx));
+                                    slot_cache.push(line);
+                                    changed = true;
+                                }
+                            }
+                            // 3) 裁剪尾部连续空槽，避免空闲期保留无意义空项
+                            while slot_owner.last().is_some_and(|o| o.is_none()) {
+                                slot_owner.pop();
+                                slot_cache.pop();
+                                changed = true;
+                            }
+                            has_visible_dm = slot_owner.iter().any(|o| o.is_some());
                             if changed || (has_visible_dm != !last_dm_empty) {
                                 last_dm_empty = !has_visible_dm;
                                 last_dm_pos = now_pos;
-                                last_dm_cache.clone_from(&lines);
-                                dm_update = Some(lines);
+                                dm_update = Some(slot_cache.clone());
                             }
                         } else {
                             has_visible_dm = !last_dm_empty;
@@ -4321,7 +4405,8 @@ impl PlayerController {
                     } else if !last_dm_empty {
                         last_dm_empty = true;
                         last_dm_pos = -1.0;
-                        last_dm_cache.clear();
+                        slot_owner.clear();
+                        slot_cache.clear();
                         dm_update = Some(Vec::new());
                     }
 
@@ -5809,8 +5894,17 @@ impl PlayerController {
         }
     }
 
-    /// 进程退出路径：同步等待停播上报落盘（避免还没报完进度进程就退了）。
+    /// 进程退出路径：在事件循环结束后统一完成窗口几何、本地进度、解绑与停播上报（绝不阻塞 UI 线程）。
     pub fn stop_for_exit(&self, ctx: &AppCtx) {
+        if let Some(bytes) = self.pending_exit_player_window_json.lock().unwrap().take() {
+            let _ = std::fs::write(ctx.data_dir.join("player_window.json"), bytes);
+        }
+        if let Some((local_path, save_pos, final_pos, final_dur)) =
+            self.pending_exit_local_save.lock().unwrap().take()
+        {
+            ctx.save_local_progress(&local_path, save_pos);
+            self.persist_source_history(ctx, final_pos, final_dur, false);
+        }
         let pending_pos = self.pending_exit_stop_pos.lock().unwrap().take();
         if self.is_standalone() {
             self.flush_exit_sync_file();
@@ -5821,6 +5915,8 @@ impl PlayerController {
             }
             return;
         }
+        let op_mu = self.host.lock().unwrap().op_lock();
+        VideoSurfaceHost::detach_guarded(&op_mu, &self.host, &ctx.core);
         if let Some(pos) = pending_pos {
             let _ = ctx.core.player_stop_playback(json!({ "pos": pos }));
             return;
@@ -5829,16 +5925,10 @@ impl PlayerController {
     }
 
     /// 统一整机关闭出口（右上角 × / 任务栏关闭 / Alt+F4，无论焦点在主窗还是播放浮层）：
-    /// 0ms 同步隐藏播放浮层 + 拆掉视频层 + 停掉后台几何同步循环 + 隐藏主窗口并退出事件循环，
-    /// 彻底杜绝「主窗关了但播放按钮还浮在屏幕上、再点退出才关软件」的残留幽灵窗口。
+    /// 0ms 纯内存采样 + 瞬时隐藏所有窗口并退出事件循环，把磁盘写入、detach 与停播 RPC 统一交由退出后的 stop_for_exit 完成。
     pub fn shutdown_app(&self, ctx: &AppCtx) {
         self.tick_gen.fetch_add(1, Ordering::AcqRel);
-        let was_playing = {
-            let mut g = self.playing.lock().unwrap();
-            let w = *g;
-            *g = false;
-            w
-        };
+        let was_playing = self.playing.swap(false, Ordering::AcqRel);
         win_chrome::set_keep_awake_on_current_thread(false);
 
         if was_playing {
@@ -5858,8 +5948,8 @@ impl PlayerController {
                 } else {
                     final_pos
                 };
-                ctx.save_local_progress(&local_path, save_pos);
-                self.persist_source_history(ctx, final_pos, final_dur, false);
+                *self.pending_exit_local_save.lock().unwrap() =
+                    Some((local_path, save_pos, final_pos, final_dur));
             }
             let final_reported = if final_dur > 0.0 && final_pos >= final_dur - 2.0 {
                 final_dur
@@ -5867,7 +5957,6 @@ impl PlayerController {
                 final_pos
             };
             self.record_current_sync_item(final_reported, final_dur, false);
-            self.flush_exit_sync_file();
             *self.pending_exit_stop_pos.lock().unwrap() = Some(final_reported);
         }
 
@@ -5879,7 +5968,7 @@ impl PlayerController {
             ov.set_drawer_tab("".into());
             let _ = ov.hide();
         }
-        // 先记录播放窗口位置/尺寸，随后 0ms 立即隐藏视频层与宿主窗（不等 mpv 排空 SwapChain/补帧管线）
+        // 纯内存采样播放窗口位置/尺寸，随后 0ms 立即隐藏视频层与宿主窗（落盘交由 stop_for_exit）
         if let Some(hw) = self.host_ui.as_ref().and_then(|w| w.upgrade()) {
             if let Some((w, h, maxed)) = win_chrome::read_window_memory(hw.window()) {
                 let mut v = json!({
@@ -5892,7 +5981,7 @@ impl PlayerController {
                     v["y"] = json!(y);
                 }
                 if let Ok(bytes) = serde_json::to_vec_pretty(&v) {
-                    let _ = std::fs::write(ctx.data_dir.join("player_window.json"), bytes);
+                    *self.pending_exit_player_window_json.lock().unwrap() = Some(bytes);
                 }
             }
             {
@@ -5901,25 +5990,7 @@ impl PlayerController {
             }
             let _ = hw.hide();
         }
-        // 独立播放进程退出时会直接交还 OS 毫秒级回收 GPU/mpv/Python 句柄，无需在 UI 线程同步卡住 detach
-        if !self.is_standalone() {
-            let mut host = self.host.lock().unwrap();
-            host.hide();
-            host.detach(&ctx.core);
-        }
         if let Some(ui) = ctx.ui.upgrade() {
-            if let Some((w, h, maxed)) = win_chrome::read_window_memory(ui.window()) {
-                let mut p = json!({
-                    "window_w": w,
-                    "window_h": h,
-                    "window_max": maxed,
-                });
-                if let Some((x, y)) = win_chrome::read_window_pos(ui.window()) {
-                    p["window_x"] = json!(x);
-                    p["window_y"] = json!(y);
-                }
-                let _ = ctx.core.prefs_set_prefs(p);
-            }
             ui.set_playing_active(false);
             let _ = ui.hide();
         }
@@ -5929,12 +6000,7 @@ impl PlayerController {
     fn stop_inner(&self, ctx: &AppCtx, wait_report: bool) {
         self.tick_gen.fetch_add(1, Ordering::AcqRel);
         self.stats_visible.store(false, Ordering::SeqCst);
-        let was_playing = {
-            let mut g = self.playing.lock().unwrap();
-            let w = *g;
-            *g = false;
-            w
-        };
+        let was_playing = self.playing.swap(false, Ordering::AcqRel);
         // #67: 停播立即释放防待机状态，恢复系统电源休眠策略
         win_chrome::set_keep_awake_on_current_thread(false);
 
@@ -5948,16 +6014,6 @@ impl PlayerController {
             .ok()
             .map(|a| (a.local_path.clone(), a.item_id.clone()))
             .unwrap_or_default();
-        if was_playing && !local_path.is_empty() {
-            // 本地视频停播落盘进度；已看超 92% 自动归零方便下次重看
-            let save_pos = if final_dur > 30.0 && final_pos / final_dur >= 0.92 {
-                0.0
-            } else {
-                final_pos
-            };
-            ctx.save_local_progress(&local_path, save_pos);
-            self.persist_source_history(ctx, final_pos, final_dur, false);
-        }
         self.with_host_window(ctx, |win| {
             win_chrome::detach_player_overlay(win);
         });
@@ -5965,11 +6021,12 @@ impl PlayerController {
             win_chrome::set_overlay_cursor_hidden(ov.window(), false);
             let _ = ov.hide();
         }
-        {
-            let mut host = self.host.lock().unwrap();
+        // UI 线程先 0ms 隐藏视频子窗，解绑 mpv/SwapChain 与磁盘落盘统一后置到后台线程，消除退播瞬间卡死
+        let op_mu = {
+            let host = self.host.lock().unwrap();
             host.hide();
-            host.detach(&ctx.core);
-        }
+            host.op_lock()
+        };
         if let Some(ui) = ctx.ui.upgrade() {
             ui.set_playing_active(false);
             if ui.window().is_fullscreen() {
@@ -5995,29 +6052,107 @@ impl PlayerController {
                 })
                 .unwrap_or_default();
             let has_emby = local_path.is_empty() && !played_item_id.is_empty();
-            let (ui_patch, focus_ep_hint) = if !wait_report && has_emby && !exit_sync.updates.is_empty() {
-                crate::pages::detail::prepare_playback_sync(ctx, &exit_sync)
+            let save_local = if !local_path.is_empty() {
+                let save_pos = if final_dur > 30.0 && final_pos / final_dur >= 0.92 {
+                    0.0
+                } else {
+                    final_pos
+                };
+                Some((local_path, save_pos))
             } else {
-                (None, None)
+                None
             };
-            if let Some(patch) = ui_patch {
-                if let Some(ui) = ctx.ui.upgrade() {
-                    crate::pages::detail::apply_playback_ui_patch(&ui, ctx, patch);
-                }
-            }
-
-            let c = ctx.clone();
-            let h = std::thread::spawn(move || {
-                let _ = c.core.player_stop_playback(json!({ "pos": final_reported }));
-                // #3: 退播落盘后直接静默校对详情页（绝不走会重置按钮的 open_internal）与首页「继续观看」行
-                if !wait_report && has_emby {
-                    crate::pages::detail::reconcile_current_after_playback(&c, focus_ep_hint);
-                    crate::pages::home::refresh_resume_only(&c);
-                }
+            let source_hist_snap = save_local.as_ref().and_then(|_| {
+                self.active_item
+                    .read()
+                    .ok()
+                    .filter(|a| !a.source_entry_id.is_empty())
+                    .map(|a| {
+                        (
+                            a.source_server_id.clone(),
+                            a.source_entry_id.clone(),
+                            a.source_entry_name.clone(),
+                            a.source_dir_path.clone(),
+                            a.source_entry_raw.clone(),
+                        )
+                    })
             });
+
             if wait_report {
-                let _ = h.join();
+                VideoSurfaceHost::detach_guarded(&op_mu, &self.host, &ctx.core);
+                if let Some((lp, save_pos)) = save_local {
+                    ctx.save_local_progress(&lp, save_pos);
+                    self.persist_source_history(ctx, final_pos, final_dur, false);
+                }
+                let _ = ctx
+                    .core
+                    .player_stop_playback(json!({ "pos": final_reported }));
+            } else {
+                let c = ctx.clone();
+                let should_sync_detail = has_emby && !exit_sync.updates.is_empty();
+                let core_stop = ctx.core.clone();
+                let host_bg = Arc::clone(&self.host);
+                // 将 mpv 解绑、本地/源历史落盘与 MetaCache/详情页同步全部移出 UI 线程，op_mu 保证与快速重播串行无竞态
+                std::thread::spawn(move || {
+                    VideoSurfaceHost::detach_guarded(&op_mu, &host_bg, &core_stop);
+                    if let Some((lp, save_pos)) = save_local {
+                        c.save_local_progress(&lp, save_pos);
+                        if let Some((srv_id, file_id, name, dir_path, raw)) = source_hist_snap {
+                            let is_done = final_dur > 60.0 && final_pos >= final_dur * 0.92;
+                            let mut payload = serde_json::Map::new();
+                            if !srv_id.is_empty() {
+                                payload.insert("server_id".into(), json!(srv_id));
+                            }
+                            payload.insert("source_kind".into(), json!("quark"));
+                            payload.insert("file_id".into(), json!(file_id));
+                            if !name.is_empty() {
+                                payload.insert("name".into(), json!(name));
+                            }
+                            if !dir_path.is_empty() {
+                                payload.insert("dir_path".into(), json!(dir_path));
+                            }
+                            payload.insert("pos_secs".into(), json!(final_pos.max(0.0)));
+                            if final_dur > 0.0 {
+                                payload.insert("dur_secs".into(), json!(final_dur));
+                            }
+                            payload.insert("finished".into(), json!(is_done));
+                            if !raw.is_null() {
+                                payload.insert("raw".into(), raw);
+                            }
+                            let _ = c.core.call("source.historySave", Value::Object(payload));
+                        }
+                    }
+                    let focus_ep_hint = if should_sync_detail {
+                        let (ui_patch, hint) =
+                            crate::pages::detail::prepare_playback_sync(&c, &exit_sync);
+                        if let Some(patch) = ui_patch {
+                            let c_ui = c.clone();
+                            let ui_w = c.ui.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = ui_w.upgrade() {
+                                    crate::pages::detail::apply_playback_ui_patch(&ui, &c_ui, patch);
+                                }
+                            });
+                        }
+                        hint
+                    } else {
+                        None
+                    };
+                    let _ = core_stop.player_stop_playback(json!({ "pos": final_reported }));
+                    if has_emby {
+                        crate::pages::detail::reconcile_current_after_playback(&c, focus_ep_hint);
+                        crate::pages::home::refresh_resume_only(&c);
+                    }
+                });
             }
+        } else if wait_report {
+            VideoSurfaceHost::detach_guarded(&op_mu, &self.host, &ctx.core);
+        } else {
+            let host_bg = Arc::clone(&self.host);
+            let core_stop = ctx.core.clone();
+            std::thread::spawn(move || {
+                VideoSurfaceHost::detach_guarded(&op_mu, &host_bg, &core_stop);
+            });
         }
     }
 
@@ -6056,7 +6191,7 @@ impl PlayerController {
     }
 
     fn sync_overlay_geometry(&self, parent_hwnd: isize, ov: &PlayerOverlayWindow) {
-        if !*self.playing.lock().unwrap() {
+        if !self.playing.load(Ordering::Acquire) {
             return;
         }
         let hwnd = HWND(parent_hwnd as *mut std::ffi::c_void);
@@ -6093,28 +6228,17 @@ impl PlayerController {
         if let Some(sr) = screen_rect {
             let sw = (sr.right - sr.left).max(1);
             let sh = (sr.bottom - sr.top).max(1);
-            let mut need_sync = true;
             if let Some(ov_hwnd) = hwnd_from_slint_window(ov.window()) {
+                let oh = HWND(ov_hwnd as *mut std::ffi::c_void);
                 let mut cur = RECT::default();
-                if unsafe { GetWindowRect(HWND(ov_hwnd as *mut std::ffi::c_void), &mut cur).is_ok() }
+                let already_aligned = unsafe { GetWindowRect(oh, &mut cur).is_ok() }
                     && cur.left == sr.left
                     && cur.top == sr.top
                     && (cur.right - cur.left) == sw
-                    && (cur.bottom - cur.top) == sh
-                {
-                    need_sync = false;
-                }
-            }
-            if need_sync {
-                ov.window()
-                    .set_position(PhysicalPosition::new(sr.left, sr.top));
-                ov.window()
-                    .set_size(PhysicalSize::new(sw as u32, sh as u32));
-                if let Some(ov_hwnd) = hwnd_from_slint_window(ov.window()) {
-                    // 严禁传 HWND_TOP + TOPMOST，否则会把进度条盖过任务栏和其他软件；
-                    // 覆盖窗已设为 MainWindow 的 Owned Popup，SWP_NOZORDER 即天然位于视频上方且尊重 Z 序。
+                    && (cur.bottom - cur.top) == sh;
+                if !already_aligned {
+                    // 仅用一次原生 Win32 SetWindowPos 同步位置与尺寸，避免与 Slint set_position/set_size 重复触发双次重排与抖动
                     unsafe {
-                        let oh = HWND(ov_hwnd as *mut std::ffi::c_void);
                         let _ = SetWindowPos(
                             oh,
                             None,
@@ -6127,6 +6251,11 @@ impl PlayerController {
                         let _ = ShowWindow(oh, SW_SHOWNOACTIVATE);
                     }
                 }
+            } else {
+                ov.window()
+                    .set_position(PhysicalPosition::new(sr.left, sr.top));
+                ov.window()
+                    .set_size(PhysicalSize::new(sw as u32, sh as u32));
             }
         }
     }
@@ -6514,7 +6643,7 @@ impl PlayerController {
         std::thread::spawn(move || {
             loop {
                 if !ctrl_c.stats_visible.load(Ordering::SeqCst)
-                    || !*ctrl_c.playing.lock().unwrap()
+                    || !ctrl_c.playing.load(Ordering::Acquire)
                 {
                     break;
                 }

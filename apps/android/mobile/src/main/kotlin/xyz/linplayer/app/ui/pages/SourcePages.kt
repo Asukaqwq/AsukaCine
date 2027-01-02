@@ -407,28 +407,9 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
 
     val accVer by app.accountsVersion.collectAsState()
 
-    SideEffect {
-        saved = saved.copy(
-            source = source,
-            allAccounts = allAccounts,
-            browseSources = browseSources,
-            stack = stack,
-            entries = entries,
-            state = state,
-            fetchedKey = fetchedKey,
-            fetchedReload = fetchedReload,
-            loadedAccVer = loadedAccVer,
-            searchOpen = searchOpen,
-            searchInput = searchInput,
-            activeSearch = activeSearch,
-            scrollIndex = list.firstVisibleItemIndex,
-            scrollOffset = list.firstVisibleItemScrollOffset,
-        )
-    }
-
-    // 从播放页返回时刷新本地断点标签；离开组合时保住当前滚动位置
+    // 从播放页返回时刷新本地断点标签；离开组合时一次性保存当前页状态与滚动位置到 PageCache，避免组合期写 saved 引发双重组
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, cacheKey) {
         val obs = LifecycleEventObserver { _, ev ->
             if (ev == Lifecycle.Event.ON_RESUME) progressTick++
         }
@@ -436,6 +417,18 @@ fun BrowsePage(nav: NavController, homeMode: Boolean = false) {
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(obs)
             saved = saved.copy(
+                source = source,
+                allAccounts = allAccounts,
+                browseSources = browseSources,
+                stack = stack,
+                entries = entries,
+                state = state,
+                fetchedKey = fetchedKey,
+                fetchedReload = fetchedReload,
+                loadedAccVer = loadedAccVer,
+                searchOpen = searchOpen,
+                searchInput = searchInput,
+                activeSearch = activeSearch,
                 scrollIndex = list.firstVisibleItemIndex,
                 scrollOffset = list.firstVisibleItemScrollOffset,
             )

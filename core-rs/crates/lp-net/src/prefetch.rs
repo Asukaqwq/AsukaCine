@@ -115,8 +115,27 @@ impl Live {
 
 // ---------------------------------------------------------------- 环形磁盘缓存（头 + 尾 2 段钉住）
 
+struct TempDiskFile {
+    file: Option<File>,
+    path: PathBuf,
+}
+
+impl TempDiskFile {
+    fn as_file(&self) -> Option<&File> {
+        self.file.as_ref()
+    }
+}
+
+impl Drop for TempDiskFile {
+    fn drop(&mut self) {
+        // Windows 必须先关闭打开句柄再删文件，保证最后一个并发读/写 Arc 释放后 .part 必删不泄漏
+        drop(self.file.take());
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 struct DiskInner {
-    file: Option<Arc<File>>,
+    file: Option<Arc<TempDiskFile>>,
     slots: HashMap<i64, i64>,
     writing_slots: HashSet<i64>,
 }
@@ -124,7 +143,6 @@ struct DiskInner {
 struct DiskCache {
     inner: Mutex<DiskInner>,
     ring: i64,
-    path: PathBuf,
     total: i64,
 }
 
@@ -230,12 +248,14 @@ impl DiskCache {
         want = want.max(1);
         Ok(Self {
             inner: Mutex::new(DiskInner {
-                file: Some(Arc::new(file)),
+                file: Some(Arc::new(TempDiskFile {
+                    file: Some(file),
+                    path,
+                })),
                 slots: HashMap::new(),
                 writing_slots: HashSet::new(),
             }),
             ring: want,
-            path,
             total,
         })
     }
@@ -291,7 +311,10 @@ impl DiskCache {
             g.writing_slots.insert(slot);
             f
         };
-        let res = file_write_at(&file, data, (slot * CHUNK_SIZE) as u64);
+        let res = match file.as_file() {
+            Some(f) => file_write_at(f, data, (slot * CHUNK_SIZE) as u64),
+            None => Err(std::io::Error::other("closed")),
+        };
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.writing_slots.remove(&slot);
         if res.is_err() || g.file.is_none() {
@@ -311,7 +334,7 @@ impl DiskCache {
             Arc::clone(g.file.as_ref()?)
         };
         let mut buf = vec![0u8; len];
-        file_read_at(&file, &mut buf, (slot * CHUNK_SIZE) as u64).ok()?;
+        file_read_at(file.as_file()?, &mut buf, (slot * CHUNK_SIZE) as u64).ok()?;
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.slots.get(&slot).copied() != Some(c) {
             return None;
@@ -336,9 +359,9 @@ impl DiskCache {
 
     fn close(&self) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.file.take();
+        // 丢弃最后持有者时由 TempDiskFile::drop 先关句柄再删文件，彻底杜绝 Windows 句柄占用导致的 .part 残留
+        let _old = g.file.take();
         g.slots.clear();
-        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -831,8 +854,9 @@ impl Origin {
 
     fn live_begin(&self, c: i64) -> (Arc<Live>, bool) {
         let mut m = self.live_map.lock().unwrap_or_else(|e| e.into_inner());
-        if m.contains_key(&c) {
-            return (Live::new(self.chunk_len(c)), false);
+        if let Some(existing) = m.get(&c) {
+            // 多连接同 chunk 去重：直接复用在途 Live，不重复发 4 MiB 上游请求
+            return (Arc::clone(existing), false);
         }
         let l = Live::new(self.chunk_len(c));
         m.insert(c, Arc::clone(&l));
@@ -1163,7 +1187,7 @@ impl Origin {
             let mut pos = start;
             while pos <= end {
                 let c = pos / CHUNK_SIZE;
-                let Some(b) = self.disk.get(c, self.chunk_len(c)) else {
+                let Some(b) = self.disk.get_async(c, self.chunk_len(c)).await else {
                     break;
                 };
                 let within = (pos - c * CHUNK_SIZE) as usize;
@@ -1276,6 +1300,11 @@ impl StreamState {
 
     async fn worker(&self) {
         while !self.over() {
+            // 先注册并 enable window_notify 再检查条件，消除丢失唤醒导致的 250ms 周期空等
+            let win_fut = self.window_notify.notified();
+            tokio::pin!(win_fut);
+            win_fut.as_mut().enable();
+
             let claimed = {
                 let mut g = self.win.lock().unwrap_or_else(|e| e.into_inner());
                 if g.fetch_cursor <= self.last_chunk
@@ -1290,11 +1319,7 @@ impl StreamState {
             };
 
             let Some(c) = claimed else {
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(250),
-                    self.window_notify.notified(),
-                )
-                .await;
+                let _ = tokio::time::timeout(Duration::from_millis(250), win_fut).await;
                 continue;
             };
 
@@ -1317,15 +1342,30 @@ impl StreamState {
                 self.o.live_begin(c)
             };
 
-            // 钉住段（头/尾）不因单条连接提前关闭而取消，确保缩略图重新打开流时头尾索引完备。
-            let cancel_ref: &AtomicBool = if pin { &self.o.closed } else { &self.done };
-            let data = self.o.fetch_chunk(c, &live, cancel_ref).await;
-            let ok = match data {
-                Some(_) if partial => true,
-                Some(bytes) => self.o.disk.put_async(c, bytes).await,
-                None => false,
+            let ok = if !partial && !registered {
+                // 另一连接正在下载同一 chunk：复用在途 Live 等待其完成，避免重复 4 MiB 流量
+                while !live.is_done() && !self.over() {
+                    let lf = live.notify.notified();
+                    tokio::pin!(lf);
+                    lf.as_mut().enable();
+                    if live.is_done() || self.over() {
+                        break;
+                    }
+                    let _ = tokio::time::timeout(Duration::from_millis(250), lf).await;
+                }
+                self.o.disk.has(c)
+            } else {
+                // 钉住段（头/尾）不因单条连接提前关闭而取消，确保缩略图重新打开流时头尾索引完备。
+                let cancel_ref: &AtomicBool = if pin { &self.o.closed } else { &self.done };
+                let data = self.o.fetch_chunk(c, &live, cancel_ref).await;
+                let ok = match data {
+                    Some(_) if partial => true,
+                    Some(bytes) => self.o.disk.put_async(c, bytes).await,
+                    None => false,
+                };
+                self.o.live_end(c, &live, registered);
+                ok
             };
-            self.o.live_end(c, &live, registered);
 
             {
                 let mut g = self.win.lock().unwrap_or_else(|e| e.into_inner());
@@ -1343,6 +1383,11 @@ impl StreamState {
             if self.over() {
                 return None;
             }
+            // 先注册 data_notify 再检查条件，避免 worker 在条件判断与 await 间隙完成通知丢失
+            let data_fut = self.data_notify.notified();
+            tokio::pin!(data_fut);
+            data_fut.as_mut().enable();
+
             if self.o.disk.has(c) {
                 if let Some(b) = self.o.disk.get_async(c, self.o.chunk_len(c)).await {
                     if within < b.len() {
@@ -1362,15 +1407,14 @@ impl StreamState {
             };
 
             if let Some(l) = live {
+                let lf = l.notify.notified();
+                tokio::pin!(lf);
+                lf.as_mut().enable();
                 if let Some(part) = l.slice_from(within) {
                     return Some(part);
                 }
                 if !l.is_done() {
-                    let _ = tokio::time::timeout(
-                        Duration::from_millis(250),
-                        l.notify.notified(),
-                    )
-                    .await;
+                    let _ = tokio::time::timeout(Duration::from_millis(250), lf).await;
                     continue;
                 }
             }
@@ -1390,11 +1434,7 @@ impl StreamState {
             if should_wake_workers {
                 self.window_notify.notify_waiters();
             }
-            let _ = tokio::time::timeout(
-                Duration::from_millis(250),
-                self.data_notify.notified(),
-            )
-            .await;
+            let _ = tokio::time::timeout(Duration::from_millis(250), data_fut).await;
         }
     }
 }
@@ -1523,6 +1563,35 @@ mod tests {
         });
 
         srv.close();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_cache_close_removes_part_file_after_inflight_io_drops() {
+        let dir = std::env::temp_dir().join(format!(
+            "lp_prefetch_drop_{}_{}",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        lp_paths::set_root(&dir);
+
+        let disk = Arc::new(DiskCache::new(CHUNK_SIZE * 2, CHUNK_SIZE * 4, 2).unwrap());
+        let file_arc = {
+            let g = disk.inner.lock().unwrap();
+            Arc::clone(g.file.as_ref().unwrap())
+        };
+        let part_path = file_arc.path.clone();
+        assert!(part_path.exists());
+
+        // 模拟后台 put_async/get_async 仍持有 Arc<TempDiskFile> 时触发 close()
+        disk.close();
+        // 最后一个引用释放后（先关句柄再 remove_file），Windows 下 .part 文件也必被删除
+        drop(file_arc);
+        assert!(
+            !part_path.exists(),
+            ".part file must be removed once last TempDiskFile Arc drops"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -75,16 +75,18 @@ class AnchorScope(
     val props: Map<String, Any?> = emptyMap(),
 )
 
-val LocalAnchors = staticCompositionLocalOf { AnchorScope() }
+val LocalAnchors = staticCompositionLocalOf { EmptyAnchorScope }
+
+private val EmptyAnchorScope = AnchorScope()
 
 /**
  * 拉一次 `plugin.anchors` 并按锚点分组。
  *
- * 只拉**一次**、不按锚点逐个问:一页七个锚点等于七次跨语言调用,而返回的是同一张表。
+ * 当前宿主锚点表恒为空：返回全局单例 [EmptyAnchorScope]，避免详情页每次重组对整棵条目 JsonObject 做深度结构比较。
  */
 @Composable
 fun rememberAnchorScope(names: List<String>, props: Map<String, Any?>): AnchorScope =
-    remember(props) { AnchorScope(emptyMap(), props) }
+    EmptyAnchorScope
 
 /**
  * 一个锚点位。[official] 是官方本来画的那一块。

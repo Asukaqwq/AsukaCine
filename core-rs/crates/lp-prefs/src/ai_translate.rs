@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use lp_bus::{BusError, E_INVALID, E_UPSTREAM};
+use lp_bus::{BusError, E_INTERNAL, E_INVALID, E_UPSTREAM};
 use lp_config::AITranslatePrefs;
 
 #[derive(Debug, Clone, Serialize)]
@@ -341,100 +341,103 @@ pub(crate) fn register_ai_translate_commands() {
     });
 
     lp_bus::register("prefs.setAiTranslate", |_ctx, _seq, a| {
-        let mut c = lp_config::current();
-        let mut p = c.prefs_of();
-        let mut cur = p.ai_translate_of();
+        let clamped = lp_config::try_update_prefs(false, |_, p| {
+            let mut cur = p.ai_translate_of();
 
-        if let Some(v) = a.get("provider").and_then(Value::as_str) {
-            let pv = v.trim().to_ascii_lowercase();
-            match pv.as_str() {
-                "deepseek" | "openai" | "siliconflow" | "ollama" | "custom" => cur.provider = pv,
-                _ => return Err(BusError::new(E_INVALID, format!("未知的翻译服务商: {v}"))),
+            if let Some(v) = a.get("provider").and_then(Value::as_str) {
+                let pv = v.trim().to_ascii_lowercase();
+                match pv.as_str() {
+                    "deepseek" | "openai" | "siliconflow" | "ollama" | "custom" => {
+                        cur.provider = pv
+                    }
+                    _ => return Err(BusError::new(E_INVALID, format!("未知的翻译服务商: {v}"))),
+                }
             }
-        }
-        if let Some(v) = a.get("base_url").and_then(Value::as_str) {
-            cur.base_url = v.trim().trim_end_matches('/').to_string();
-        }
-        if let Some(v) = a.get("api_key").and_then(Value::as_str) {
-            cur.api_key = v.trim().to_string();
-        }
-        if let Some(v) = a.get("model").and_then(Value::as_str) {
-            cur.model = v.trim().to_string();
-        }
-        if let Some(v) = a.get("target_lang").and_then(Value::as_str) {
-            cur.target_lang = v.trim().to_string();
-        }
-        if let Some(v) = a.get("style_preset").and_then(Value::as_f64) {
-            let n = v as i32;
-            if !(1..=4).contains(&n) {
-                return Err(BusError::new(E_INVALID, "字幕样式编号只支持 1~4"));
+            if let Some(v) = a.get("base_url").and_then(Value::as_str) {
+                cur.base_url = v.trim().trim_end_matches('/').to_string();
             }
-            cur.style_preset = n;
-        }
-        if let Some(v) = a.get("layout_order").and_then(Value::as_str) {
-            let lo = v.trim();
-            if lo != "trans_bottom" && lo != "trans_top" {
-                return Err(BusError::new(
-                    E_INVALID,
-                    "排布方案只支持 trans_bottom / trans_top",
-                ));
+            if let Some(v) = a.get("api_key").and_then(Value::as_str) {
+                cur.api_key = v.trim().to_string();
             }
-            cur.layout_order = lo.to_string();
-        }
-        if let Some(v) = a.get("force_style").and_then(Value::as_bool) {
-            cur.force_style = v;
-        }
-        if let Some(v) = a.get("bilingual_mode").and_then(Value::as_str) {
-            let bm = v.trim();
-            if bm != "bilingual" && bm != "target_only" {
-                return Err(BusError::new(
-                    E_INVALID,
-                    "双语模式只支持 bilingual / target_only",
-                ));
+            if let Some(v) = a.get("model").and_then(Value::as_str) {
+                cur.model = v.trim().to_string();
             }
-            cur.bilingual_mode = bm.to_string();
-        }
-        if let Some(v) = a.get("concurrency").and_then(Value::as_f64) {
-            let n = v as i32;
-            if !(1..=6).contains(&n) {
-                return Err(BusError::new(E_INVALID, "并发数只支持 1~6"));
+            if let Some(v) = a.get("target_lang").and_then(Value::as_str) {
+                cur.target_lang = v.trim().to_string();
             }
-            cur.concurrency = n;
-        }
-        if let Some(v) = a.get("glossary").and_then(Value::as_str) {
-            cur.glossary = v.trim().to_string();
-        }
-        if let Some(v) = a.get("custom_orig_font").and_then(Value::as_str) {
-            cur.custom_orig_font = v.trim().to_string();
-        }
-        if let Some(v) = a.get("custom_trans_font").and_then(Value::as_str) {
-            cur.custom_trans_font = v.trim().to_string();
-        }
-        if let Some(v) = a.get("custom_orig_size").and_then(Value::as_f64) {
-            cur.custom_orig_size = v as i32;
-        }
-        if let Some(v) = a.get("custom_trans_size").and_then(Value::as_f64) {
-            cur.custom_trans_size = v as i32;
-        }
-        if let Some(v) = a.get("custom_line_gap").and_then(Value::as_f64) {
-            cur.custom_line_gap = v as i32;
-        }
-        if let Some(v) = a.get("custom_orig_color").and_then(Value::as_str) {
-            cur.custom_orig_color = v.trim().to_string();
-        }
-        if let Some(v) = a.get("custom_orig_outline").and_then(Value::as_str) {
-            cur.custom_orig_outline = v.trim().to_string();
-        }
-        if let Some(v) = a.get("custom_trans_color").and_then(Value::as_str) {
-            cur.custom_trans_color = v.trim().to_string();
-        }
-        if let Some(v) = a.get("custom_trans_outline").and_then(Value::as_str) {
-            cur.custom_trans_outline = v.trim().to_string();
-        }
+            if let Some(v) = a.get("style_preset").and_then(Value::as_f64) {
+                let n = v as i32;
+                if !(1..=4).contains(&n) {
+                    return Err(BusError::new(E_INVALID, "字幕样式编号只支持 1~4"));
+                }
+                cur.style_preset = n;
+            }
+            if let Some(v) = a.get("layout_order").and_then(Value::as_str) {
+                let lo = v.trim();
+                if lo != "trans_bottom" && lo != "trans_top" {
+                    return Err(BusError::new(
+                        E_INVALID,
+                        "排布方案只支持 trans_bottom / trans_top",
+                    ));
+                }
+                cur.layout_order = lo.to_string();
+            }
+            if let Some(v) = a.get("force_style").and_then(Value::as_bool) {
+                cur.force_style = v;
+            }
+            if let Some(v) = a.get("bilingual_mode").and_then(Value::as_str) {
+                let bm = v.trim();
+                if bm != "bilingual" && bm != "target_only" {
+                    return Err(BusError::new(
+                        E_INVALID,
+                        "双语模式只支持 bilingual / target_only",
+                    ));
+                }
+                cur.bilingual_mode = bm.to_string();
+            }
+            if let Some(v) = a.get("concurrency").and_then(Value::as_f64) {
+                let n = v as i32;
+                if !(1..=6).contains(&n) {
+                    return Err(BusError::new(E_INVALID, "并发数只支持 1~6"));
+                }
+                cur.concurrency = n;
+            }
+            if let Some(v) = a.get("glossary").and_then(Value::as_str) {
+                cur.glossary = v.trim().to_string();
+            }
+            if let Some(v) = a.get("custom_orig_font").and_then(Value::as_str) {
+                cur.custom_orig_font = v.trim().to_string();
+            }
+            if let Some(v) = a.get("custom_trans_font").and_then(Value::as_str) {
+                cur.custom_trans_font = v.trim().to_string();
+            }
+            if let Some(v) = a.get("custom_orig_size").and_then(Value::as_f64) {
+                cur.custom_orig_size = v as i32;
+            }
+            if let Some(v) = a.get("custom_trans_size").and_then(Value::as_f64) {
+                cur.custom_trans_size = v as i32;
+            }
+            if let Some(v) = a.get("custom_line_gap").and_then(Value::as_f64) {
+                cur.custom_line_gap = v as i32;
+            }
+            if let Some(v) = a.get("custom_orig_color").and_then(Value::as_str) {
+                cur.custom_orig_color = v.trim().to_string();
+            }
+            if let Some(v) = a.get("custom_orig_outline").and_then(Value::as_str) {
+                cur.custom_orig_outline = v.trim().to_string();
+            }
+            if let Some(v) = a.get("custom_trans_color").and_then(Value::as_str) {
+                cur.custom_trans_color = v.trim().to_string();
+            }
+            if let Some(v) = a.get("custom_trans_outline").and_then(Value::as_str) {
+                cur.custom_trans_outline = v.trim().to_string();
+            }
 
-        let clamped = cur.clamped();
-        p.ai_translate = Some(clamped.clone());
-        crate::save_prefs(&mut c, p)?;
+            let clamped = cur.clamped();
+            p.ai_translate = Some(clamped.clone());
+            Ok(clamped)
+        })
+        .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))??;
         Ok(serde_json::to_value(ai_settings_from(clamped)).unwrap())
     });
 

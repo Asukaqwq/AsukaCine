@@ -28,7 +28,7 @@ class LinPlayerApp : Application(), SingletonImageLoader.Factory {
     lateinit var core: CoreClient
         private set
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
@@ -94,9 +94,10 @@ class LinPlayerApp : Application(), SingletonImageLoader.Factory {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        // 退后台或系统内存紧张时主动释放 Coil 位图缓存与 Go L1 图片内存缓存并归还物理页（磁盘 L2 缓存保留）
+        // 退后台或系统内存紧张时主动释放 Coil 位图缓存、L1 元数据缓存与核心层 L1 图片缓存（磁盘 L2 保留）
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
+            runCatching { xyz.linplayer.app.data.MetaCache.trimMemory() }
             if (::core.isInitialized) {
                 appScope.launch {
                     runCatching { core.callJson("system.trimMemory") }

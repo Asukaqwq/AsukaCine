@@ -16,7 +16,7 @@
     powershell -ExecutionPolicy Bypass -File .\scripts\build-local.ps1 -Target android -Public
 
     # 全量重编 Windows + Android（洁净公开构建）
-    $env:LP_VERSION = "2.2.0"
+    $env:LP_VERSION = "2.2.1"
     powershell -ExecutionPolicy Bypass -File .\scripts\build-local.ps1 -Target all -Public
 
     # 编译完成后同步到日常目录（严禁覆盖 userdata）

@@ -14,7 +14,7 @@ use lp_interp::Spec;
 use crate::engine::{DRAIN_STOP, has_active_mpv, prop, prop_f, set_prop};
 use crate::mpv_api::{EV_END_FILE, EV_LOG_MESSAGE, EV_START_FILE, api};
 use crate::playback::restore_playback_hwdec;
-use crate::prefs_cmds::{current_scope, first_line, remember_scoped, save_prefs, scoped_level};
+use crate::prefs_cmds::{current_scope, first_line, remember_scoped, scoped_level};
 
 #[derive(Serialize)]
 struct InterpLevelReply {
@@ -116,7 +116,7 @@ pub(crate) fn current_interp_level() -> String {
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let v = if v.is_empty() {
-        interp_level_for(&lp_config::current().prefs_of(), &current_scope())
+        interp_level_for(&lp_config::current_prefs(), &current_scope())
     } else {
         v
     };
@@ -125,13 +125,14 @@ pub(crate) fn current_interp_level() -> String {
 
 fn remember_interp(level: &str) {
     set_cur_interp(level);
-    let mut c = lp_config::current();
-    let mut p = c.prefs_of();
-    if !remember_scoped(&mut p.interp_level, &mut p.interp_by_series, &current_scope(), level) {
-        return;
-    }
-    if let Err(e) = save_prefs(&mut c, p) {
-        lp_bus::logf("warn", &format!("补帧档位没记住: {}", e.msg));
+    let scope = current_scope();
+    if let Err(e) = lp_config::try_update_prefs(false, |_, p| {
+        if !remember_scoped(&mut p.interp_level, &mut p.interp_by_series, &scope, level) {
+            return Err(());
+        }
+        Ok(())
+    }) {
+        lp_bus::logf("warn", &format!("补帧档位没记住: {e}"));
     }
 }
 
@@ -256,7 +257,7 @@ fn mount_interp(level: &str) -> String {
             } else {
                 set_prop("override-display-fps", "0");
             }
-            let eco = lp_interp::normalize_eco_mode(&lp_config::current().prefs_of().interp_eco_mode);
+            let eco = lp_interp::normalize_eco_mode(&lp_config::current_prefs().interp_eco_mode);
             if eco == "quality" {
                 set_prop("tscale", "catmull_rom");
                 set_prop("tscale-clamp", "1.0");
@@ -298,7 +299,7 @@ fn mount_interp(level: &str) -> String {
         Ok(s) => s,
         Err(e) => return e,
     };
-    let prefs = lp_config::current().prefs_of();
+    let prefs = lp_config::current_prefs();
     if lp_interp::IS_ANDROID && spec.algo == "ocl" {
         lp_interp::set_eco_mode(&prefs.interp_eco_mode);
         if prefs.interp_pause_shader {
@@ -389,7 +390,7 @@ fn guard_interp(seq_gen: i64, level: &str, spec: Spec) {
         }
         if lp_interp::IS_ANDROID
             && spec.algo == "ocl"
-            && lp_config::current().prefs_of().interp_skip_4k
+            && lp_config::current_prefs().interp_skip_4k
             && video_height() > 1152.0
         {
             fallback_to_smooth(
@@ -534,7 +535,7 @@ pub(crate) fn apply_saved_interp(level: &str) {
     if spec.algo == "mpv" || !lp_interp::NEEDS_RUNTIME {
         if lp_interp::IS_ANDROID
             && spec.algo == "ocl"
-            && lp_config::current().prefs_of().interp_skip_4k
+            && lp_config::current_prefs().interp_skip_4k
             && video_height() > 1152.0
         {
             let _ = mount_interp(lp_interp::NATIVE_SMOOTH_ID);
@@ -553,7 +554,7 @@ pub(crate) fn apply_saved_interp(level: &str) {
         return;
     }
     interp_off();
-    if lp_config::current().prefs_of().hwdec != "no" {
+    if lp_config::current_prefs().hwdec != "no" {
         set_prop("hwdec", "auto-copy");
     }
     set_cur_interp(level);
@@ -748,7 +749,7 @@ pub fn register_interp_commands() {
         }
         st.display_hz = lp_interp::display_hz();
         st.eco_mode =
-            lp_interp::normalize_eco_mode(&lp_config::current().prefs_of().interp_eco_mode).into();
+            lp_interp::normalize_eco_mode(&lp_config::current_prefs().interp_eco_mode).into();
         if lp_interp::NEEDS_RUNTIME {
             st.backend = if lp_interp::trt_ready() {
                 "trt".into()
@@ -823,7 +824,7 @@ pub fn register_interp_commands() {
         let spec = lp_interp::spec_of(&level).map_err(|e| BusError::new(E_INVALID, e))?;
         if lp_interp::IS_ANDROID
             && spec.algo == "ocl"
-            && lp_config::current().prefs_of().interp_skip_4k
+            && lp_config::current_prefs().interp_skip_4k
             && video_height() > 1152.0
         {
             let _ = mount_interp(lp_interp::NATIVE_SMOOTH_ID);

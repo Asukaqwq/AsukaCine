@@ -21,7 +21,7 @@ use lp_emby::EmbeddedSub;
 
 use crate::engine::{command, prop, prop_f, set_prop};
 use crate::playback::current;
-use crate::prefs_cmds::{last_mpv_error, save_prefs};
+use crate::prefs_cmds::last_mpv_error;
 use crate::warm::local_source;
 
 // ---------------------------------------------------------------- FFmpeg 路径解析钩子（Phase 4 lp-transcribe 注入）
@@ -1496,45 +1496,34 @@ pub fn extract_subtitle_by_track_id_with_opts(
 
 pub fn register_subtitle_commands() {
     lp_bus::register("player.setSubStyle", |_ctx, _seq, a| {
-        let mut c = lp_config::current();
-        let mut p = c.prefs_of();
-        let mut touched = false;
         if let Some(v) = a.get("font").and_then(Value::as_str) {
             set_sub_font(v);
         }
-        if let Some(v) = a
+        let scale = a
             .get("scale")
-            .and_then(|x| x.as_f64().or_else(|| x.as_i64().map(|n| n as f64)))
-        {
+            .and_then(|x| x.as_f64().or_else(|| x.as_i64().map(|n| n as f64)));
+        if let Some(v) = scale {
             set_sub_scale(v);
-            p.sub_scale = clamp_sub_scale(v);
-            touched = true;
         }
-        if let Some(v) = a
+        let pos = a
             .get("position")
-            .and_then(|x| x.as_f64().or_else(|| x.as_i64().map(|n| n as f64)))
-        {
+            .and_then(|x| x.as_f64().or_else(|| x.as_i64().map(|n| n as f64)));
+        if let Some(v) = pos {
             set_sub_position("sub-pos", v);
-            p.sub_pos = clamp_sub_pos(v);
-            touched = true;
         }
-        if let Some(v) = a
+        let border = a
             .get("border_size")
-            .and_then(|x| x.as_f64().or_else(|| x.as_i64().map(|n| n as f64)))
-        {
+            .and_then(|x| x.as_f64().or_else(|| x.as_i64().map(|n| n as f64)));
+        if let Some(v) = border {
             set_sub_border(v);
-            p.sub_border_size = clamp_sub_border(v);
-            touched = true;
         }
-        if let Some(v) = a.get("bold").and_then(Value::as_bool) {
+        let bold = a.get("bold").and_then(Value::as_bool);
+        if let Some(v) = bold {
             set_sub_bold(v);
-            p.sub_bold = v;
-            touched = true;
         }
-        if let Some(v) = a.get("scale_by_window").and_then(Value::as_bool) {
+        let sbw = a.get("scale_by_window").and_then(Value::as_bool);
+        if let Some(v) = sbw {
             set_sub_scale_by_window(v);
-            p.sub_scale_by_window = Some(v);
-            touched = true;
         }
         if let Some(v) = a.get("background").and_then(Value::as_bool) {
             set_prop("sub-back-color", if v { "#80000000" } else { "#00000000" });
@@ -1542,8 +1531,30 @@ pub fn register_subtitle_commands() {
         if let Some(v) = a.get("blend_mode").and_then(Value::as_str) {
             set_prop("blend-subtitles", v);
         }
-        if touched {
-            save_prefs(&mut c, p)?;
+        if scale.is_some()
+            || pos.is_some()
+            || border.is_some()
+            || bold.is_some()
+            || sbw.is_some()
+        {
+            lp_config::update_prefs(false, |p| {
+                if let Some(v) = scale {
+                    p.sub_scale = clamp_sub_scale(v);
+                }
+                if let Some(v) = pos {
+                    p.sub_pos = clamp_sub_pos(v);
+                }
+                if let Some(v) = border {
+                    p.sub_border_size = clamp_sub_border(v);
+                }
+                if let Some(v) = bold {
+                    p.sub_bold = v;
+                }
+                if let Some(v) = sbw {
+                    p.sub_scale_by_window = Some(v);
+                }
+            })
+            .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
         }
         Ok(json!({"ok": true}))
     });
@@ -1600,21 +1611,22 @@ pub fn register_subtitle_commands() {
     });
 
     lp_bus::register("player.setScreenshotDir", |_ctx, _seq, a| {
-        let mut c = lp_config::current();
-        let mut p = c.prefs_of();
-        if let Some(v) = a.get("dir").and_then(Value::as_str) {
-            let d = v.trim();
-            if d.is_empty() {
-                p.screenshot_dir = None;
-            } else {
+        let dir_arg = a.get("dir").and_then(Value::as_str).map(|s| s.trim().to_string());
+        if let Some(ref d) = dir_arg {
+            if !d.is_empty() {
                 fs::create_dir_all(d)
                     .map_err(|e| BusError::new(E_INVALID, format!("这个目录建不出来: {e}")))?;
-                p.screenshot_dir = Some(d.to_string());
             }
         }
-        let dir_s = p.screenshot_dir.clone().unwrap_or_default();
-        let resolved = resolve_screenshot_dir(p.screenshot_dir.as_deref());
-        save_prefs(&mut c, p)?;
+        let (dir_s, resolved) = lp_config::update_prefs(false, |p| {
+            if let Some(d) = dir_arg {
+                p.screenshot_dir = if d.is_empty() { None } else { Some(d) };
+            }
+            let dir_s = p.screenshot_dir.clone().unwrap_or_default();
+            let resolved = resolve_screenshot_dir(p.screenshot_dir.as_deref());
+            (dir_s, resolved)
+        })
+        .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
         Ok(json!({"dir": dir_s, "resolved": resolved}))
     });
 

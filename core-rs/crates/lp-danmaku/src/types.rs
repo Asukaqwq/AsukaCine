@@ -181,10 +181,9 @@ pub fn load_blocklist() -> (Vec<String>, Vec<String>) {
 }
 
 pub fn save_blocklist(words: Vec<String>, users: Vec<String>) -> Result<(), String> {
-    let mut c = lp_config::current();
-    let mut p = c.prefs_of();
-    p.danmaku_blockwords = words;
-    p.danmaku_block_users = users;
-    c.set_prefs(p).map_err(|e| e.to_string())?;
-    c.save().map_err(|e| e.to_string())
+    lp_config::update_prefs(false, |p| {
+        p.danmaku_blockwords = words;
+        p.danmaku_block_users = users;
+    })
+    .map_err(|e| e.to_string())
 }

@@ -34,7 +34,9 @@ object Logs {
     private data class Entry(val tsMs: Long, val level: String, val tag: String, val msg: String)
 
     @Volatile private var dir: File? = null
+    @Volatile private var initialized = false
     @Volatile private var writerStarted = false
+    @Volatile private var appContext: Context? = null
 
     private var out: BufferedOutputStream? = null
     private var writtenBytes: Long = 0L
@@ -45,23 +47,31 @@ object Logs {
     private val cur: File? get() = dir?.let { File(it, "app.log") }
     private val prev: File? get() = dir?.let { File(it, "app.1.log") }
 
-    /**
-     * 建目录 + 起后台写线程 + 接管未捕获异常。
-     *
-     * ★ `getExternalFilesDir` 这一次调用本身就是**目录被创建出来的时机** ——
-     *   不调的话 `Android/data/<包名>` 根本不存在,用户翻遍文件管理器也找不到。
-     */
-    fun init(ctx: Context) {
+    private fun resolveDirIfNeeded(): File? {
+        dir?.let { return it }
+        val ctx = appContext ?: return null
         val root = runCatching { ctx.getExternalFilesDir(null) }.getOrNull() ?: ctx.filesDir
         val d = File(root, "logs")
         runCatching { d.mkdirs() }
         dir = d
-        startWriterIfNeeded()
-        enqueue("I", "app", "—— 启动 ${ctx.packageName} ——  日志目录 ${d.absolutePath}")
+        return d
+    }
+
+    /**
+     * 起后台写线程 + 接管未捕获异常，把 `getExternalFilesDir` 与建目录挪到后台 IO 线程以消除冷启动主线程磁盘阻塞。
+     *
+     * ★ `getExternalFilesDir` 仍会在后台线程第一时间调用，确保 `Android/data/<包名>` 被正常创建。
+     */
+    fun init(ctx: Context) {
+        val appCtx = ctx.applicationContext ?: ctx
+        appContext = appCtx
+        initialized = true
+        startWriterIfNeeded(appCtx.packageName)
 
         val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             runCatching {
+                resolveDirIfNeeded()
                 writeImmediate("E", "crash", "线程 ${t.name} 未捕获异常\n" + Log.getStackTraceString(e))
             }
             prevHandler?.uncaughtException(t, e)
@@ -73,7 +83,7 @@ object Logs {
     fun e(tag: String, msg: String) { Log.e(tag, msg); enqueue("E", tag, msg) }
 
     private fun enqueue(level: String, tag: String, msg: String) {
-        if (dir == null) return
+        if (!initialized) return
         val item = Entry(System.currentTimeMillis(), level, tag, msg)
         if (!queue.offer(item)) {
             // 队列满时丢弃最旧条目，绝不阻塞调用线程（尤其是 lp-events 事件泵）
@@ -82,12 +92,16 @@ object Logs {
         }
     }
 
-    private fun startWriterIfNeeded() {
+    private fun startWriterIfNeeded(pkgName: String) {
         if (writerStarted) return
         synchronized(this) {
             if (writerStarted) return
             writerStarted = true
             thread(name = "lp-log-io", isDaemon = true, priority = Thread.MIN_PRIORITY) {
+                val resolved = resolveDirIfNeeded()
+                if (resolved != null) {
+                    enqueue("I", "app", "—— 启动 $pkgName ——  日志目录 ${resolved.absolutePath}")
+                }
                 val stamp = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
                 val batch = ArrayList<Entry>(32)
                 while (true) {

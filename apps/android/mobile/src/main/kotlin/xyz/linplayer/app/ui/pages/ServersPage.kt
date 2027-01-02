@@ -288,8 +288,9 @@ fun ServersPage(nav: NavController) {
     val bottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
         LocalTabClearance.current + Sp.x20
 
-    val primaryAccounts = accounts.filter { it.plugin == null }
-    val pluginAccounts = accounts.filter { it.plugin != null }
+    val primaryAccounts = remember(accounts) { accounts.filter { it.plugin == null } }
+    val pluginAccounts = remember(accounts) { accounts.filter { it.plugin != null } }
+    val primaryRows = remember(primaryAccounts, gridCols) { primaryAccounts.chunked(gridCols) }
 
     Column(Modifier.fillMaxSize().background(c.bg)) {
         Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
@@ -333,7 +334,6 @@ fun ServersPage(nav: NavController) {
             ) {
                 // 双列 / 多列卡片网格（主媒体服务器与网盘）
                 if (primaryAccounts.isNotEmpty()) {
-                    val primaryRows = primaryAccounts.chunked(gridCols)
                     items(
                         items = primaryRows,
                         key = { row -> "srv-row:${row.first().id}" },
@@ -942,8 +942,10 @@ private fun IconDialog(a: Account, onClose: () -> Unit, onChanged: () -> Unit) {
             .onFailure { app.report(it) }
     }
 
-    val items = lib?.get("items").arr().mapNotNull { it.obj() }
-        .filter { q.isBlank() || (it.str("name") ?: "").contains(q, ignoreCase = true) }
+    val items = remember(lib, q) {
+        lib?.get("items").arr().mapNotNull { it.obj() }
+            .filter { q.isBlank() || (it.str("name") ?: "").contains(q, ignoreCase = true) }
+    }
     val sources = lib.strList("sources")
     val builtin = lib.long("builtin") ?: 0L
 
@@ -973,7 +975,11 @@ private fun IconDialog(a: Account, onClose: () -> Unit, onChanged: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(Sp.x8),
                 verticalArrangement = Arrangement.spacedBy(Sp.x8),
             ) {
-                items(items.size) { i ->
+                items(
+                    count = items.size,
+                    key = { i -> "icon:${items[i].str("url") ?: i}" },
+                    contentType = { "srv-icon" },
+                ) { i ->
                     val e = items[i]
                     val url = e.str("url").orEmpty()
                     AsyncImage(

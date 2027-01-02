@@ -94,12 +94,7 @@ fn report_triplet(c: &EmbyClient, s: &Session, t: &PlaybackTarget, ticks: i64) -
     c.report_stopped(s, t, secs).map_err(|e| e.to_string())
 }
 
-pub fn restore_one(
-    c: &EmbyClient,
-    s: &Session,
-    st: &Store,
-    cand: &RestoreCandidate,
-) -> Result<bool, String> {
+fn restore_one_remote(c: &EmbyClient, s: &Session, cand: &RestoreCandidate) -> Result<bool, String> {
     let r = &cand.record;
     let item = &cand.matched_item;
     let t = report_target(s, &item.id);
@@ -118,8 +113,20 @@ pub fn restore_one(
         c.report_stopped(s, &t, ticks_to_secs(rt))
             .map_err(|e2| format!("{e};兜底上报也失败: {e2}"))?;
     }
-    let mut upd = r.clone();
-    upd.last_emby_item_id = Some(item.id.clone());
+    Ok(true)
+}
+
+pub fn restore_one(
+    c: &EmbyClient,
+    s: &Session,
+    st: &Store,
+    cand: &RestoreCandidate,
+) -> Result<bool, String> {
+    if !restore_one_remote(c, s, cand)? {
+        return Ok(false);
+    }
+    let mut upd = cand.record.clone();
+    upd.last_emby_item_id = Some(cand.matched_item.id.clone());
     upd.restored_at = Some(now_ms());
     upd.match_confidence = cand.confidence;
     let _ = st.save_record(upd, &[]);
@@ -252,7 +259,7 @@ pub fn scan_restore(c: &EmbyClient, s: &Session, st: &Store, scope_key: &str) ->
                     confidence: m.confidence,
                     reason: m.reason,
                 };
-                match restore_one(c, s, st, &cand) {
+                match restore_one_remote(c, s, &cand) {
                     Err(e) => rep.errors.push(format!("恢复「{}」失败: {e}", r.title)),
                     Ok(true) => {
                         rep.auto_restored += 1;
@@ -278,9 +285,7 @@ pub fn scan_restore(c: &EmbyClient, s: &Session, st: &Store, scope_key: &str) ->
 
     if !pending.is_empty() {
         rep.updated_records = pending.len();
-        for (_, v) in pending {
-            let _ = st.save_record(v, &[]);
-        }
+        let _ = st.save_records_batch(pending.into_values().collect());
     }
     rep
 }

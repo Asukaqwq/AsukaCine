@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, ClientToScreen, GetStockObject, HBRUSH};
@@ -52,6 +52,8 @@ pub struct VideoSurfaceHost {
     bound: bool,
     binding: bool,
     last_bounds: Cell<(i32, i32, i32, i32)>,
+    /// 序列化后台 `bind_surface` 与 `detach`（锁顺序永远先 op_mu 再 host，防止 HWND Use-After-Destroy 与 AB-BA 死锁）。
+    op_mu: Arc<Mutex<()>>,
 }
 
 impl VideoSurfaceHost {
@@ -62,6 +64,63 @@ impl VideoSurfaceHost {
             bound: false,
             binding: false,
             last_bounds: Cell::new((0, 0, 0, 0)),
+            op_mu: Arc::new(Mutex::new(())),
+        }
+    }
+
+    pub fn op_lock(&self) -> Arc<Mutex<()>> {
+        Arc::clone(&self.op_mu)
+    }
+
+    /// 持 `op_mu` 屏障安全绑定表面：绑定前再次核验 HWND 未被 detach 销毁，防止把已销毁 HWND 传给 libmpv。
+    pub fn bind_surface_guarded(
+        op_mu: &Mutex<()>,
+        host_arc: &Mutex<Self>,
+        core: &CoreClient,
+        video_hwnd: isize,
+        w: i32,
+        h: i32,
+    ) -> bool {
+        if video_hwnd == 0 {
+            return false;
+        }
+        let _op = op_mu.lock().unwrap_or_else(|e| e.into_inner());
+        let still_alive = host_arc
+            .lock()
+            .map(|host| host.video_hwnd == video_hwnd && video_hwnd != 0)
+            .unwrap_or(false);
+        if !still_alive {
+            return false;
+        }
+        let ok = Self::bind_surface(core, video_hwnd, w, h);
+        if let Ok(mut host) = host_arc.lock() {
+            host.mark_bound(core, video_hwnd, ok);
+        }
+        ok
+    }
+
+    /// 持 `op_mu` 屏障安全解绑并销毁子窗口：若后台正在 `set_surface(2, ...)` 则等其返回后再解绑并 DestroyWindow。
+    pub fn detach_guarded(op_mu: &Mutex<()>, host_arc: &Mutex<Self>, core: &CoreClient) {
+        let _op = op_mu.lock().unwrap_or_else(|e| e.into_inner());
+        let (need_unbind, hwnd_raw) = {
+            let mut host = host_arc.lock().unwrap_or_else(|e| e.into_inner());
+            host.hide();
+            let need = host.bound || host.binding;
+            let raw = host.video_hwnd;
+            host.bound = false;
+            host.binding = false;
+            host.video_hwnd = 0;
+            host.parent = 0;
+            host.last_bounds.set((0, 0, 0, 0));
+            (need, raw)
+        };
+        if need_unbind {
+            core.set_surface(0, 0, 0, 0);
+        }
+        if hwnd_raw != 0 {
+            unsafe {
+                let _ = DestroyWindow(HWND(hwnd_raw as *mut std::ffi::c_void));
+            }
         }
     }
 
@@ -212,14 +271,10 @@ impl VideoSurfaceHost {
             }
         }
     }
+}
 
-    /// ☠ 必须先调用 `core.set_surface(0, ...)` 同步解绑,等 mpv 停止访问 SwapChain 后才能 DestroyWindow。
-    pub fn detach(&mut self, core: &CoreClient) {
-        if self.bound || self.binding {
-            core.set_surface(0, 0, 0, 0);
-            self.bound = false;
-            self.binding = false;
-        }
+impl Drop for VideoSurfaceHost {
+    fn drop(&mut self) {
         if self.video_hwnd != 0 {
             let hwnd = HWND(self.video_hwnd as *mut std::ffi::c_void);
             self.video_hwnd = 0;
@@ -227,7 +282,5 @@ impl VideoSurfaceHost {
                 let _ = DestroyWindow(hwnd);
             }
         }
-        self.parent = 0;
-        self.last_bounds.set((0, 0, 0, 0));
     }
 }

@@ -470,8 +470,7 @@ pub fn register_commands(version: &str) {
         let (_, res) = c0
             .login(&server, &user, &pass, &dev)
             .map_err(classify_error)?;
-        let mut cfg = lp_config::current();
-        let is_new = cfg.find(&res.server).is_none();
+        let is_new = lp_config::current().find(&res.server).is_none();
         let mut acc = Account {
             server: res.server.clone(),
             token: res.token.clone(),
@@ -493,8 +492,7 @@ pub fn register_commands(version: &str) {
         if !pass.is_empty() {
             acc.password = Some(pass);
         }
-        cfg.upsert(acc);
-        cfg.save()
+        lp_config::update(|cfg| cfg.upsert(acc))
             .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
         lp_account::sync_image_allowlist();
         Ok(serde_json::to_value(res).unwrap())
@@ -521,26 +519,30 @@ pub fn register_commands(version: &str) {
 
     let c0 = c.clone();
     lp_bus::register("emby.relogin", move |_ctx, _seq, a| {
-        let mut cfg = lp_config::current();
         let id = str_arg(&a, "server_id");
         let user = str_arg(&a, "username");
         let pw = str_arg(&a, "password");
-        let Some(direct) = cfg.find(&id).map(|acc| acc.direct_line_url()) else {
-            return Err(BusError::new(E_NOTFOUND, format!("找不到该服务器: {id}")));
+        let (direct, device_id) = {
+            let cfg = lp_config::current();
+            let Some(direct) = cfg.find(&id).map(|acc| acc.direct_line_url()) else {
+                return Err(BusError::new(E_NOTFOUND, format!("找不到该服务器: {id}")));
+            };
+            (direct, cfg.device_id)
         };
         let (_, res) = c0
-            .login(&direct, &user, &pw, &cfg.device_id)
+            .login(&direct, &user, &pw, &device_id)
             .map_err(|e| BusError::new(E_AUTH, e.to_string()))?;
-        if let Some(acc) = cfg.find_mut(&id) {
-            acc.token = res.token.clone();
-            acc.user_id = res.user_id.clone();
-            acc.user_name = res.user_name.clone();
-            if !pw.is_empty() {
-                acc.password = Some(pw);
+        lp_config::update(|cfg| {
+            if let Some(acc) = cfg.find_mut(&id) {
+                acc.token = res.token.clone();
+                acc.user_id = res.user_id.clone();
+                acc.user_name = res.user_name.clone();
+                if !pw.is_empty() {
+                    acc.password = Some(pw);
+                }
             }
-        }
-        cfg.save()
-            .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
+        })
+        .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
         lp_account::sync_image_allowlist();
         Ok(json!({ "server_id": id, "user_name": res.user_name }))
     });

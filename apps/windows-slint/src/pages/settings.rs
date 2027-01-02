@@ -1,6 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use linplayer_core::LinPlayerCommands;
 use serde_json::{Value, json};
@@ -13,6 +16,53 @@ use crate::{
 };
 
 use super::{AppCtx, servers, str_field};
+
+static DETAIL_BLUR_SEQ: AtomicU64 = AtomicU64::new(0);
+static WATCHED_THRESHOLD_SEQ: AtomicU64 = AtomicU64::new(0);
+static SUB_STYLE_SEQ: AtomicU64 = AtomicU64::new(0);
+static DM_STYLE_SEQ: AtomicU64 = AtomicU64::new(0);
+static DM_STYLE_PENDING: OnceLock<Mutex<serde_json::Map<String, Value>>> = OnceLock::new();
+static TRAKT_AUTH_RUNNING: AtomicBool = AtomicBool::new(false);
+static UPDATE_DOWNLOAD_RUNNING: AtomicBool = AtomicBool::new(false);
+
+struct AtomicFlagGuard(&'static AtomicBool);
+impl Drop for AtomicFlagGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn schedule_danmaku_style_commit(ctx: &AppCtx, key: String, val: Value) {
+    if let Ok(mut map) = DM_STYLE_PENDING
+        .get_or_init(|| Mutex::new(serde_json::Map::new()))
+        .lock()
+    {
+        map.insert(key, val);
+    }
+    let ticket = DM_STYLE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let ctx = ctx.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        slint::Timer::single_shot(Duration::from_millis(80), move || {
+            if DM_STYLE_SEQ.load(Ordering::SeqCst) != ticket {
+                return;
+            }
+            let payload = DM_STYLE_PENDING
+                .get()
+                .and_then(|m| m.lock().ok())
+                .map(|mut g| std::mem::take(&mut *g))
+                .unwrap_or_default();
+            if payload.is_empty() {
+                return;
+            }
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = ctx.core.player_set_danmaku_style(Value::Object(payload)) {
+                    ctx.toast(e.advice(), true);
+                }
+            });
+        });
+    });
+}
 
 #[derive(Clone)]
 struct ShaderLevelDto {
@@ -465,17 +515,24 @@ pub fn load(ctx: &AppCtx, app_version: &str) {
 
 // ── 1. 外观与首页 ──────────────────────────────────────────────────────
 pub fn set_detail_blur(ctx: &AppCtx, val: i32) {
+    let ticket = DETAIL_BLUR_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let ui_weak = ctx.ui.clone();
     let ctx = ctx.clone();
-    std::thread::spawn(move || match ctx.core.prefs_set_detail_blur(json!({ "value": val })) {
-        Ok(_) => {
-            let ui_weak = ctx.ui.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    ui.set_pref_detail_blur(val);
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_pref_detail_blur(val);
+        }
+        slint::Timer::single_shot(Duration::from_millis(80), move || {
+            if DETAIL_BLUR_SEQ.load(Ordering::SeqCst) != ticket {
+                return;
+            }
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = ctx.core.prefs_set_detail_blur(json!({ "value": val })) {
+                    ctx.toast(e.advice(), true);
                 }
             });
-        }
-        Err(e) => ctx.toast(e.advice(), true),
+        });
     });
 }
 
@@ -838,20 +895,27 @@ pub fn set_shader_level(ctx: &AppCtx, level: String) {
 
 pub fn set_watched_threshold(ctx: &AppCtx, pct: i32) {
     let clamped = pct.clamp(50, 100);
+    let ticket = WATCHED_THRESHOLD_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let ui_weak = ctx.ui.clone();
+    let ctx = ctx.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
             ui.set_pref_watched_threshold(clamped);
         }
-    });
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        if let Err(e) = ctx.core.player_set_playback_prefs(json!({
-            "settings": { "watched_threshold_percent": clamped }
-        })) {
-            ctx.toast(e.advice(), true);
-            load(&ctx, &ctx.app_version);
-        }
+        slint::Timer::single_shot(Duration::from_millis(80), move || {
+            if WATCHED_THRESHOLD_SEQ.load(Ordering::SeqCst) != ticket {
+                return;
+            }
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = ctx.core.player_set_playback_prefs(json!({
+                    "settings": { "watched_threshold_percent": clamped }
+                })) {
+                    ctx.toast(e.advice(), true);
+                    load(&ctx, &ctx.app_version);
+                }
+            });
+        });
     });
 }
 
@@ -982,7 +1046,9 @@ pub fn update_sub_style(
     let sc = scale.clamp(0.2, 4.0);
     let ps = pos.clamp(0.0, 150.0);
     let bdr = border_size.clamp(0.0, 10.0);
+    let ticket = SUB_STYLE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let ui_weak = ctx.ui.clone();
+    let ctx = ctx.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_weak.upgrade() {
             ui.set_pref_sub_scale(sc);
@@ -992,19 +1058,24 @@ pub fn update_sub_style(
             ui.set_pref_sub_scale_by_window(scale_by_window);
             ui.set_pref_sub_background(bg);
         }
-    });
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        if let Err(e) = ctx.core.player_set_sub_style(json!({
-            "scale": sc,
-            "position": ps,
-            "border_size": bdr,
-            "bold": bold,
-            "scale_by_window": scale_by_window,
-            "background": bg,
-        })) {
-            ctx.toast(e.advice(), true);
-        }
+        slint::Timer::single_shot(Duration::from_millis(80), move || {
+            if SUB_STYLE_SEQ.load(Ordering::SeqCst) != ticket {
+                return;
+            }
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = ctx.core.player_set_sub_style(json!({
+                    "scale": sc,
+                    "position": ps,
+                    "border_size": bdr,
+                    "bold": bold,
+                    "scale_by_window": scale_by_window,
+                    "background": bg,
+                })) {
+                    ctx.toast(e.advice(), true);
+                }
+            });
+        });
     });
 }
 
@@ -1333,14 +1404,7 @@ pub fn update_danmaku_num(ctx: &AppCtx, key: String, val: f32) {
             }
         }
     });
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        let mut obj = serde_json::Map::new();
-        obj.insert(key, json!(val));
-        if let Err(e) = ctx.core.player_set_danmaku_style(Value::Object(obj)) {
-            ctx.toast(e.advice(), true);
-        }
-    });
+    schedule_danmaku_style_commit(ctx, key, json!(val));
 }
 
 pub fn update_danmaku_int(ctx: &AppCtx, key: String, val: i32) {
@@ -1356,14 +1420,7 @@ pub fn update_danmaku_int(ctx: &AppCtx, key: String, val: i32) {
             }
         }
     });
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        let mut obj = serde_json::Map::new();
-        obj.insert(key, json!(clamped));
-        if let Err(e) = ctx.core.player_set_danmaku_style(Value::Object(obj)) {
-            ctx.toast(e.advice(), true);
-        }
-    });
+    schedule_danmaku_style_commit(ctx, key, json!(clamped));
 }
 
 pub fn update_danmaku_bool(ctx: &AppCtx, key: String, val: bool) {
@@ -2154,51 +2211,61 @@ pub fn save_writeback(ctx: &AppCtx, enabled: bool, range: String, include_progre
 }
 
 pub fn start_trakt_auth(ctx: &AppCtx) {
+    if TRAKT_AUTH_RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        ctx.toast("Trakt 授权轮询正在进行中，请在浏览器完成确认", false);
+        return;
+    }
     let ctx = ctx.clone();
-    std::thread::spawn(move || match ctx.core.sync_trakt_device_code(json!({})) {
-        Ok(v) => {
-            let user_code = str_field(&v, "user_code");
-            let dev_code = str_field(&v, "device_code");
-            let url = str_field(&v, "verification_url");
-            let interval = v.get("interval").and_then(Value::as_u64).unwrap_or(5).max(3);
-            if !url.is_empty() {
-                win_chrome::open_external(&url);
-            }
-            let _ = win_chrome::copy_to_clipboard(&user_code);
-            let note = format!("已打开授权页并复制设备码 {user_code}，请在浏览器确认授权...");
-            let ui_weak = ctx.ui.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    ui.set_pref_trakt_code_hint(note.into());
+    std::thread::spawn(move || {
+        let _guard = AtomicFlagGuard(&TRAKT_AUTH_RUNNING);
+        match ctx.core.sync_trakt_device_code(json!({})) {
+            Ok(v) => {
+                let user_code = str_field(&v, "user_code");
+                let dev_code = str_field(&v, "device_code");
+                let url = str_field(&v, "verification_url");
+                let interval = v.get("interval").and_then(Value::as_u64).unwrap_or(5).max(3);
+                if !url.is_empty() {
+                    win_chrome::open_external(&url);
                 }
-            });
-            // 后台轮询授权(最多 24 次)
-            for _ in 0..24 {
-                std::thread::sleep(std::time::Duration::from_secs(interval));
-                let Ok(p) = ctx.core.sync_trakt_poll(json!({ "device_code": dev_code })) else {
-                    break;
-                };
-                match str_field(&p, "state").as_str() {
-                    "authorized" => {
-                        ctx.toast("Trakt 账号连接成功", false);
-                        let ui_w = ctx.ui.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = ui_w.upgrade() {
-                                ui.set_pref_trakt_code_hint("".into());
-                            }
-                        });
-                        refresh_sync_and_history(&ctx);
-                        return;
+                let _ = win_chrome::copy_to_clipboard(&user_code);
+                let note = format!("已打开授权页并复制设备码 {user_code}，请在浏览器确认授权...");
+                let ui_weak = ctx.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_pref_trakt_code_hint(note.into());
                     }
-                    "expired" | "denied" => {
-                        ctx.toast("Trakt 授权已过期或被取消", true);
+                });
+                // 后台轮询授权(最多 24 次)
+                for _ in 0..24 {
+                    std::thread::sleep(std::time::Duration::from_secs(interval));
+                    let Ok(p) = ctx.core.sync_trakt_poll(json!({ "device_code": dev_code })) else {
                         break;
+                    };
+                    match str_field(&p, "state").as_str() {
+                        "authorized" => {
+                            ctx.toast("Trakt 账号连接成功", false);
+                            let ui_w = ctx.ui.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = ui_w.upgrade() {
+                                    ui.set_pref_trakt_code_hint("".into());
+                                }
+                            });
+                            refresh_sync_and_history(&ctx);
+                            return;
+                        }
+                        "expired" | "denied" => {
+                            ctx.toast("Trakt 授权已过期或被取消", true);
+                            break;
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
+            Err(e) => ctx.toast(e.advice(), true),
         }
-        Err(e) => ctx.toast(e.advice(), true),
     });
 }
 
@@ -2745,67 +2812,77 @@ pub fn check_update(ctx: &AppCtx) {
 }
 
 pub fn download_and_install_update(ctx: &AppCtx) {
+    if UPDATE_DOWNLOAD_RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        ctx.toast("更新包已在后台下载中", false);
+        return;
+    }
     let ctx = ctx.clone();
-    std::thread::spawn(move || match ctx.core.system_download_update(json!({})) {
-        Ok(_) => {
-            ctx.toast("开始后台下载更新包，可继续使用软件", false);
-            for _ in 0..600 {
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                let Ok(p) = ctx.core.system_update_progress(json!({})) else {
-                    break;
-                };
-                let phase = str_field(&p, "phase");
-                let got = p.get("downloaded").and_then(Value::as_u64).unwrap_or(0);
-                let total = p.get("total").and_then(Value::as_u64).unwrap_or(0);
-                let msg = match phase.as_str() {
-                    "downloading" => {
-                        if total > 0 {
-                            let pct = (got as f64 / total as f64) * 100.0;
-                            format!(
-                                "正在下载更新包… {pct:.0}% ({} / {})",
-                                fmt_bytes(got),
-                                fmt_bytes(total)
-                            )
-                        } else {
-                            format!("正在下载更新包… {}", fmt_bytes(got))
-                        }
-                    }
-                    "ready" => "更新包已下载完毕，正在准备替换升级...".into(),
-                    "failed" => format!("更新下载失败：{}", str_field(&p, "error")),
-                    _ => String::new(),
-                };
-                if !msg.is_empty() {
-                    let ui_weak = ctx.ui.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = ui_weak.upgrade() {
-                            ui.set_pref_update_status(msg.into());
-                        }
-                    });
-                }
-                if phase == "ready" {
-                    match ctx.core.system_install_update(json!({})) {
-                        Ok(res) => {
-                            let action = str_field(&res, "action");
-                            if action == "restart" {
-                                ctx.toast("更新已就位，程序即将退出并自动替换重启…", false);
-                                std::thread::sleep(std::time::Duration::from_millis(650));
-                                let _ = slint::invoke_from_event_loop(|| {
-                                    let _ = slint::quit_event_loop();
-                                });
+    std::thread::spawn(move || {
+        let _guard = AtomicFlagGuard(&UPDATE_DOWNLOAD_RUNNING);
+        match ctx.core.system_download_update(json!({})) {
+            Ok(_) => {
+                ctx.toast("开始后台下载更新包，可继续使用软件", false);
+                for _ in 0..600 {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    let Ok(p) = ctx.core.system_update_progress(json!({})) else {
+                        break;
+                    };
+                    let phase = str_field(&p, "phase");
+                    let got = p.get("downloaded").and_then(Value::as_u64).unwrap_or(0);
+                    let total = p.get("total").and_then(Value::as_u64).unwrap_or(0);
+                    let msg = match phase.as_str() {
+                        "downloading" => {
+                            if total > 0 {
+                                let pct = (got as f64 / total as f64) * 100.0;
+                                format!(
+                                    "正在下载更新包… {pct:.0}% ({} / {})",
+                                    fmt_bytes(got),
+                                    fmt_bytes(total)
+                                )
                             } else {
-                                ctx.toast("更新已准备就绪，重启软件即可完成升级", false);
+                                format!("正在下载更新包… {}", fmt_bytes(got))
                             }
                         }
-                        Err(e) => ctx.toast(e.advice(), true),
+                        "ready" => "更新包已下载完毕，正在准备替换升级...".into(),
+                        "failed" => format!("更新下载失败：{}", str_field(&p, "error")),
+                        _ => String::new(),
+                    };
+                    if !msg.is_empty() {
+                        let ui_weak = ctx.ui.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = ui_weak.upgrade() {
+                                ui.set_pref_update_status(msg.into());
+                            }
+                        });
                     }
-                    break;
-                }
-                if phase == "failed" || phase == "idle" {
-                    break;
+                    if phase == "ready" {
+                        match ctx.core.system_install_update(json!({})) {
+                            Ok(res) => {
+                                let action = str_field(&res, "action");
+                                if action == "restart" {
+                                    ctx.toast("更新已就位，程序即将退出并自动替换重启…", false);
+                                    std::thread::sleep(std::time::Duration::from_millis(650));
+                                    let _ = slint::invoke_from_event_loop(|| {
+                                        let _ = slint::quit_event_loop();
+                                    });
+                                } else {
+                                    ctx.toast("更新已准备就绪，重启软件即可完成升级", false);
+                                }
+                            }
+                            Err(e) => ctx.toast(e.advice(), true),
+                        }
+                        break;
+                    }
+                    if phase == "failed" || phase == "idle" {
+                        break;
+                    }
                 }
             }
+            Err(e) => ctx.toast(e.advice(), true),
         }
-        Err(e) => ctx.toast(e.advice(), true),
     });
 }
 

@@ -199,7 +199,14 @@ fn init_core(cfg_json: &str) {
     register_all_commands(&ver);
 
     // 6. 启动本地图片通道并同步白名单。
-    start_localserve_and_sync(true);
+    // 安卓端冷启动时 AppState.localReady 已异步订阅 localserve.ready，放到后台线程避免阻塞 Application.onCreate()。
+    if host_cfg.platform.eq_ignore_ascii_case("android") {
+        let _ = std::thread::Builder::new()
+            .name("lp-localserve-android".into())
+            .spawn(|| start_localserve_and_sync(true));
+    } else {
+        start_localserve_and_sync(true);
+    }
 
     // 7. 快捷方式体检排在 config::load 之后异步执行。
     let _ = std::thread::Builder::new()
@@ -261,6 +268,8 @@ pub fn next_event_in_process(timeout_ms: i32) -> Option<String> {
 
 pub fn shutdown_in_process() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
+        // 先关停命令总线拒收新命令并通知在途 worker 取消，再销毁播放器与其他子系统
+        lp_bus::shutdown();
         lp_player::close();
         lp_download::close();
         lp_companion::stop();
@@ -270,7 +279,6 @@ pub fn shutdown_in_process() {
             srv.close();
         }
         lp_net::localserve::set_default(None);
-        lp_bus::shutdown();
     }));
 }
 
@@ -361,6 +369,7 @@ pub unsafe extern "C" fn lp_free(p: *mut c_char) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lp_shutdown() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
+        lp_bus::shutdown();
         lp_player::close();
         lp_download::close();
         lp_companion::stop();
@@ -370,7 +379,6 @@ pub unsafe extern "C" fn lp_shutdown() {
             srv.close();
         }
         lp_net::localserve::set_default(None);
-        lp_bus::shutdown();
     }));
 }
 

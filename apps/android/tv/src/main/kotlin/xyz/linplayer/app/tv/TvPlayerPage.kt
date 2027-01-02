@@ -94,6 +94,7 @@ internal enum class PlayerDeck(val label: String) {
 }
 
 /** 播放页的全部可变状态。拆成一个对象是为了 OSD / 面板两个文件共用,不是为了复用。 */
+@androidx.compose.runtime.Stable
 internal class PlayerUi {
     var position by mutableDoubleStateOf(0.0)
     var duration by mutableDoubleStateOf(0.0)
@@ -427,19 +428,18 @@ fun TvPlayerPage(r: TvRoute.Player) {
         val o = runCatching { app.call("player.opts") }.getOrNull().obj() ?: return@LaunchedEffect
         if (o.str("current-vo").isNullOrBlank() || (o.str("dwidth")?.toIntOrNull() ?: 0) <= 0) ui.noVideo = failureDiag(app)
     }
-    // 轨表**轮询到稳定**:每 700ms 一次,约 11 秒兜底;不在「第一次非空」时就停(音轨先出来、字幕永远进不了面板)
+    // 轨表**轮询到稳定**:每 700ms 一次,约 11 秒兜底;稳定并应用选轨后立刻退出轮询
     LaunchedEffect(target) {
         if (exo != null) return@LaunchedEffect
         var stable = 0
-        var applied = false
         repeat(16) {
             delay(700)
             val list = runCatching { app.call("player.tracks") }.getOrNull().arr().mapNotNull { it.obj() }
             if (list.size == ui.tracks.size && list.isNotEmpty()) stable++ else stable = 0
             ui.tracks = list
-            if (stable >= 2 && !applied) {
-                applied = true
+            if (stable >= 2) {
                 applyPickedTracks(app, target, list)
+                return@LaunchedEffect
             }
         }
     }
@@ -466,6 +466,7 @@ fun TvPlayerPage(r: TvRoute.Player) {
     var skippedIntro by remember(target) { mutableStateOf(false) }
     var skippedOutro by remember(target) { mutableStateOf(false) }
     LaunchedEffect(target, ui.intro, ui.outro) {
+        if (ui.intro == null && ui.outro == null) return@LaunchedEffect
         snapshotFlow { ui.position.toLong() }.distinctUntilChanged().collect {
             val p = ui.position
             val intro = ui.intro
@@ -570,10 +571,12 @@ fun TvPlayerPage(r: TvRoute.Player) {
         delay(250)
         val o = runCatching { app.call("player.thumbnail", args("position" to p)) }.getOrNull().obj()
         ui.thumb = if (o.bool("available")) o.str("jpeg")?.let { b64 ->
-            runCatching {
-                val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-            }.getOrNull()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                runCatching {
+                    val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }.getOrNull()
+            }
         } else null
     }
 

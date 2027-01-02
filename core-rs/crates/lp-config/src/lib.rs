@@ -15,7 +15,7 @@ pub mod transfer;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -134,7 +134,20 @@ impl Default for AppConfig {
     }
 }
 
-static CURRENT: OnceLock<RwLock<Option<AppConfig>>> = OnceLock::new();
+/// 不可变配置快照：预解析 `Prefs`，让高频只读路径通过 `Arc::clone` 零 JSON 反序列化读取。
+pub struct ConfigSnapshot {
+    pub cfg: AppConfig,
+    pub prefs: Arc<Prefs>,
+}
+
+impl ConfigSnapshot {
+    fn from_cfg(cfg: AppConfig) -> Arc<Self> {
+        let prefs = Arc::new(cfg.prefs_of());
+        Arc::new(Self { cfg, prefs })
+    }
+}
+
+static CURRENT: OnceLock<RwLock<Option<Arc<ConfigSnapshot>>>> = OnceLock::new();
 static SAVE_MU: OnceLock<Mutex<()>> = OnceLock::new();
 /// 记录上次加载失败的 `config.json` 路径：匹配时硬拒一切写盘操作，严禁以空配置覆盖用户原文件。
 static CORRUPT_PATH: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
@@ -155,12 +168,17 @@ fn is_corrupt_path(path: &std::path::Path) -> bool {
         == Some(path)
 }
 
-fn current_lock() -> &'static RwLock<Option<AppConfig>> {
+fn current_lock() -> &'static RwLock<Option<Arc<ConfigSnapshot>>> {
     CURRENT.get_or_init(|| RwLock::new(None))
 }
 
 fn save_lock() -> &'static Mutex<()> {
     SAVE_MU.get_or_init(|| Mutex::new(()))
+}
+
+fn default_snapshot() -> Arc<ConfigSnapshot> {
+    static DEF: OnceLock<Arc<ConfigSnapshot>> = OnceLock::new();
+    Arc::clone(DEF.get_or_init(|| ConfigSnapshot::from_cfg(AppConfig::default())))
 }
 
 pub fn ready() -> bool {
@@ -170,12 +188,22 @@ pub fn ready() -> bool {
         .is_some()
 }
 
-pub fn current() -> AppConfig {
+/// 零解析返回当前不可变配置快照（含已预解析的 `Arc<Prefs>`）。
+pub fn current_snapshot() -> Arc<ConfigSnapshot> {
     current_lock()
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
-        .unwrap_or_default()
+        .unwrap_or_else(default_snapshot)
+}
+
+/// 零解析返回当前偏好只读视图（O(1) `Arc::clone`，避免每次克隆整份配置与 80+ 字段 JSON 反序列化）。
+pub fn current_prefs() -> Arc<Prefs> {
+    Arc::clone(&current_snapshot().prefs)
+}
+
+pub fn current() -> AppConfig {
+    current_snapshot().cfg.clone()
 }
 
 /// 从磁盘加载 `config.json`；文件损坏返回 `Err(ConfigError::Corrupt)` 且锁死写盘，绝不覆盖磁盘原文件。
@@ -186,7 +214,8 @@ pub fn load() -> Result<AppConfig, ConfigError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             mark_corrupt(None);
             let cfg = AppConfig::default();
-            *current_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(cfg.clone());
+            *current_lock().write().unwrap_or_else(|e| e.into_inner()) =
+                Some(ConfigSnapshot::from_cfg(cfg.clone()));
             return Ok(cfg);
         }
         Err(e) => {
@@ -209,7 +238,8 @@ pub fn load() -> Result<AppConfig, ConfigError> {
         }
     };
     mark_corrupt(None);
-    *current_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(cfg.clone());
+    *current_lock().write().unwrap_or_else(|e| e.into_inner()) =
+        Some(ConfigSnapshot::from_cfg(cfg.clone()));
     Ok(cfg)
 }
 
@@ -229,21 +259,80 @@ pub fn update<F, R>(f: F) -> Result<R, ConfigError>
 where
     F: FnOnce(&mut AppConfig) -> R,
 {
+    match try_update::<_, R, std::convert::Infallible>(false, |c| Ok(f(c)))? {
+        Ok(r) => Ok(r),
+        Err(never) => match never {},
+    }
+}
+
+/// 原子条件修改并保存配置：闭包返回 `Err(E)` 时放弃写盘，绝不覆盖并发更新。
+/// `reload_disk` 为真时先在写锁内刷新磁盘配置（供跨进程同步路径使用）。
+pub fn try_update<F, R, E>(reload_disk: bool, f: F) -> Result<Result<R, E>, ConfigError>
+where
+    F: FnOnce(&mut AppConfig) -> Result<R, E>,
+{
     let _g = save_lock().lock().unwrap_or_else(|e| e.into_inner());
+    if reload_disk && lp_paths::config_file().is_file() {
+        let _ = load();
+    }
     ensure_writable_locked()?;
     let mut cfg = current();
-    let ret = f(&mut cfg);
+    let ret = match f(&mut cfg) {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(e)),
+    };
     write_atomic_locked(&cfg)?;
-    *current_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(cfg);
-    Ok(ret)
+    *current_lock().write().unwrap_or_else(|e| e.into_inner()) =
+        Some(ConfigSnapshot::from_cfg(cfg));
+    Ok(Ok(ret))
+}
+
+/// 在写锁内原子修改并保存 `Prefs`：闭包返回 `Err(E)` 时不落盘。
+pub fn try_update_prefs<F, R, E>(reload_disk: bool, f: F) -> Result<Result<R, E>, ConfigError>
+where
+    F: FnOnce(&AppConfig, &mut Prefs) -> Result<R, E>,
+{
+    let _g = save_lock().lock().unwrap_or_else(|e| e.into_inner());
+    if reload_disk && lp_paths::config_file().is_file() {
+        let _ = load();
+    }
+    ensure_writable_locked()?;
+    let snap = current_snapshot();
+    let mut cfg = snap.cfg.clone();
+    let mut prefs = (*snap.prefs).clone();
+    let ret = match f(&cfg, &mut prefs) {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(e)),
+    };
+    let clamped = prefs.clamped();
+    cfg.set_prefs(clamped.clone())?;
+    write_atomic_locked(&cfg)?;
+    *current_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(ConfigSnapshot {
+        cfg,
+        prefs: Arc::new(clamped),
+    }));
+    Ok(Ok(ret))
+}
+
+/// 在写锁内原子修改并保存 `Prefs`（无业务校验失败分支）。
+pub fn update_prefs<F, R>(reload_disk: bool, f: F) -> Result<R, ConfigError>
+where
+    F: FnOnce(&mut Prefs) -> R,
+{
+    match try_update_prefs::<_, R, std::convert::Infallible>(reload_disk, |_, p| Ok(f(p)))? {
+        Ok(r) => Ok(r),
+        Err(never) => match never {},
+    }
 }
 
 impl AppConfig {
+    #[deprecated(note = "use lp_config::update / try_update / update_prefs to avoid lost updates")]
     pub fn save(&self) -> Result<(), ConfigError> {
         let _g = save_lock().lock().unwrap_or_else(|e| e.into_inner());
         ensure_writable_locked()?;
         write_atomic_locked(self)?;
-        *current_lock().write().unwrap_or_else(|e| e.into_inner()) = Some(self.clone());
+        *current_lock().write().unwrap_or_else(|e| e.into_inner()) =
+            Some(ConfigSnapshot::from_cfg(self.clone()));
         Ok(())
     }
 
@@ -521,10 +610,9 @@ mod tests {
             update(|c| c.theme = "dark".into()),
             Err(ConfigError::Corrupt(_))
         ));
-        assert!(matches!(
-            AppConfig::default().save(),
-            Err(ConfigError::Corrupt(_))
-        ));
+        #[allow(deprecated)]
+        let save_res = AppConfig::default().save();
+        assert!(matches!(save_res, Err(ConfigError::Corrupt(_))));
         assert_eq!(fs::read_to_string(lp_paths::config_file()).unwrap(), "{broken json");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -560,6 +648,7 @@ mod tests {
         assert_eq!(prefs.prefetch_cache_bytes, 128 * 1024 * 1024);
         assert_eq!(prefs.rest.get("future_pref"), Some(&Value::Bool(true)));
 
+        #[allow(deprecated)]
         cfg.save().unwrap();
         let reloaded = load().unwrap();
         assert_eq!(reloaded.unknown.get("future_top_key").unwrap()["keep"], 123);
@@ -670,6 +759,61 @@ mod tests {
         assert!(p.sub_enabled);
         assert!(p.shortcuts.is_empty());
         assert!(p.icon_sources_extra.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_atomic_updates_never_lose_disjoint_fields() {
+        let _g = CFG_TEST_MU.lock().unwrap();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("lp_cfg_race_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        lp_paths::set_root(&dir);
+
+        update(|c| {
+            c.accounts.push(Account {
+                server: "https://s.example".into(),
+                token: "t0".into(),
+                user_id: "u1".into(),
+                user_name: "alice".into(),
+                ..Account::default()
+            });
+        })
+        .unwrap();
+
+        let t1 = std::thread::spawn(|| {
+            for i in 1..=60 {
+                update_prefs(false, |p| {
+                    p.player_volume = Some(i as f64);
+                })
+                .unwrap();
+            }
+        });
+        let t2 = std::thread::spawn(|| {
+            for i in 1..=60 {
+                let tok = format!("tok-{i}");
+                update(|c| {
+                    if let Some(a) = c.find_mut("https://s.example") {
+                        a.token = tok;
+                    }
+                })
+                .unwrap();
+            }
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let reloaded = load().unwrap();
+        assert_eq!(reloaded.prefs_of().player_volume, Some(60.0));
+        assert_eq!(reloaded.find("https://s.example").unwrap().token, "tok-60");
+        // 验证 current_prefs 共享同一 Arc 预解析实例且更新后刷新
+        let p1 = current_prefs();
+        let p2 = current_prefs();
+        assert!(Arc::ptr_eq(&p1, &p2));
+        assert_eq!(p1.player_volume, Some(60.0));
         let _ = fs::remove_dir_all(&dir);
     }
 }

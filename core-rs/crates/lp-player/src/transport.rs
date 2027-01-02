@@ -23,7 +23,7 @@ use crate::playback::{
     PlayResult, build_history_context, capture_history, clear_playback_context, current, play,
     play_local, play_resolve, resume_for, stop_with_options,
 };
-use crate::prefs_cmds::{save_prefs, session_from, set_shader_scope};
+use crate::prefs_cmds::{session_from, set_shader_scope};
 use crate::subtitle::{
     cache_subtitle, extract_subtitle_by_track_id, prepare_external_sub_for_mpv, sub_id_of,
 };
@@ -38,7 +38,8 @@ const AUDIO_FILTER_LOUDNORM: &str =
 struct VolSaveState {
     val: f64,
     dirty: bool,
-    seq_gen: u64,
+    deadline: Option<Instant>,
+    timer_armed: bool,
 }
 
 #[derive(Default)]
@@ -104,26 +105,47 @@ pub(crate) fn reset_audio_effects() {
 }
 
 fn schedule_save_volume(v: f64) {
-    let seq_gen = {
+    let should_spawn = {
         let mut g = VOL_SAVE
             .get_or_init(|| Mutex::new(VolSaveState::default()))
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         g.val = v;
         g.dirty = true;
-        g.seq_gen += 1;
-        g.seq_gen
-    };
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(400));
-        let cur = VOL_SAVE
-            .get_or_init(|| Mutex::new(VolSaveState::default()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .seq_gen;
-        if cur == seq_gen {
-            flush_pending_volume();
+        g.deadline = Some(Instant::now() + Duration::from_millis(400));
+        if g.timer_armed {
+            false
+        } else {
+            g.timer_armed = true;
+            true
         }
+    };
+    if !should_spawn {
+        return;
+    }
+    // 复用全局 Tokio 运行时单异步防抖任务，消除拖动音量滑块时的 OS 线程风暴
+    lp_httpx::runtime().spawn(async move {
+        loop {
+            let wait = {
+                let mut g = VOL_SAVE
+                    .get_or_init(|| Mutex::new(VolSaveState::default()))
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if !g.dirty {
+                    g.timer_armed = false;
+                    return;
+                }
+                match g.deadline {
+                    Some(dl) if dl > Instant::now() => dl.saturating_duration_since(Instant::now()),
+                    _ => {
+                        g.timer_armed = false;
+                        break;
+                    }
+                }
+            };
+            tokio::time::sleep(wait).await;
+        }
+        let _ = tokio::task::spawn_blocking(flush_pending_volume).await;
     });
 }
 
@@ -139,10 +161,9 @@ pub(crate) fn flush_pending_volume() {
         g.dirty = false;
         g.val
     };
-    let mut c = lp_config::reload_if_disk_exists();
-    let mut pf = c.prefs_of();
-    pf.player_volume = Some(v);
-    let _ = save_prefs(&mut c, pf);
+    let _ = lp_config::update_prefs(true, |pf| {
+        pf.player_volume = Some(v);
+    });
 }
 
 // ---------------------------------------------------------------- 睡眠定时

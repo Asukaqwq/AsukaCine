@@ -18,10 +18,10 @@ pub(crate) fn register_proxy_commands() {
         if !p.kind.is_empty() && p.kind != "none" && !p.enabled() {
             return Err(BusError::new(E_INVALID, "启用代理必须同时给出 host 和 port"));
         }
-        let mut c = lp_config::current();
-        c.set_proxy_conf(p.clone());
-        c.save()
-            .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
+        lp_config::update(|c| {
+            c.set_proxy_conf(p.clone());
+        })
+        .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
         lp_httpx::set_proxy(&p.proxy_url());
         Ok(Value::Null)
     });

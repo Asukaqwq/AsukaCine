@@ -69,7 +69,7 @@ export component LibraryPage inherits Rectangle {
     // ═══════════════════════════════════════════════════════════════
     // 视图 A: 本地文件夹浏览(UI_PC.md §7.7)
     // ═══════════════════════════════════════════════════════════════
-    if root.local-dir != "": SmoothScroll {
+    if root.local-dir != "": local-scroll := SmoothScroll {
         width: 100%;
         height: 100%;
         content-width: root.width;
@@ -144,17 +144,26 @@ export component LibraryPage inherits Rectangle {
                 }
             }
 
-            if root.local-entries.length > 0: Rectangle {
+            if root.local-entries.length > 0: local-card := Rectangle {
+                property <int> first-vis: max(0, floor((local-scroll.vis-top - self.y - 8px) / 50px) - 6);
+                property <int> last-vis: ceil((local-scroll.vis-bottom - self.y - 8px) / 50px) + 6;
+                height: root.local-entries.length * 50px + 12px;
                 border-radius: Theme.radius-md;
                 background: Theme.surface-card;
                 border-width: 1px;
                 border-color: Theme.border;
 
-                VerticalLayout {
-                    padding: 8px;
-                    spacing: 4px;
-                    for entry in root.local-entries: Rectangle {
-                        height: 46px;
+                for entry[idx] in root.local-entries: Rectangle {
+                    property <bool> in-window: idx >= local-card.first-vis && idx <= local-card.last-vis;
+                    x: 8px;
+                    y: 8px + idx * 50px;
+                    width: max(0px, parent.width - 16px);
+                    height: 46px;
+                    background: transparent;
+
+                    if in-window: Rectangle {
+                        width: 100%;
+                        height: 100%;
                         border-radius: Theme.radius-sm;
                         background: lf-ta.has-hover ? Theme.surface-hover : transparent;
                         animate background { duration: 120ms; }

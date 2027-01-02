@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -25,8 +25,11 @@ fn display_scale() -> f32 {
     (DISPLAY_SCALE_X100.load(AtomicOrdering::Relaxed) as f32 / 100.0).clamp(1.0, 3.0)
 }
 const CACHE_MAX: usize = 480;
-/// 内存已解码 RGBA 纹理总字节上限（112 MB），配合 Go 核心 32 MB L1 缓冲与切后台释放控峰值内存。
+/// 内存已解码 RGBA 纹理总字节上限（112 MB），配合核心层 32 MB L1 缓冲与切后台释放控峰值内存。
 const CACHE_MAX_BYTES: usize = 112 * 1024 * 1024;
+/// 单张原始图片 HTTP 响应体硬上限（32 MiB），防止上游异常巨图或畸形 chunk 头触发 OOM/abort。
+const MAX_IMAGE_BODY_BYTES: usize = 32 * 1024 * 1024;
+const IMAGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const NEG_CACHE_TTL: Duration = Duration::from_secs(300);
 
 /// 固定并发工作线程数：既保证前面先加载完再加载后面、快速铺满首屏封面，又避免无上限爆发触发服务端风控。
@@ -326,6 +329,7 @@ impl Ord for QueueItem {
 
 struct SchedulerState {
     entries: HashMap<String, (DecodedImage, u64)>,
+    lru_queue: VecDeque<(String, u64)>,
     mem_bytes: usize,
     neg_cache: HashMap<String, Instant>,
     /// 多线路归一名映射：线路 origin → 账号主 origin（切线后内存已解码封面 100% 复用）
@@ -394,6 +398,7 @@ impl ImageScheduler {
         let sched = Arc::new(Self {
             state: Mutex::new(SchedulerState {
                 entries: HashMap::new(),
+                lru_queue: VecDeque::new(),
                 mem_bytes: 0,
                 neg_cache: HashMap::new(),
                 origin_aliases: HashMap::new(),
@@ -449,6 +454,7 @@ impl ImageScheduler {
     fn clear_memory_cache(&self) {
         if let Ok(mut st) = self.state.lock() {
             st.entries.clear();
+            st.lru_queue.clear();
             st.mem_bytes = 0;
             st.neg_cache.clear();
         }
@@ -460,19 +466,44 @@ impl ImageScheduler {
         }
     }
 
+    fn touch_lru_locked(st: &mut SchedulerState, key: &str, tick: u64) {
+        st.lru_queue.push_back((key.to_string(), tick));
+        if st.lru_queue.len() > st.entries.len().saturating_mul(4).max(256) {
+            let entries = &st.entries;
+            st.lru_queue
+                .retain(|(k, t)| entries.get(k).is_some_and(|(_, cur)| *cur == *t));
+        }
+    }
+
+    fn evict_one_lru_locked(st: &mut SchedulerState) -> bool {
+        while let Some((k, t)) = st.lru_queue.pop_front() {
+            let is_live = st.entries.get(&k).is_some_and(|(_, cur)| *cur == t);
+            if is_live {
+                if let Some((evicted, _)) = st.entries.remove(&k) {
+                    st.mem_bytes = st.mem_bytes.saturating_sub(evicted.byte_len());
+                    return true;
+                }
+            }
+        }
+        // 兜底：若惰性队列耗尽仍有条目则回退线性扫描一次
+        if let Some(oldest_key) = st
+            .entries
+            .iter()
+            .min_by_key(|(_, (_, t))| *t)
+            .map(|(k, _)| k.clone())
+        {
+            if let Some((evicted, _)) = st.entries.remove(&oldest_key) {
+                st.mem_bytes = st.mem_bytes.saturating_sub(evicted.byte_len());
+                return true;
+            }
+        }
+        false
+    }
+
     fn trim_memory_cache(&self, max_bytes: usize) {
         if let Ok(mut st) = self.state.lock() {
             while st.mem_bytes > max_bytes && !st.entries.is_empty() {
-                if let Some(oldest_key) = st
-                    .entries
-                    .iter()
-                    .min_by_key(|(_, (_, t))| *t)
-                    .map(|(k, _)| k.clone())
-                {
-                    if let Some((evicted, _)) = st.entries.remove(&oldest_key) {
-                        st.mem_bytes = st.mem_bytes.saturating_sub(evicted.byte_len());
-                    }
-                } else {
+                if !Self::evict_one_lru_locked(&mut st) {
                     break;
                 }
             }
@@ -487,22 +518,14 @@ impl ImageScheduler {
         while (st.entries.len() >= CACHE_MAX || st.mem_bytes.saturating_add(new_bytes) > CACHE_MAX_BYTES)
             && !st.entries.is_empty()
         {
-            if let Some(oldest_key) = st
-                .entries
-                .iter()
-                .min_by_key(|(_, (_, t))| *t)
-                .map(|(k, _)| k.clone())
-            {
-                if let Some((evicted, _)) = st.entries.remove(&oldest_key) {
-                    st.mem_bytes = st.mem_bytes.saturating_sub(evicted.byte_len());
-                }
-            } else {
+            if !Self::evict_one_lru_locked(st) {
                 break;
             }
         }
         st.tick += 1;
         let tick = st.tick;
         st.mem_bytes = st.mem_bytes.saturating_add(new_bytes);
+        Self::touch_lru_locked(st, &key, tick);
         st.entries.insert(key, (img, tick));
     }
 
@@ -516,18 +539,26 @@ impl ImageScheduler {
         if st.entries.contains_key(&raw_key) {
             st.tick += 1;
             let tick = st.tick;
-            if let Some(e) = st.entries.get_mut(&raw_key) {
+            let img = st.entries.get_mut(&raw_key).map(|e| {
                 e.1 = tick;
-                return Some(CachedMatch::Exact(e.0.clone()));
+                e.0.clone()
+            });
+            if let Some(img) = img {
+                Self::touch_lru_locked(st, &raw_key, tick);
+                return Some(CachedMatch::Exact(img));
             }
         }
         let exact_key = format!("{canon}#h={rung}");
         if st.entries.contains_key(&exact_key) {
             st.tick += 1;
             let tick = st.tick;
-            if let Some(e) = st.entries.get_mut(&exact_key) {
+            let img = st.entries.get_mut(&exact_key).map(|e| {
                 e.1 = tick;
-                return Some(CachedMatch::Exact(e.0.clone()));
+                e.0.clone()
+            });
+            if let Some(img) = img {
+                Self::touch_lru_locked(st, &exact_key, tick);
+                return Some(CachedMatch::Exact(img));
             }
         }
         // 向下复用更高清晰度档位（例如详情页加载过 600px，回到首页/媒体库 330px 零开销直接复用）
@@ -540,9 +571,13 @@ impl ImageScheduler {
             if st.entries.contains_key(&hi_key) {
                 st.tick += 1;
                 let tick = st.tick;
-                if let Some(e) = st.entries.get_mut(&hi_key) {
+                let img = st.entries.get_mut(&hi_key).map(|e| {
                     e.1 = tick;
-                    return Some(CachedMatch::Exact(e.0.clone()));
+                    e.0.clone()
+                });
+                if let Some(img) = img {
+                    Self::touch_lru_locked(st, &hi_key, tick);
+                    return Some(CachedMatch::Exact(img));
                 }
             }
         }
@@ -555,9 +590,13 @@ impl ImageScheduler {
             if st.entries.contains_key(&lo_key) {
                 st.tick += 1;
                 let tick = st.tick;
-                if let Some(e) = st.entries.get_mut(&lo_key) {
+                let img = st.entries.get_mut(&lo_key).map(|e| {
                     e.1 = tick;
-                    return Some(CachedMatch::Preview(e.0.clone()));
+                    e.0.clone()
+                });
+                if let Some(img) = img {
+                    Self::touch_lru_locked(st, &lo_key, tick);
+                    return Some(CachedMatch::Preview(img));
                 }
             }
         }
@@ -1376,7 +1415,8 @@ impl KeepAliveConn {
             self.host_port.push_str(host_port);
         }
         if self.reader.is_none() {
-            let stream = TcpStream::connect(host_port).ok()?;
+            let addr = host_port.to_socket_addrs().ok()?.next()?;
+            let stream = TcpStream::connect_timeout(&addr, IMAGE_CONNECT_TIMEOUT).ok()?;
             let _ = stream.set_nodelay(true);
             let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
             self.reader = Some(BufReader::with_capacity(64 * 1024, stream));
@@ -1438,7 +1478,11 @@ fn read_chunked_stream(reader: &mut BufReader<TcpStream>) -> Option<Vec<u8>> {
             return Some(out);
         }
         let start = out.len();
-        out.resize(start + size, 0);
+        let next_len = start.checked_add(size)?;
+        if next_len > MAX_IMAGE_BODY_BYTES {
+            return None;
+        }
+        out.resize(next_len, 0);
         reader.read_exact(&mut out[start..]).ok()?;
         let mut crlf = [0u8; 2];
         reader.read_exact(&mut crlf).ok()?;
@@ -1574,7 +1618,10 @@ fn fetch_once_conn(
     } else if is_chunked {
         conn.reader.as_mut().and_then(read_chunked_stream)
     } else if let Some(len) = content_length {
-        if let Some(reader) = conn.reader.as_mut() {
+        if len > MAX_IMAGE_BODY_BYTES {
+            conn_close = true;
+            None
+        } else if let Some(reader) = conn.reader.as_mut() {
             let mut buf = vec![0u8; len];
             if reader.read_exact(&mut buf).is_ok() {
                 Some(buf)
@@ -1588,7 +1635,8 @@ fn fetch_once_conn(
         conn_close = true;
         if let Some(reader) = conn.reader.as_mut() {
             let mut buf = Vec::new();
-            if reader.read_to_end(&mut buf).is_ok() {
+            let cap = (MAX_IMAGE_BODY_BYTES + 1) as u64;
+            if reader.take(cap).read_to_end(&mut buf).is_ok() && buf.len() <= MAX_IMAGE_BODY_BYTES {
                 Some(buf)
             } else {
                 None
@@ -2304,6 +2352,70 @@ mod tests {
             "coalesced listener from new generation must receive fetched image"
         );
         assert!(sched.state.lock().unwrap().inflight.is_empty());
+        sched.shutdown();
+    }
+
+    #[test]
+    fn oversized_image_content_length_and_chunk_are_rejected_without_oom() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            for idx in 0..2 {
+                let Ok((mut s, _)) = listener.accept() else {
+                    break;
+                };
+                let mut req = [0u8; 512];
+                let _ = s.read(&mut req);
+                let resp = if idx == 0 {
+                    // 声称 64 MiB Content-Length：客户端必须立刻拒绝，不能分配 64 MiB
+                    "HTTP/1.1 200 OK\r\nContent-Length: 67108864\r\nConnection: close\r\n\r\n"
+                } else {
+                    // 畸形超大 chunk 尺寸 64 MiB
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4000000\r\n"
+                };
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        let mut conn = KeepAliveConn::default();
+        let base = format!("http://{addr}");
+        assert!(matches!(
+            fetch_once_conn(&mut conn, &base, "tok", "https://ex/a.jpg", 330, false, false),
+            FetchOutcome::Failed
+        ));
+        assert!(matches!(
+            fetch_once_conn(&mut conn, &base, "tok", "https://ex/b.jpg", 330, false, false),
+            FetchOutcome::Failed
+        ));
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn lru_trim_and_eviction_respects_recent_access() {
+        let sched = ImageScheduler::new(SchedulerConfig {
+            worker_count: 1,
+            cache_probe_workers: 1,
+            ..Default::default()
+        });
+        let mk = |n: usize| DecodedImage {
+            buf: SharedPixelBuffer::new(n as u32, 1),
+        };
+        {
+            let mut st = sched.state.lock().unwrap();
+            ImageScheduler::insert_entry_locked(&mut st, "https://ex/a#h=330".into(), mk(10));
+            ImageScheduler::insert_entry_locked(&mut st, "https://ex/b#h=330".into(), mk(10));
+            ImageScheduler::insert_entry_locked(&mut st, "https://ex/c#h=330".into(), mk(10));
+            // 访问 a 使其成为最近使用
+            assert!(ImageScheduler::lookup_best_locked(&mut st, "https://ex/a", 330).is_some());
+        }
+        // 裁剪到 80 字节（保留 2 张），最久未使用的 b 应被先驱逐，a 和 c 保留
+        sched.trim_memory_cache(80);
+        {
+            let st = sched.state.lock().unwrap();
+            assert!(st.entries.contains_key("https://ex/a#h=330"));
+            assert!(!st.entries.contains_key("https://ex/b#h=330"));
+            assert!(st.entries.contains_key("https://ex/c#h=330"));
+        }
         sched.shutdown();
     }
 }

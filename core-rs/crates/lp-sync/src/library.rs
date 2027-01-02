@@ -219,7 +219,43 @@ pub fn calendar_library(emby: &EmbyClient, qs: &[LibQuery]) -> HashMap<String, L
         .map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()))
         .unwrap_or_default();
 
-    let mut eps_cache: HashMap<String, Vec<EmbyItem>> = HashMap::new();
+    // 收集去重后的剧集 ID，限制 4 路并发拉取剧集分集，避免追剧日历 N+1 串行阻塞
+    let mut unique_sids: Vec<String> = Vec::new();
+    let mut seen_sids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for q in qs {
+        if q.episode.is_some() {
+            if let Some(sid) = series.get(&q.key) {
+                if seen_sids.insert(sid.as_str()) {
+                    unique_sids.push(sid.clone());
+                }
+            }
+        }
+    }
+    let eps_cache_mu = Arc::new(Mutex::new(HashMap::<String, Vec<EmbyItem>>::new()));
+    for chunk in unique_sids.chunks(4) {
+        if is_rate_limited(&s.server) {
+            break;
+        }
+        std::thread::scope(|sc| {
+            for sid in chunk {
+                let s_ref = &s;
+                let ec = Arc::clone(&eps_cache_mu);
+                sc.spawn(move || {
+                    if is_rate_limited(&s_ref.server) {
+                        return;
+                    }
+                    let list = emby.all_episodes(s_ref, sid).unwrap_or_default();
+                    ec.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(sid.clone(), list);
+                });
+            }
+        });
+    }
+    let eps_cache = Arc::try_unwrap(eps_cache_mu)
+        .map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()))
+        .unwrap_or_default();
+
     for q in qs {
         let Some(sid) = series.get(&q.key) else {
             continue;
@@ -230,10 +266,7 @@ pub fn calendar_library(emby: &EmbyClient, qs: &[LibQuery]) -> HashMap<String, L
             playable: false,
         };
         if let Some(ep_no) = q.episode {
-            if !is_rate_limited(&s.server) {
-                let list = eps_cache
-                    .entry(sid.clone())
-                    .or_insert_with(|| emby.all_episodes(&s, sid).unwrap_or_default());
+            if let Some(list) = eps_cache.get(sid) {
                 for e in list.iter() {
                     if e.episode_no == Some(ep_no as i64)
                         && (q.season.is_none()

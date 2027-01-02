@@ -187,6 +187,34 @@ fun BoxScope.TvSidePanel(
     }
 }
 
+@Composable
+fun BoxScope.TvSidePanelLazy(
+    title: String,
+    onClose: () -> Unit,
+    back: (() -> Unit)? = null,
+    content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
+) {
+    BackHandler { if (back != null) back() else onClose() }
+    val fr = remember(title) { FocusRequester() }
+    var inside by remember { mutableStateOf(false) }
+    LaunchedEffect(title) {
+        repeat(8) {
+            withFrameNanos { }
+            if (inside) return@LaunchedEffect
+            runCatching { fr.requestFocus() }
+        }
+    }
+    PanelSlot {
+        xyz.linplayer.app.tv.kit.SidePanelLazy(
+            title,
+            back = back != null,
+            modifier = Modifier.focusRequester(fr).onFocusChanged { inside = it.hasFocus }
+                .focusProperties { onExit = { cancelFocusChange() } }.focusGroup(),
+            content = content,
+        )
+    }
+}
+
 /** 确认对话框(§5.4)。只给不可逆操作;「取消」在左且默认聚焦。 */
 @Composable
 fun BoxScope.TvConfirm(title: String, text: String, confirm: String, onCancel: () -> Unit, onConfirm: () -> Unit) {

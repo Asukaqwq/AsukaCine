@@ -166,12 +166,14 @@ pub fn sync_image_allowlist() {
     lp_httpx::tlspolicy::set_insecure_hosts(&c.insecure_hosts());
 }
 
-pub(crate) fn commit(c: &AppConfig) -> Result<(), BusError> {
-    c.save()
-        .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
-    sync_image_allowlist_for(c);
-    lp_httpx::tlspolicy::set_insecure_hosts(&c.insecure_hosts());
-    Ok(())
+pub(crate) fn update_and_sync<F, R>(f: F) -> Result<R, BusError>
+where
+    F: FnOnce(&mut AppConfig) -> Result<R, BusError>,
+{
+    let out = lp_config::try_update(false, f)
+        .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))??;
+    sync_image_allowlist();
+    Ok(out)
 }
 
 fn login_err(err: &EmbyErr, what: &str) -> BusError {
@@ -270,112 +272,120 @@ pub fn register_commands(version: &str) {
     });
 
     lp_bus::register("account.setActiveServer", |_ctx, _seq, a| {
-        let mut c = lp_config::current();
         let id = str_arg(&a, "server_id");
-        if let Some(pos) = c.accounts.iter().position(|x| x.server == id) {
+        let list = update_and_sync(|c| {
+            let Some(pos) = c.accounts.iter().position(|x| x.server == id) else {
+                return Err(BusError::new(E_NOTFOUND, format!("没有这个服务器: {id}")));
+            };
             c.active = Some(pos);
-            commit(&c)?;
-            return Ok(serde_json::to_value(list_of(&c)).unwrap());
-        }
-        Err(BusError::new(E_NOTFOUND, format!("没有这个服务器: {id}")))
+            Ok(list_of(c))
+        })?;
+        Ok(serde_json::to_value(list).unwrap())
     });
 
     lp_bus::register("account.removeAccount", |_ctx, _seq, a| {
-        let mut c = lp_config::current();
         let id = str_arg(&a, "server_id");
-        if !c.remove(&id) {
-            return Err(BusError::new(E_NOTFOUND, format!("没有这个服务器: {id}")));
-        }
-        commit(&c)?;
-        Ok(serde_json::to_value(list_of(&c)).unwrap())
+        let list = update_and_sync(|c| {
+            if !c.remove(&id) {
+                return Err(BusError::new(E_NOTFOUND, format!("没有这个服务器: {id}")));
+            }
+            Ok(list_of(c))
+        })?;
+        Ok(serde_json::to_value(list).unwrap())
     });
 
     lp_bus::register("account.reorderAccounts", |_ctx, _seq, a| {
-        let mut c = lp_config::current();
         let from = int_arg(&a, "from", -1);
         let to = int_arg(&a, "to", -1);
         if from < 0 || to < 0 {
             return Err(BusError::new(E_INVALID, "排序下标越界"));
         }
-        c.reorder(from as usize, to as usize)
-            .map_err(|e| BusError::new(E_INVALID, e.to_string()))?;
-        commit(&c)?;
-        Ok(serde_json::to_value(list_of(&c)).unwrap())
+        let list = update_and_sync(|c| {
+            c.reorder(from as usize, to as usize)
+                .map_err(|e| BusError::new(E_INVALID, e.to_string()))?;
+            Ok(list_of(c))
+        })?;
+        Ok(serde_json::to_value(list).unwrap())
     });
 
     lp_bus::register("account.updateAccount", |_ctx, _seq, a| {
-        let mut c = lp_config::current();
         let id = str_arg(&a, "server_id");
-        let Some(acc) = c.find_mut(&id) else {
-            return Err(BusError::new(E_NOTFOUND, format!("没有这个服务器: {id}")));
-        };
-        if let Some(v) = a.get("name").and_then(Value::as_str) {
-            acc.name = v.to_string();
-        }
-        if let Some(v) = a.get("remark").and_then(Value::as_str) {
-            acc.remark = Some(v.to_string());
-        }
-        if let Some(v) = a.get("icon_url").and_then(Value::as_str) {
-            acc.icon_url = Some(v.to_string());
-        }
-        if let Some(v) = a.get("password").and_then(Value::as_str) {
-            acc.password = Some(v.to_string());
-        }
-        if let Some(v) = a.get("allow_insecure_tls").and_then(Value::as_bool) {
-            acc.allow_insecure_tls = v;
-        }
-        commit(&c)?;
-        Ok(serde_json::to_value(list_of(&c)).unwrap())
+        let list = update_and_sync(|c| {
+            let Some(acc) = c.find_mut(&id) else {
+                return Err(BusError::new(E_NOTFOUND, format!("没有这个服务器: {id}")));
+            };
+            if let Some(v) = a.get("name").and_then(Value::as_str) {
+                acc.name = v.to_string();
+            }
+            if let Some(v) = a.get("remark").and_then(Value::as_str) {
+                acc.remark = Some(v.to_string());
+            }
+            if let Some(v) = a.get("icon_url").and_then(Value::as_str) {
+                acc.icon_url = Some(v.to_string());
+            }
+            if let Some(v) = a.get("password").and_then(Value::as_str) {
+                acc.password = Some(v.to_string());
+            }
+            if let Some(v) = a.get("allow_insecure_tls").and_then(Value::as_bool) {
+                acc.allow_insecure_tls = v;
+            }
+            Ok(list_of(c))
+        })?;
+        Ok(serde_json::to_value(list).unwrap())
     });
 
     lp_bus::register("account.setActiveLine", |_ctx, _seq, a| {
-        let mut c = lp_config::current();
         let id = str_arg(&a, "server_id");
         let idx = int_arg(&a, "index", -1);
-        let Some(acc) = c.find_mut(&id) else {
-            return Err(BusError::new(E_NOTFOUND, "没有这个服务器"));
-        };
-        if idx < 0 || (idx as usize) >= acc.lines.len() {
-            return Err(BusError::new(
-                E_INVALID,
-                format!("线路下标越界: {idx}(共 {} 条)", acc.lines.len()),
-            ));
-        }
-        acc.active_line = idx as usize;
-        commit(&c)?;
-        Ok(serde_json::to_value(list_of(&c)).unwrap())
+        let list = update_and_sync(|c| {
+            let Some(acc) = c.find_mut(&id) else {
+                return Err(BusError::new(E_NOTFOUND, "没有这个服务器"));
+            };
+            if idx < 0 || (idx as usize) >= acc.lines.len() {
+                return Err(BusError::new(
+                    E_INVALID,
+                    format!("线路下标越界: {idx}(共 {} 条)", acc.lines.len()),
+                ));
+            }
+            acc.active_line = idx as usize;
+            Ok(list_of(c))
+        })?;
+        Ok(serde_json::to_value(list).unwrap())
     });
 
     lp_bus::register("account.setLines", |_ctx, _seq, a| {
-        let mut c = lp_config::current();
         let id = str_arg(&a, "server_id");
         let lines = parse_lines(a.get("lines"))?;
-        let Some(acc) = c.find_mut(&id) else {
-            return Err(BusError::new(E_NOTFOUND, "没有这个服务器"));
-        };
-        let before = norm_line_url(&acc.direct_line_url());
-        acc.lines = lines;
-        acc.active_line = acc
-            .lines
-            .iter()
-            .position(|l| norm_line_url(&l.url) == before)
-            .unwrap_or(0);
-        commit(&c)?;
-        Ok(serde_json::to_value(list_of(&c)).unwrap())
+        let list = update_and_sync(|c| {
+            let Some(acc) = c.find_mut(&id) else {
+                return Err(BusError::new(E_NOTFOUND, "没有这个服务器"));
+            };
+            let before = norm_line_url(&acc.direct_line_url());
+            acc.lines = lines;
+            acc.active_line = acc
+                .lines
+                .iter()
+                .position(|l| norm_line_url(&l.url) == before)
+                .unwrap_or(0);
+            Ok(list_of(c))
+        })?;
+        Ok(serde_json::to_value(list).unwrap())
     });
 
     let c_sync = client.clone();
     lp_bus::register("account.syncLines", move |_ctx, _seq, a| {
-        let mut c = lp_config::current();
         let id = str_arg(&a, "server_id");
-        let Some(acc) = c.find(&id).cloned() else {
-            return Err(BusError::new(E_NOTFOUND, "没有这个服务器"));
-        };
-        let sess = Session {
-            server: acc.server.clone(),
-            token: acc.token.clone(),
-            user_id: acc.user_id.clone(),
-            device_id: c.device_id.clone(),
+        let sess = {
+            let c = lp_config::current();
+            let Some(acc) = c.find(&id) else {
+                return Err(BusError::new(E_NOTFOUND, "没有这个服务器"));
+            };
+            Session {
+                server: acc.server.clone(),
+                token: acc.token.clone(),
+                user_id: acc.user_id.clone(),
+                device_id: c.device_id.clone(),
+            }
         };
         let remote = c_sync
             .ext_domains(&sess)
@@ -387,12 +397,11 @@ pub fn register_commands(version: &str) {
                 url: d.url,
             })
             .collect();
-        let added = c
-            .find_mut(&id)
-            .map(|a| a.merge_lines(&rl))
-            .unwrap_or(0);
-        commit(&c)?;
-        Ok(json!({ "added": added, "accounts": list_of(&c) }))
+        let (added, accounts) = update_and_sync(|c| {
+            let added = c.find_mut(&id).map(|a| a.merge_lines(&rl)).unwrap_or(0);
+            Ok((added, list_of(c)))
+        })?;
+        Ok(json!({ "added": added, "accounts": accounts }))
     });
 
     lp_bus::register("account.testConnection", move |_ctx, _seq, a| {

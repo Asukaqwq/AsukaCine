@@ -26,6 +26,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -475,6 +478,34 @@ fun SidePanel(title: String, back: Boolean = false, modifier: Modifier = Modifie
         Column(Modifier.weight(1f, fill = false).verticalScroll(scroll), content = content)
         // 内容超出时底部一个 ▾:不画的话最后一项被切掉一半,看着像面板画坏了
         if (scroll.canScrollForward) Box(Modifier.fillMaxWidth().padding(top = TvSp.x2), contentAlignment = Alignment.Center) {
+            Icon(LpIcons.chevD, null, Modifier.size(16.dp), tint = TvC.fg3)
+        }
+    }
+}
+
+/** 虚拟化侧面板：供长剧集选集等百项级列表使用，避免 verticalScroll + forEach 全量组合卡顿。 */
+@Composable
+fun SidePanelLazy(
+    title: String,
+    back: Boolean = false,
+    modifier: Modifier = Modifier,
+    content: LazyListScope.() -> Unit,
+) {
+    val listState = rememberLazyListState()
+    Column(
+        modifier.width(TvDim.panelW).heightIn(max = TvDim.panelMaxH)
+            .shadow(16.dp, TvR.lg).clip(TvR.lg).background(TvC.surface1)
+            .border(1.dp, TvC.line, TvR.lg).padding(vertical = TvSp.x12),
+    ) {
+        Row(Modifier.padding(horizontal = TvSp.x16).padding(bottom = TvSp.x6), verticalAlignment = Alignment.CenterVertically) {
+            if (back) {
+                Icon(LpIcons.back, null, Modifier.size(16.dp), tint = TvC.fg3)
+                Spacer(Modifier.width(TvSp.x4))
+            }
+            TvText(title, tvType.title, TvC.fg, weight = TvW.semi)
+        }
+        LazyColumn(Modifier.weight(1f, fill = false), state = listState, content = content)
+        if (listState.canScrollForward) Box(Modifier.fillMaxWidth().padding(top = TvSp.x2), contentAlignment = Alignment.Center) {
             Icon(LpIcons.chevD, null, Modifier.size(16.dp), tint = TvC.fg3)
         }
     }

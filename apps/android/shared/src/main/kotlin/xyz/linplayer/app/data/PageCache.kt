@@ -27,28 +27,31 @@ import androidx.compose.runtime.remember
  */
 object PageCache {
     private const val MAX_ENTRIES = 32
+    private val lock = Any()
     private val slots = object : LinkedHashMap<String, Any?>(MAX_ENTRIES, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Any?>?): Boolean =
             size > MAX_ENTRIES
     }
 
     @Suppress("UNCHECKED_CAST")
-    fun <T> get(key: String): T? = slots[key] as T?
+    fun <T> get(key: String): T? = synchronized(lock) { slots[key] as T? }
 
     fun put(key: String, value: Any?) {
-        slots[key] = value
+        synchronized(lock) { slots[key] = value }
     }
 
     fun remove(key: String) {
-        slots.remove(key)
+        synchronized(lock) { slots.remove(key) }
     }
 
     fun removePrefix(prefix: String) {
-        slots.keys.removeAll { it.startsWith(prefix) }
+        synchronized(lock) { slots.keys.removeAll { it.startsWith(prefix) } }
     }
 
     /** 退登 / 换账号时整片清掉 —— 留着就是把上一个账号的内容画给下一个人看。 */
-    fun clear() = slots.clear()
+    fun clear() {
+        synchronized(lock) { slots.clear() }
+    }
 }
 
 /**
@@ -58,17 +61,24 @@ object PageCache {
  * var hero by keepState("home.hero") { Block.Loading as Block<List<Item>> }
  * ```
  *
- * 配套的 `LaunchedEffect` 要判「已经有值就别重拉」,否则留是留住了,
- * 回到页面还是照拉一遍 —— 那只是省了闪烁,没省请求。
+ * 通过委托 setter 在写入时同步落盘内存缓存，不再在组合期内读取 `state.value` 制造副作用或额外订阅。
  */
 @Composable
 fun <T> keepState(key: String, init: () -> T): MutableState<T> {
-    val state = remember(key) {
+    return remember(key) {
         val kept = PageCache.get<T>(key)
-        mutableStateOf(if (kept != null) kept else init())
+        val initial = if (kept != null) kept else init().also { PageCache.put(key, it) }
+        val inner = mutableStateOf(initial)
+        object : MutableState<T> {
+            override var value: T
+                get() = inner.value
+                set(v) {
+                    inner.value = v
+                    PageCache.put(key, v)
+                }
+
+            override fun component1(): T = value
+            override fun component2(): (T) -> Unit = { value = it }
+        }
     }
-    // 每次重组把当前值写回:没有 DisposableEffect —— 页面被杀时
-    // onDispose 有可能赶不上(进程被回收),而写回本身是一次哈希表赋值
-    PageCache.put(key, state.value)
-    return state
 }

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use bytes::Bytes;
-use http_body_util::Full;
+use http_body_util::{Either, Full};
 use hyper::body::Incoming;
 use hyper::header::{HeaderName, HeaderValue};
 use hyper::server::conn::http1;
@@ -15,8 +15,10 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use regex::Regex;
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use url::Url;
+
+use crate::cf::{ProxyBody, StreamChannelBody};
 
 const MAX_PLAYLIST_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ENTRIES: usize = 65536;
@@ -279,37 +281,39 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-async fn serve_hls(st: Arc<HlsInner>, req: Request<Incoming>) -> Response<Full<Bytes>> {
+async fn serve_hls(st: Arc<HlsInner>, req: Request<Incoming>) -> Response<ProxyBody> {
     if req.method() != Method::GET && req.method() != Method::HEAD {
         return Response::builder()
             .status(StatusCode::METHOD_NOT_ALLOWED)
-            .body(Full::new(Bytes::from_static(b"method not allowed")))
+            .body(Either::Left(Full::new(Bytes::from_static(
+                b"method not allowed",
+            ))))
             .unwrap();
     }
     let parts: Vec<&str> = req.uri().path().trim_start_matches('/').split('/').collect();
     if parts.len() != 3 || !ct_eq(parts[0].as_bytes(), st.token.as_bytes()) {
         return Response::builder()
             .status(StatusCode::NOT_FOUND)
-            .body(Full::new(Bytes::new()))
+            .body(Either::Left(Full::new(Bytes::new())))
             .unwrap();
     }
     if parts[1] != "m" && parts[1] != "s" {
         return Response::builder()
             .status(StatusCode::NOT_FOUND)
-            .body(Full::new(Bytes::new()))
+            .body(Either::Left(Full::new(Bytes::new())))
             .unwrap();
     }
     let id_str = parts[2].split('.').next().unwrap_or("");
     let Ok(id) = id_str.parse::<usize>() else {
         return Response::builder()
             .status(StatusCode::NOT_FOUND)
-            .body(Full::new(Bytes::new()))
+            .body(Either::Left(Full::new(Bytes::new())))
             .unwrap();
     };
     let Some(ent) = st.lookup(id) else {
         return Response::builder()
             .status(StatusCode::NOT_FOUND)
-            .body(Full::new(Bytes::new()))
+            .body(Either::Left(Full::new(Bytes::new())))
             .unwrap();
     };
 
@@ -325,12 +329,14 @@ async fn serve_hls(st: Arc<HlsInner>, req: Request<Incoming>) -> Response<Full<B
         }
     }
 
-    let resp = match out.send().await {
+    let mut resp = match out.send().await {
         Ok(r) => r,
         Err(e) => {
             return Response::builder()
                 .status(StatusCode::BAD_GATEWAY)
-                .body(Full::new(Bytes::from(format!("upstream error: {e}"))))
+                .body(Either::Left(Full::new(Bytes::from(format!(
+                    "upstream error: {e}"
+                )))))
                 .unwrap();
         }
     };
@@ -359,18 +365,39 @@ async fn serve_hls(st: Arc<HlsInner>, req: Request<Incoming>) -> Response<Full<B
     }
 
     if req.method() == Method::HEAD || !status.is_success() || !looks_pl {
-        let data = if req.method() == Method::HEAD {
-            Bytes::new()
-        } else {
-            resp.bytes().await.unwrap_or_default()
-        };
         let mut b = Response::builder().status(status);
         for (k, v) in pass_headers {
             b = b.header(k, v);
         }
+        if let Some(cl) = resp.headers().get("content-length") {
+            if let Ok(hv) = HeaderValue::from_bytes(cl.as_bytes()) {
+                b = b.header("content-length", hv);
+            }
+        }
+        if req.method() == Method::HEAD {
+            return b.body(Either::Left(Full::new(Bytes::new()))).unwrap();
+        }
+        // 媒体分片（.ts/.m4s/byte-range fMP4）走有界背压流式转发：避免整片进堆 OOM、降低 TTFB，且向上传播断流错误
+        let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+        tokio::spawn(async move {
+            loop {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if !chunk.is_empty() && tx.send(Ok(chunk)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        let _ = tx.send(Err(std::io::Error::other(e.to_string()))).await;
+                        break;
+                    }
+                }
+            }
+        });
         return b
-            .header("Content-Length", data.len().to_string())
-            .body(Full::new(data))
+            .header("Connection", "close")
+            .body(Either::Right(StreamChannelBody { rx }))
             .unwrap();
     }
 
@@ -379,7 +406,9 @@ async fn serve_hls(st: Arc<HlsInner>, req: Request<Incoming>) -> Response<Full<B
         _ => {
             return Response::builder()
                 .status(StatusCode::BAD_GATEWAY)
-                .body(Full::new(Bytes::from_static(b"playlist read error")))
+                .body(Either::Left(Full::new(Bytes::from_static(
+                    b"playlist read error",
+                ))))
                 .unwrap();
         }
     };
@@ -392,7 +421,7 @@ async fn serve_hls(st: Arc<HlsInner>, req: Request<Incoming>) -> Response<Full<B
         }
         return b
             .header("Content-Length", raw.len().to_string())
-            .body(Full::new(raw))
+            .body(Either::Left(Full::new(raw)))
             .unwrap();
     }
 
@@ -403,6 +432,107 @@ async fn serve_hls(st: Arc<HlsInner>, req: Request<Incoming>) -> Response<Full<B
         .header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
         .header("Cache-Control", "no-store")
         .header("Content-Length", out_bytes.len().to_string())
-        .body(Full::new(out_bytes))
+        .body(Either::Left(Full::new(out_bytes)))
         .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn hls_segment_streams_without_buffering_and_propagates_truncation() {
+        let rt = lp_httpx::runtime();
+        let (upstream_addr, full_done) = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let full_done = Arc::new(AtomicBool::new(false));
+            let done_c = Arc::clone(&full_done);
+            tokio::spawn(async move {
+                for _ in 0..3 {
+                    let Ok((mut s, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let mut req_buf = [0u8; 1024];
+                    let n = tokio::io::AsyncReadExt::read(&mut s, &mut req_buf)
+                        .await
+                        .unwrap_or(0);
+                    let req_line = String::from_utf8_lossy(&req_buf[..n]);
+                    if req_line.starts_with("GET /index.m3u8") {
+                        let body = "#EXTM3U\n#EXTINF:4.0,\nseg_ok.ts\n#EXTINF:4.0,\nseg_drop.ts\n";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = s.write_all(resp.as_bytes()).await;
+                    } else if req_line.starts_with("GET /seg_ok.ts") {
+                        let total = 2 * 1024 * 1024usize;
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = s.write_all(hdr.as_bytes()).await;
+                        let chunk = vec![0xABu8; 64 * 1024];
+                        for _ in 0..(total / chunk.len()) {
+                            if s.write_all(&chunk).await.is_err() {
+                                break;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                        }
+                        done_c.store(true, Ordering::Release);
+                    } else if req_line.starts_with("GET /seg_drop.ts") {
+                        let hdr = "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n";
+                        let _ = s.write_all(hdr.as_bytes()).await;
+                        let _ = s.write_all(&vec![0xCDu8; 16 * 1024]).await;
+                    }
+                }
+            });
+            (addr, full_done)
+        });
+
+        let handle = start(
+            &format!("http://{upstream_addr}/index.m3u8"),
+            "test-ua",
+            HashMap::new(),
+        )
+        .unwrap();
+
+        rt.block_on(async {
+            let cli = reqwest::Client::new();
+            let base = Url::parse(&handle.url).unwrap();
+            let pl = cli.get(&handle.url).send().await.unwrap().text().await.unwrap();
+            let urls: Vec<String> = pl
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(|l| base.join(l).unwrap().to_string())
+                .collect();
+            assert_eq!(urls.len(), 2);
+
+            let mut r1 = cli.get(&urls[0]).send().await.unwrap();
+            assert_eq!(r1.status(), reqwest::StatusCode::OK);
+            assert_eq!(r1.content_length(), Some(2 * 1024 * 1024));
+            let first = r1.chunk().await.unwrap().unwrap();
+            assert!(!first.is_empty());
+            assert!(
+                !full_done.load(Ordering::Acquire),
+                "first chunk should arrive before upstream finishes sending"
+            );
+            let mut total = first.len();
+            while let Some(c) = r1.chunk().await.unwrap() {
+                total += c.len();
+            }
+            assert_eq!(total, 2 * 1024 * 1024);
+
+            let r2 = cli.get(&urls[1]).send().await.unwrap();
+            assert_eq!(r2.content_length(), Some(1_048_576));
+            let body_res = r2.bytes().await;
+            assert!(
+                body_res.is_err() || body_res.unwrap().len() < 1_048_576,
+                "truncated upstream must not silently succeed with complete body"
+            );
+        });
+        handle.close();
+    }
 }

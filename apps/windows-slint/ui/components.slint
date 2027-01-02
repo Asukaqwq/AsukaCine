@@ -483,10 +483,7 @@ export component PillChip inherits Rectangle {
             ? Theme.primary-bg
             : (ta.has-hover ? Theme.surface-pill-h : Theme.surface-pill);
         border-width: 1px;
-        border-color: root.active ? #FFFFFF26 : (ta.has-hover ? Theme.border-strong : Theme.border);
-        drop-shadow-blur: root.active ? 12px : 0px;
-        drop-shadow-offset-y: root.active ? 4px : 0px;
-        drop-shadow-color: root.active ? Theme.primary-bg.with-alpha(0.26) : transparent;
+        border-color: root.active ? Theme.primary-bg : (ta.has-hover ? Theme.border-strong : Theme.border);
         animate y { duration: ta.pressed ? 90ms : 400ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
         animate background { duration: 220ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
         animate border-color { duration: 220ms; }

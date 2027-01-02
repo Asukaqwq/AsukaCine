@@ -104,7 +104,7 @@ fn name_hit(blocked_name: &str, candidate: &str) -> bool {
         && blocked_name.eq_ignore_ascii_case(candidate)
 }
 
-/// 匹配极影视 `class_<uuid>` 媒体库下形如 `collection_xxx_<uuid>` 的条目。
+/// 匹配极影视 `class_<uuid>` 媒体库下形如 `collection_xxx_<uuid>` 的条目（零堆分配）。
 pub fn matches_blocked_library(blocked_id: &str, item_id: &str) -> bool {
     if item_id.is_empty() {
         return false;
@@ -115,17 +115,19 @@ pub fn matches_blocked_library(blocked_id: &str, item_id: &str) -> bool {
     if uuid.is_empty() {
         return false;
     }
-    item_id.ends_with(&format!("_{uuid}"))
+    item_id
+        .strip_suffix(uuid)
+        .is_some_and(|prefix| prefix.ends_with('_'))
 }
 
 pub fn is_blocked(it: &impl BlockItem) -> bool {
-    let l = list();
+    let l = lock().read().unwrap_or_else(|e| e.into_inner());
     if l.is_empty() {
         return false;
     }
     let id = it.block_id();
     let series = it.block_series_id();
-    for b in &l {
+    for b in l.iter() {
         if b.id == id
             || matches_blocked_library(&b.id, id)
             || (!series.is_empty() && b.id == series)
@@ -142,21 +144,27 @@ pub fn is_blocked_id(id: &str) -> bool {
     if id.is_empty() {
         return false;
     }
-    list().iter().any(|b| b.id == id)
+    lock()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|b| b.id == id)
 }
 
 pub fn is_blocked_title(title: &str, series_title: &str) -> bool {
-    list()
+    lock()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .any(|b| name_hit(&b.name, series_title) || name_hit(&b.name, title))
 }
 
 pub fn is_blocked_history(item_id: &str, title: &str, series_title: &str) -> bool {
-    let l = list();
+    let l = lock().read().unwrap_or_else(|e| e.into_inner());
     if l.is_empty() {
         return false;
     }
-    for b in &l {
+    for b in l.iter() {
         if (!item_id.is_empty() && b.id == item_id)
             || matches_blocked_library(&b.id, item_id)
             || name_hit(&b.name, series_title)

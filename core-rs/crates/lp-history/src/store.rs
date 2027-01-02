@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,8 @@ pub struct Store {
     path: PathBuf,
     write_mu: Mutex<()>,
     last_write: Mutex<HashMap<String, i64>>,
+    /// 按文件 (mtime, len) 自动失效的内存文档缓存，消除播放期与起播期高频全量 JSON 读盘。
+    cache: RwLock<Option<(Option<(SystemTime, u64)>, Document)>>,
 }
 
 pub struct CaptureOpts {
@@ -97,6 +99,52 @@ fn find_existing<'a>(records: &'a [Record], fp: &Fingerprint, item_id: &str) -> 
         .find(|r| normalize_puk(r.presentation_unique_key.as_deref()).as_deref() == Some(want_puk))
 }
 
+fn find_existing_refs<'a>(
+    records: &[&'a Record],
+    fp: &Fingerprint,
+    item_id: &str,
+) -> Option<&'a Record> {
+    if !fp.canonical_key.is_empty() && !is_poisoned_canonical_key(&fp.canonical_key) {
+        if let Some(&r) = records.iter().find(|r| r.canonical_key == fp.canonical_key) {
+            return Some(r);
+        }
+    }
+    if let Some(&r) = records
+        .iter()
+        .find(|r| r.last_emby_item_id.as_deref() == Some(item_id))
+    {
+        return Some(r);
+    }
+    let want_puk = fp.normalized_puk.as_deref()?;
+    records
+        .iter()
+        .find(|r| normalize_puk(r.presentation_unique_key.as_deref()).as_deref() == Some(want_puk))
+        .copied()
+}
+
+fn cross_server_ticks_in(
+    records: &[Record],
+    candidate: &Candidate,
+    series_tmdb_id: Option<&str>,
+    current_scope: &str,
+) -> Option<i64> {
+    let mut best = None;
+    for rec in records {
+        if rec.scope_key == current_scope || rec.played || rec.last_position_ticks <= 0 {
+            continue;
+        }
+        if !match_record_to_candidate(rec, candidate, series_tmdb_id, true)
+            .confidence
+            .is_trusted()
+        {
+            continue;
+        }
+        let rt = candidate.run_time_ticks.or(rec.run_time_ticks);
+        best = max_position_ticks(best, normalize_ticks(Some(rec.last_position_ticks), rt));
+    }
+    best
+}
+
 fn normalize_ticks(pos: Option<i64>, runtime: Option<i64>) -> Option<i64> {
     let mut v = pos?;
     if v <= 0 {
@@ -124,6 +172,7 @@ impl Store {
             path,
             write_mu: Mutex::new(()),
             last_write: Mutex::new(HashMap::new()),
+            cache: RwLock::new(None),
         }
     }
 
@@ -131,22 +180,43 @@ impl Store {
         Self::new(lp_paths::history_file())
     }
 
+    fn disk_stamp(&self) -> Option<(SystemTime, u64)> {
+        let m = fs::metadata(&self.path).ok()?;
+        Some((m.modified().ok()?, m.len()))
+    }
+
     pub fn load_document_strict(&self) -> Result<Document, String> {
+        let stamp = self.disk_stamp();
+        if let Some((cached_stamp, ref doc)) =
+            *self.cache.read().unwrap_or_else(|e| e.into_inner())
+        {
+            if cached_stamp == stamp {
+                return Ok(doc.clone());
+            }
+        }
         let b = match fs::read(&self.path) {
             Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Document::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let doc = Document::default();
+                *self.cache.write().unwrap_or_else(|e| e.into_inner()) = Some((None, doc.clone()));
+                return Ok(doc);
+            }
             Err(e) => return Err(format!("读取观看历史失败: {e}")),
         };
         if b.is_empty() {
-            return Ok(Document::default());
+            let doc = Document::default();
+            *self.cache.write().unwrap_or_else(|e| e.into_inner()) = Some((stamp, doc.clone()));
+            return Ok(doc);
         }
-        serde_json::from_slice::<Document>(&b).map_err(|e| {
+        let doc = serde_json::from_slice::<Document>(&b).map_err(|e| {
             let bak = self.path.with_extension("json.corrupt");
             if !bak.exists() {
                 let _ = fs::copy(&self.path, &bak);
             }
             format!("解析观看历史失败(已拒绝覆盖，备份至 {}): {e}", bak.display())
-        })
+        })?;
+        *self.cache.write().unwrap_or_else(|e| e.into_inner()) = Some((stamp, doc.clone()));
+        Ok(doc)
     }
 
     pub fn load_document(&self) -> Document {
@@ -184,6 +254,27 @@ impl Store {
             .filter(|e| !drop.contains(e.record_id.as_str()))
             .collect();
         kept.push(rec);
+        kept.sort_by(|a, b| b.last_played_at.cmp(&a.last_played_at));
+        self.write_document(kept)
+    }
+
+    /// 批量原子保存多条观看记录（单次读盘 + 单次写盘 fsync，供恢复扫描批量收口）。
+    pub fn save_records_batch(&self, recs: Vec<Record>) -> Result<(), String> {
+        if recs.is_empty() {
+            return Ok(());
+        }
+        let _g = self.write_mu.lock().unwrap_or_else(|e| e.into_inner());
+        let mut drop: HashSet<String> = HashSet::with_capacity(recs.len());
+        for r in &recs {
+            drop.insert(r.record_id.clone());
+        }
+        let mut kept: Vec<Record> = self
+            .load_document_strict()?
+            .records
+            .into_iter()
+            .filter(|e| !drop.contains(&e.record_id))
+            .collect();
+        kept.extend(recs);
         kept.sort_by(|a, b| b.last_played_at.cmp(&a.last_played_at));
         self.write_document(kept)
     }
@@ -235,7 +326,10 @@ impl Store {
         fs::rename(&tmp, &self.path).map_err(|e| {
             let _ = fs::remove_file(&tmp);
             e.to_string()
-        })
+        })?;
+        let stamp = self.disk_stamp();
+        *self.cache.write().unwrap_or_else(|e| e.into_inner()) = Some((stamp, doc));
+        Ok(())
     }
 
     pub fn resolve_resume_ticks(
@@ -252,8 +346,9 @@ impl Store {
         }
         let norm_remote = normalize_ticks(remote_ticks, candidate.run_time_ticks);
         let fp = fingerprint_of_candidate(candidate, series_tmdb_id)?;
-        let records = self.load_scope(scope_key);
-        let existing = find_existing(&records, &fp, &candidate.id);
+        let all = self.load_document().records;
+        let scoped: Vec<&Record> = all.iter().filter(|r| r.scope_key == scope_key).collect();
+        let existing = find_existing_refs(&scoped, &fp, &candidate.id);
         if existing.map(|e| e.played).unwrap_or(false) {
             return norm_remote;
         }
@@ -265,31 +360,8 @@ impl Store {
         if cross_server {
             best = max_position_ticks(
                 best,
-                self.cross_server_ticks(candidate, series_tmdb_id, scope_key),
+                cross_server_ticks_in(&all, candidate, series_tmdb_id, scope_key),
             );
-        }
-        best
-    }
-
-    fn cross_server_ticks(
-        &self,
-        candidate: &Candidate,
-        series_tmdb_id: Option<&str>,
-        current_scope: &str,
-    ) -> Option<i64> {
-        let mut best = None;
-        for rec in self.load_all() {
-            if rec.scope_key == current_scope || rec.played || rec.last_position_ticks <= 0 {
-                continue;
-            }
-            if !match_record_to_candidate(&rec, candidate, series_tmdb_id, true)
-                .confidence
-                .is_trusted()
-            {
-                continue;
-            }
-            let rt = candidate.run_time_ticks.or(rec.run_time_ticks);
-            best = max_position_ticks(best, normalize_ticks(Some(rec.last_position_ticks), rt));
         }
         best
     }
@@ -304,9 +376,23 @@ impl Store {
 
     pub fn capture(&self, o: CaptureOpts) -> Option<Record> {
         let fp = fingerprint_of_candidate(&o.candidate, o.series_tmdb_id.as_deref())?;
+        let record_id = build_record_id(&o.scope_key, fp.media_kind, &fp.canonical_key);
+
+        // 节流前置：在写盘间隔窗口内优先从内存缓存返回，避免播放期每几秒全量读盘反序列化
+        if !o.force && !o.increment_play_count && !self.should_persist(&record_id) {
+            let cached = self
+                .cache
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .and_then(|(_, doc)| doc.records.iter().find(|r| r.record_id == record_id).cloned());
+            if let Some(ex) = cached {
+                return Some(ex);
+            }
+        }
+
         let records = self.load_scope(&o.scope_key);
         let existing = find_existing(&records, &fp, &o.candidate.id).cloned();
-        let record_id = build_record_id(&o.scope_key, fp.media_kind, &fp.canonical_key);
 
         if !o.force && existing.is_some() && !o.increment_play_count && !self.should_persist(&record_id) {
             return existing;

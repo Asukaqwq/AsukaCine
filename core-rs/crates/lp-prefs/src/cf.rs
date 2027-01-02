@@ -38,16 +38,13 @@ fn unbind_proxy_locked(map: &mut HashMap<String, CfHandle>, line_url: &str) -> b
 }
 
 fn persist_cf_pin(line: &str, ip: &str) {
-    let mut c = lp_config::current();
-    let mut p = c.prefs_of();
-    if ip.is_empty() {
-        p.cf_pinned_lines.remove(line);
-    } else {
-        p.cf_pinned_lines.insert(line.to_string(), ip.to_string());
-    }
-    if c.set_prefs(p).is_ok() {
-        let _ = c.save();
-    }
+    let _ = lp_config::update_prefs(false, |p| {
+        if ip.is_empty() {
+            p.cf_pinned_lines.remove(line);
+        } else {
+            p.cf_pinned_lines.insert(line.to_string(), ip.to_string());
+        }
+    });
 }
 
 pub fn restore_saved_cf_proxies() {

@@ -88,17 +88,20 @@ impl DanmakuLayout {
                     text,
                 });
             }
+            if layout.items.windows(2).any(|w| w[0].time > w[1].time) {
+                layout.items.sort_by(|a, b| a.time.total_cmp(&b.time));
+            }
         }
         Some(layout)
     }
 
-    /// 取出当前时刻 `now` 可见的弹幕及归一化位置(x_px, y_px, item)，复用输出缓冲以降低高频堆分配。
-    pub fn active_at_into<'a>(
-        &'a self,
+    /// 取出当前时刻 `now` 可见的弹幕及 `(item_idx, x_px, y_px)`（纯 Copy 元组，允许调用方在 60Hz 循环外复用缓冲实现零分配）。
+    pub fn active_at_indices_into(
+        &self,
         now: f64,
         viewport_w: f64,
         viewport_h: f64,
-        out: &mut Vec<(f64, f64, &'a DanmakuItem)>,
+        out: &mut Vec<(usize, f64, f64)>,
     ) {
         out.clear();
         if self.items.is_empty() || viewport_w <= 0.0 || viewport_h <= 0.0 {
@@ -106,16 +109,17 @@ impl DanmakuLayout {
         }
         let max_dur = self.roll_seconds.max(self.fix_seconds);
         let start_t = now - max_dur;
-        let idx = self.items.partition_point(|d| d.time < start_t);
+        let base_idx = self.items.partition_point(|d| d.time < start_t);
 
         let sx = viewport_w / self.res_x.max(1.0);
         let sy = viewport_h / self.res_y.max(1.0);
-        for item in &self.items[idx..] {
+        for (offset, item) in self.items[base_idx..].iter().enumerate() {
             if item.time > now {
                 break;
             }
             let age = now - item.time;
             let lane_px = self.lane_height * sy;
+            let item_idx = base_idx + offset;
             match item.mode {
                 1 => {
                     if age <= self.roll_seconds {
@@ -123,7 +127,7 @@ impl DanmakuLayout {
                         let w_px = item.width * sx;
                         let x = viewport_w - progress * (viewport_w + w_px);
                         let y = (item.lane as f64) * lane_px;
-                        out.push((x, y, item));
+                        out.push((item_idx, x, y));
                     }
                 }
                 5 => {
@@ -131,7 +135,7 @@ impl DanmakuLayout {
                         let w_px = item.width * sx;
                         let x = (viewport_w - w_px) * 0.5;
                         let y = (item.lane as f64) * lane_px;
-                        out.push((x, y, item));
+                        out.push((item_idx, x, y));
                     }
                 }
                 4 => {
@@ -139,12 +143,42 @@ impl DanmakuLayout {
                         let w_px = item.width * sx;
                         let x = (viewport_w - w_px) * 0.5;
                         let y = (viewport_h - ((item.lane + 1) as f64) * lane_px).max(0.0);
-                        out.push((x, y, item));
+                        out.push((item_idx, x, y));
                     }
                 }
                 _ => {}
             }
         }
+    }
+
+    /// 取出当前时刻 `now` 可见的弹幕及 (item_idx, x_px, y_px, item)，复用输出缓冲支持稳定槽位复用。
+    #[allow(dead_code)]
+    pub fn active_at_indexed_into<'a>(
+        &'a self,
+        now: f64,
+        viewport_w: f64,
+        viewport_h: f64,
+        out: &mut Vec<(usize, f64, f64, &'a DanmakuItem)>,
+    ) {
+        let mut idx_buf = Vec::new();
+        self.active_at_indices_into(now, viewport_w, viewport_h, &mut idx_buf);
+        out.clear();
+        out.extend(idx_buf.into_iter().map(|(i, x, y)| (i, x, y, &self.items[i])));
+    }
+
+    /// 取出当前时刻 `now` 可见的弹幕及归一化位置(x_px, y_px, item)，复用输出缓冲以降低高频堆分配。
+    #[allow(dead_code)]
+    pub fn active_at_into<'a>(
+        &'a self,
+        now: f64,
+        viewport_w: f64,
+        viewport_h: f64,
+        out: &mut Vec<(f64, f64, &'a DanmakuItem)>,
+    ) {
+        let mut indexed = Vec::new();
+        self.active_at_indexed_into(now, viewport_w, viewport_h, &mut indexed);
+        out.clear();
+        out.extend(indexed.into_iter().map(|(_, x, y, it)| (x, y, it)));
     }
 
     #[allow(dead_code)]
@@ -182,5 +216,25 @@ mod tests {
         let active = layout.active_at(11.0, 1920.0, 1080.0);
         assert_eq!(active.len(), 2);
         assert!(active[1].1 > 900.0, "bottom danmaku should render near bottom");
+    }
+
+    #[test]
+    fn from_json_sorts_out_of_order_items_for_binary_search() {
+        let payload = json!({
+            "items": [
+                { "t": 30.0, "m": 1, "l": 0, "w": 120.0, "c": 16777215, "u": "late" },
+                { "t": 10.0, "m": 1, "l": 0, "w": 120.0, "c": 16777215, "u": "early" },
+                { "t": 20.0, "m": 1, "l": 1, "w": 120.0, "c": 16777215, "u": "mid" }
+            ]
+        });
+        let layout = DanmakuLayout::from_json(&payload).expect("valid layout");
+        assert_eq!(layout.items[0].text, "early");
+        assert_eq!(layout.items[1].text, "mid");
+        assert_eq!(layout.items[2].text, "late");
+        let mut out = Vec::new();
+        layout.active_at_indexed_into(12.0, 1920.0, 1080.0, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0, 0);
+        assert_eq!(out[0].3.text, "early");
     }
 }

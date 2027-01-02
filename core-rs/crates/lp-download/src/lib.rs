@@ -162,13 +162,14 @@ pub fn register_commands() {
             skipped: 0,
             ids: Vec::new(),
         };
+        let mut batch = Vec::new();
         for ep in eps {
             if queued_ids.contains(&ep.id) {
                 out.skipped += 1;
                 continue;
             }
             let dl_url = format!("{server}/Items/{}/Download?api_key={}", ep.id, acc.token);
-            let it = Item {
+            batch.push(Item {
                 id: String::new(),
                 item_id: ep.id,
                 media_source_id: None,
@@ -190,10 +191,10 @@ pub fn register_commands() {
                 segments: Vec::new(),
                 received_bytes: 0,
                 progress: 0.0,
-            };
-            out.ids.push(m.enqueue(it));
-            out.queued += 1;
+            });
         }
+        out.queued = batch.len();
+        out.ids = m.enqueue_batch(batch);
         Ok(serde_json::to_value(out).unwrap())
     });
 

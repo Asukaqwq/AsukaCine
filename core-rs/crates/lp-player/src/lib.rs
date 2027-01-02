@@ -26,7 +26,7 @@ pub use engine::{
 };
 pub use load::get_play_url;
 pub use playback::{current, register_cancel_hook};
-pub use prefs_cmds::{save_prefs, session_from};
+pub use prefs_cmds::session_from;
 pub use subtitle::{
     ExtractedSubtitle, MpvSubTrack, extract_audio_from_cached_mkv_span,
     extract_subtitle_by_track_id, extract_subtitle_by_track_id_with_opts,

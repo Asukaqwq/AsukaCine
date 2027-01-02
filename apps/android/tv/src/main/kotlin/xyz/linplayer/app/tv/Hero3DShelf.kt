@@ -30,6 +30,8 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -163,28 +165,36 @@ fun Hero3DStage(
         targetStep = if (n >= 3) targetStep + delta else (targetStep + delta).coerceIn(0, n - 1)
     }
 
-    val animatedPos by animateFloatAsState(
+    val animatedPosState = animateFloatAsState(
         targetValue = targetStep.toFloat(),
         animationSpec = spring(dampingRatio = 0.84f, stiffness = 230f),
         label = "hero3dPos",
     )
-    val focusLift by animateFloatAsState(
+    val focusLiftState = animateFloatAsState(
         targetValue = if (isFocused) 1.035f else 1f,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = 320f),
         label = "hero3dLift",
     )
-    val focusCueAlpha by animateFloatAsState(
+    val focusCueAlphaState = animateFloatAsState(
         targetValue = if (isFocused) 1f else 0f,
         animationSpec = tween(220),
         label = "hero3dCue",
     )
 
     val stridePx = with(density) { (HeroCardW * 0.65f).toPx() }
-    val centerSlot = animatedPos.roundToInt()
+    val centerSlot by remember(animatedPosState) { derivedStateOf { animatedPosState.value.roundToInt() } }
     val visibleSlots = when {
         n == 1 -> 0..0
         n == 2 -> 0..1
         else -> (centerSlot - 2)..(centerSlot + 2)
+    }
+    val cardHighlightBrush = remember {
+        Brush.verticalGradient(
+            0f to Color(0x16FFFFFF),
+            0.08f to Color.Transparent,
+            0.78f to Color.Transparent,
+            1f to Color(0x4A000000),
+        )
     }
 
     Box(
@@ -195,59 +205,8 @@ fun Hero3DStage(
             .bringIntoViewRequester(whole)
             .background(TvC.bg),
     ) {
-        // 1. 全出血环境氛围剧照 + 四向无界影院融底遮罩（clipToBounds 防止微缩放溢出底边出现硬线）
-        Box(Modifier.fillMaxSize().clipToBounds()) {
-            items.forEachIndexed { i, it ->
-                val active = i == activeIdx
-                val bgAlpha by animateFloatAsState(
-                    targetValue = if (active) 1f else 0f,
-                    animationSpec = tween(560),
-                    label = "heroBgAlpha$i",
-                )
-                val bgScale by animateFloatAsState(
-                    targetValue = if (active) 1.02f else 1.07f,
-                    animationSpec = tween(720),
-                    label = "heroBgScale$i",
-                )
-                if (bgAlpha > 0.005f || active) {
-                    TvImage(
-                        url = app.itemImageUrl(it, "Backdrop", 960),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                alpha = bgAlpha
-                                scaleX = bgScale
-                                scaleY = bgScale
-                            },
-                    )
-                }
-            }
-
-            // 影院氛围压暗 + 四向渐溶至 TvC.bg，与下方页面底色零接缝融合
-            Box(Modifier.fillMaxSize().background(TvC.bg.copy(alpha = 0.44f)))
-            Box(
-                Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(
-                        0f to TvC.bg.copy(alpha = 0.76f),
-                        0.24f to Color.Transparent,
-                        0.52f to TvC.bg.copy(alpha = 0.36f),
-                        0.78f to TvC.bg.copy(alpha = 0.88f),
-                        0.93f to TvC.bg,
-                        1f to TvC.bg,
-                    )
-                )
-            )
-            Box(
-                Modifier.fillMaxSize().background(
-                    Brush.horizontalGradient(
-                        0f to TvC.bg.copy(alpha = 0.92f),
-                        0.18f to Color.Transparent,
-                        0.82f to Color.Transparent,
-                        1f to TvC.bg.copy(alpha = 0.92f),
-                    )
-                )
-            )
-        }
+        // 1. 全出血环境氛围剧照 + 四向无界影院融底遮罩（独立子组合 + 仅在图层阶段读取动画值）
+        HeroBackdropLayer(items = items, activeIdx = activeIdx, app = app)
 
         // 3. 中央 3D 弧形货架（承载主焦点与遥控器 ←/→/OK/长按/↑/↓ 交互）
         Surface(
@@ -300,17 +259,18 @@ fun Hero3DStage(
                     key(slot) {
                         val itemIndex = ((slot % n) + n) % n
                         val item = items[itemIndex]
-                        val distance = slot - animatedPos
-                        val pose = shelfPose(distance, stridePx)
-                        val centerWeight = (1f - abs(distance)).coerceIn(0f, 1f)
-                        val cardScale = pose.scale * (1f + (focusLift - 1f) * centerWeight)
-                        val isCenterCard = abs(distance) < 0.35f
+                        val isCenterCard = slot == centerSlot
+                        val z = 10f - abs(slot - centerSlot).toFloat()
 
                         Box(
                             Modifier
-                                .zIndex(pose.zIndex)
+                                .zIndex(z)
                                 .graphicsLayer {
-                                    // Compose cameraDistance 11.5f ≈ 1840 * density px，与 bp-motion-kit 景深一致
+                                    // 图层阶段读取动画 State，60fps 切卡零 Compose 重组
+                                    val distance = slot - animatedPosState.value
+                                    val pose = shelfPose(distance, stridePx)
+                                    val centerWeight = (1f - abs(distance)).coerceIn(0f, 1f)
+                                    val cardScale = pose.scale * (1f + (focusLiftState.value - 1f) * centerWeight)
                                     cameraDistance = 11.5f
                                     translationX = pose.translationX
                                     rotationY = pose.rotationY
@@ -320,7 +280,7 @@ fun Hero3DStage(
                                 }
                                 .size(HeroCardW, HeroCardH)
                                 .shadow(
-                                    elevation = (6f + 18f * centerWeight).dp,
+                                    elevation = 12.dp,
                                     shape = TvR.lg,
                                     ambientColor = Color.Black,
                                     spotColor = Color.Black,
@@ -338,27 +298,18 @@ fun Hero3DStage(
                                 ),
                         ) {
                             TvImage(app.itemImageUrl(item, "Backdrop", 960), Modifier.fillMaxSize())
-                            // 侧立邻居卡随角度渐入环境暗影，突出中央主剧照的舞台聚光感
-                            if (pose.eased > 0.02f) {
-                                Box(
-                                    Modifier
-                                        .fillMaxSize()
-                                        .background(Color.Black.copy(alpha = 0.34f * pose.eased))
-                                )
-                            }
-                            // 底部极细微高光过渡，增强剧照立体厚度
+                            // 侧立邻居卡随角度渐入环境暗影，在 graphicsLayer 阶段调节透明度零重组
                             Box(
                                 Modifier
                                     .fillMaxSize()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            0f to Color(0x16FFFFFF),
-                                            0.08f to Color.Transparent,
-                                            0.78f to Color.Transparent,
-                                            1f to Color(0x4A000000),
-                                        )
-                                    )
+                                    .graphicsLayer {
+                                        val pose = shelfPose(slot - animatedPosState.value, stridePx)
+                                        alpha = 0.34f * pose.eased
+                                    }
+                                    .background(Color.Black)
                             )
+                            // 底部极细微高光过渡，增强剧照立体厚度
+                            Box(Modifier.fillMaxSize().background(cardHighlightBrush))
                         }
                     }
                 }
@@ -440,15 +391,84 @@ fun Hero3DStage(
                         }
                     }
                 }
-                if (focusCueAlpha > 0.02f) {
-                    TvText(
-                        text = if (n > 1) "← → 切换 · 确认查看详情" else "确认查看详情",
-                        size = 11.sp,
-                        color = TvC.fg3.copy(alpha = 0.80f * focusCueAlpha),
-                        modifier = Modifier.align(Alignment.CenterEnd),
-                    )
-                }
+                HeroFocusCue(
+                    n = n,
+                    focusCueAlphaState = focusCueAlphaState,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
             }
         }
     }
+}
+
+@Composable
+private fun HeroBackdropLayer(
+    items: List<Item>,
+    activeIdx: Int,
+    app: xyz.linplayer.app.data.AppState,
+) {
+    val vScrim = remember {
+        Brush.verticalGradient(
+            0f to TvC.bg.copy(alpha = 0.76f),
+            0.24f to Color.Transparent,
+            0.52f to TvC.bg.copy(alpha = 0.36f),
+            0.78f to TvC.bg.copy(alpha = 0.88f),
+            0.93f to TvC.bg,
+            1f to TvC.bg,
+        )
+    }
+    val hScrim = remember {
+        Brush.horizontalGradient(
+            0f to TvC.bg.copy(alpha = 0.92f),
+            0.18f to Color.Transparent,
+            0.82f to Color.Transparent,
+            1f to TvC.bg.copy(alpha = 0.92f),
+        )
+    }
+    Box(Modifier.fillMaxSize().clipToBounds()) {
+        items.forEachIndexed { i, it ->
+            val active = i == activeIdx
+            val bgAlphaState = animateFloatAsState(
+                targetValue = if (active) 1f else 0f,
+                animationSpec = tween(560),
+                label = "heroBgAlpha$i",
+            )
+            val bgScaleState = animateFloatAsState(
+                targetValue = if (active) 1.02f else 1.07f,
+                animationSpec = tween(720),
+                label = "heroBgScale$i",
+            )
+            val showBg by remember(active, bgAlphaState) { derivedStateOf { active || bgAlphaState.value > 0.005f } }
+            if (showBg) {
+                TvImage(
+                    url = app.itemImageUrl(it, "Backdrop", 960),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = bgAlphaState.value
+                            val s = bgScaleState.value
+                            scaleX = s
+                            scaleY = s
+                        },
+                )
+            }
+        }
+        Box(Modifier.fillMaxSize().background(TvC.bg.copy(alpha = 0.44f)))
+        Box(Modifier.fillMaxSize().background(vScrim))
+        Box(Modifier.fillMaxSize().background(hScrim))
+    }
+}
+
+@Composable
+private fun HeroFocusCue(
+    n: Int,
+    focusCueAlphaState: State<Float>,
+    modifier: Modifier = Modifier,
+) {
+    TvText(
+        text = if (n > 1) "← → 切换 · 确认查看详情" else "确认查看详情",
+        size = 11.sp,
+        color = TvC.fg3,
+        modifier = modifier.graphicsLayer { alpha = 0.80f * focusCueAlphaState.value },
+    )
 }

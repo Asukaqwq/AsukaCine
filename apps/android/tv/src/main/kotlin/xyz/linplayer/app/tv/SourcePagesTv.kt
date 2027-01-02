@@ -103,7 +103,11 @@ fun SourceHomeTv(serverId: String, name: String) {
             RowTitle("继续观看")
             Spacer(Modifier.height(TvSp.x8))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(TvSp.x12)) {
-                items(cont.take(12)) { c ->
+                items(
+                    items = cont.take(12),
+                    key = { c -> "c:${c["ref"].obj()?.get("item").obj().str("id") ?: c.hashCode()}" },
+                    contentType = { "src-cont" },
+                ) { c ->
                     val r = c["ref"].obj() ?: return@items
                     val it = r["item"].obj() ?: return@items
                     SourcePoster(it, "src.cont.${it.str("id")}", r.str("episodeName")) {
@@ -118,7 +122,11 @@ fun SourceHomeTv(serverId: String, name: String) {
             RowTitle("分类")
             Spacer(Modifier.height(TvSp.x8))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(TvSp.x8)) {
-                items(cats) { c -> TvButton(c.str("name") ?: "", modifier = Modifier.memo("src.cat.${c.str("id")}")) { nav.push(TvRoute.SourceCategory(serverId, c.toString())) } }
+                items(
+                    items = cats,
+                    key = { c -> "cat:${c.str("id") ?: c.hashCode()}" },
+                    contentType = { "src-cat" },
+                ) { c -> TvButton(c.str("name") ?: "", modifier = Modifier.memo("src.cat.${c.str("id")}")) { nav.push(TvRoute.SourceCategory(serverId, c.toString())) } }
             }
         }
         val rec = x?.get("recommended").arr().mapNotNull { it.obj() }
@@ -126,7 +134,11 @@ fun SourceHomeTv(serverId: String, name: String) {
             RowTitle("推荐")
             Spacer(Modifier.height(TvSp.x8))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(TvSp.x12)) {
-                items(rec) { it -> SourcePoster(it, "src.rec.${it.str("id")}") { nav.push(TvRoute.SourceDetail(it.str("source") ?: serverId, it.str("id") ?: "")) } }
+                items(
+                    items = rec,
+                    key = { it -> "rec:${it.str("source") ?: serverId}:${it.str("id") ?: it.hashCode()}" },
+                    contentType = { "src-rec" },
+                ) { it -> SourcePoster(it, "src.rec.${it.str("id")}") { nav.push(TvRoute.SourceDetail(it.str("source") ?: serverId, it.str("id") ?: "")) } }
             }
         }
         if (h != null && cats.isEmpty() && rec.isEmpty() && cont.isEmpty()) item {
@@ -174,7 +186,11 @@ fun SourceCategoryTv(r: TvRoute.SourceCategory) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(TvSp.x6)) {
                     item { TvText(d.str("name") ?: "", tvType.meta, TvC.fg3, Modifier.width(56.dp)) }
-                    items(d["options"].arr().mapNotNull { it.obj() }) { o ->
+                    items(
+                        items = d["options"].arr().mapNotNull { it.obj() },
+                        key = { o -> "opt:$key:${o.str("value") ?: o.hashCode()}" },
+                        contentType = { "src-opt" },
+                    ) { o ->
                         val v = o.str("value") ?: ""
                         val cur = filters[key] ?: emptyList()
                         TvButton(o.str("name") ?: v, primary = if (v.isEmpty()) cur.isEmpty() else v in cur) {
@@ -185,7 +201,11 @@ fun SourceCategoryTv(r: TvRoute.SourceCategory) {
                 }
             }
         }
-        items(items) { it -> SourcePoster(it, "src.catitem.${it.str("id")}") { nav.push(TvRoute.SourceDetail(it.str("source") ?: r.serverId, it.str("id") ?: "")) } }
+        items(
+            items = items,
+            key = { it -> "ci:${it.str("source") ?: r.serverId}:${it.str("id") ?: it.hashCode()}" },
+            contentType = { "src-cat-item" },
+        ) { it -> SourcePoster(it, "src.catitem.${it.str("id")}") { nav.push(TvRoute.SourceDetail(it.str("source") ?: r.serverId, it.str("id") ?: "")) } }
         err?.let { e -> item(span = { GridItemSpan(maxLineSpan) }) { TvText(e, tvType.body, TvC.fg2) } }
         if (done && items.isEmpty() && err == null) item(span = { GridItemSpan(maxLineSpan) }) { TvText("这个分类下没有内容", tvType.body, TvC.fg2) }
     }
@@ -249,13 +269,22 @@ fun SourceDetailTv(r: TvRoute.SourceDetail) {
                     }
                 }
                 val lines = linesOf(x)
-                if (lines.size > 1) item {
+                if (lines.size > 1) item(key = "src-lines") {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(TvSp.x8)) {
-                        items(lines) { l -> TvButton("${l.str("name")} · ${l["episodes"].arr().size}", primary = l.str("id") == line) { line = l.str("id") ?: "" } }
+                        items(
+                            items = lines,
+                            key = { l -> "line:${l.str("id") ?: l.hashCode()}" },
+                            contentType = { "src-line" },
+                        ) { l -> TvButton("${l.str("name")} · ${l["episodes"].arr().size}", primary = l.str("id") == line) { line = l.str("id") ?: "" } }
                     }
                 }
                 val eps = episodesOf(x, line)
-                items(eps.chunked(6)) { row ->
+                val epRows = eps.chunked(6)
+                items(
+                    items = epRows,
+                    key = { row -> "eprow:$line:${row.first().str("id") ?: row.first().hashCode()}" },
+                    contentType = { "src-ep-row" },
+                ) { row ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(TvSp.x8)) {
                         row.forEach { ep -> TvButton(ep.str("name") ?: "", modifier = Modifier.weight(1f).memo("src.ep.${ep.str("id")}")) { play(x, line, ep, 0.0) } }
                         repeat(6 - row.size) { Spacer(Modifier.weight(1f)) }

@@ -349,47 +349,48 @@ pub(crate) fn register_asr_commands() {
     });
 
     lp_bus::register("prefs.setAsr", |_ctx, _seq, a| {
-        let mut c = lp_config::current();
-        let mut p = c.prefs_of();
-        let mut cur = p.asr_of();
+        let saved = lp_config::try_update_prefs(false, |_, p| {
+            let mut cur = p.asr_of();
 
-        if let Some(v) = a.get("enabled").and_then(Value::as_bool) {
-            cur.enabled = v;
-        }
-        if let Some(v) = a.get("default_model").and_then(Value::as_str) {
-            let m = lookup_model(v.trim()).map_err(|e| BusError::new(E_INVALID, e))?;
-            cur.default_model = m.key.to_string();
-        }
-        if let Some(v) = a.get("backend").and_then(Value::as_str) {
-            let b = v.trim().to_ascii_lowercase();
-            if b != "auto" && b != "cpu" && b != "gpu" {
-                return Err(BusError::new(E_INVALID, "推理后端仅支持 auto / cpu / gpu"));
+            if let Some(v) = a.get("enabled").and_then(Value::as_bool) {
+                cur.enabled = v;
             }
-            cur.backend = b;
-        }
-        if let Some(v) = a.get("language").and_then(Value::as_str) {
-            let l = v.trim().to_ascii_lowercase();
-            match l.as_str() {
-                "auto" | "ja" | "ko" | "en" | "zh" => cur.language = l,
-                _ => {
-                    return Err(BusError::new(
-                        E_INVALID,
-                        "源语种仅支持 auto / ja / ko / en / zh",
-                    ));
+            if let Some(v) = a.get("default_model").and_then(Value::as_str) {
+                let m = lookup_model(v.trim()).map_err(|e| BusError::new(E_INVALID, e))?;
+                cur.default_model = m.key.to_string();
+            }
+            if let Some(v) = a.get("backend").and_then(Value::as_str) {
+                let b = v.trim().to_ascii_lowercase();
+                if b != "auto" && b != "cpu" && b != "gpu" {
+                    return Err(BusError::new(E_INVALID, "推理后端仅支持 auto / cpu / gpu"));
+                }
+                cur.backend = b;
+            }
+            if let Some(v) = a.get("language").and_then(Value::as_str) {
+                let l = v.trim().to_ascii_lowercase();
+                match l.as_str() {
+                    "auto" | "ja" | "ko" | "en" | "zh" => cur.language = l,
+                    _ => {
+                        return Err(BusError::new(
+                            E_INVALID,
+                            "源语种仅支持 auto / ja / ko / en / zh",
+                        ));
+                    }
                 }
             }
-        }
-        if let Some(v) = a.get("auto_translate").and_then(Value::as_bool) {
-            cur.auto_translate = v;
-        }
-        if let Some(v) = a.get("mirror_base").and_then(Value::as_str) {
-            cur.mirror_base = v.trim().trim_end_matches('/').to_string();
-        }
+            if let Some(v) = a.get("auto_translate").and_then(Value::as_bool) {
+                cur.auto_translate = v;
+            }
+            if let Some(v) = a.get("mirror_base").and_then(Value::as_str) {
+                cur.mirror_base = v.trim().trim_end_matches('/').to_string();
+            }
 
-        let clamped = cur.clamped();
-        p.asr = Some(clamped);
-        crate::save_prefs(&mut c, p.clone())?;
-        Ok(serde_json::to_value(asr_settings_snapshot(&p)).unwrap())
+            let clamped = cur.clamped();
+            p.asr = Some(clamped);
+            Ok(p.clone())
+        })
+        .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))??;
+        Ok(serde_json::to_value(asr_settings_snapshot(&saved)).unwrap())
     });
 
     lp_bus::register("prefs.probeAsrHardware", |_ctx, _seq, _a| {

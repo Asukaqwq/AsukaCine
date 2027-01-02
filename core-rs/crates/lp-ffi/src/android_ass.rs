@@ -282,16 +282,22 @@ unsafe fn blend_image(
             let src_row = img.bitmap.add((src_off_y + y) * src_stride + src_off_x);
             let dst_row = dst.add((y0 as usize + y) * dst_stride + (x0 as usize) * 4);
             for x in 0..(w as usize) {
-                let k = (*src_row.add(x) as u32) * opacity / 255;
+                // 精确整除 255：对任意 0 <= v <= 65025，((v + 1 + (v >> 8)) >> 8) 严格等价于 v / 255
+                let k_num = (*src_row.add(x) as u32) * opacity;
+                let k = (k_num + 1 + (k_num >> 8)) >> 8;
                 if k == 0 {
                     continue;
                 }
                 let px = dst_row.add(x * 4);
                 let inv = 255 - k;
-                *px = ((k * r + inv * (*px as u32)) / 255) as u8;
-                *px.add(1) = ((k * g + inv * (*px.add(1) as u32)) / 255) as u8;
-                *px.add(2) = ((k * b + inv * (*px.add(2) as u32)) / 255) as u8;
-                *px.add(3) = ((k * 255 + inv * (*px.add(3) as u32)) / 255) as u8;
+                let r_num = k * r + inv * (*px as u32);
+                let g_num = k * g + inv * (*px.add(1) as u32);
+                let b_num = k * b + inv * (*px.add(2) as u32);
+                let a_num = k * 255 + inv * (*px.add(3) as u32);
+                *px = ((r_num + 1 + (r_num >> 8)) >> 8) as u8;
+                *px.add(1) = ((g_num + 1 + (g_num >> 8)) >> 8) as u8;
+                *px.add(2) = ((b_num + 1 + (b_num >> 8)) >> 8) as u8;
+                *px.add(3) = ((a_num + 1 + (a_num >> 8)) >> 8) as u8;
             }
         }
     }

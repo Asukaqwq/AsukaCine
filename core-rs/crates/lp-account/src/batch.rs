@@ -124,7 +124,6 @@ pub(crate) fn register_batch_commands(client: EmbyLiteClient) {
             for (idx, line) in lines.iter().enumerate() {
                 match client.login(&line.url, &username, &password, &device_id) {
                     Ok((_, res)) => {
-                        let mut c = lp_config::current();
                         let probed = client.probe_name(&line.url);
                         let name = if !probed.is_empty() {
                             probed
@@ -152,9 +151,11 @@ pub(crate) fn register_batch_commands(client: EmbyLiteClient) {
                             active_line: idx,
                             ..Account::default()
                         };
-                        c.upsert(acc);
-                        merge_danmaku_lines(&mut c, b);
-                        crate::commit(&c)?;
+                        crate::update_and_sync(|c| {
+                            c.upsert(acc);
+                            merge_danmaku_lines(c, b);
+                            Ok(())
+                        })?;
                         added = res.server;
                         break;
                     }

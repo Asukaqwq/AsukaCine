@@ -18,6 +18,7 @@ import xyz.linplayer.app.data.AppState
 import xyz.linplayer.app.data.ToastKind
 import xyz.linplayer.app.data.arr
 import xyz.linplayer.app.data.bool
+import xyz.linplayer.app.data.cachedBlock
 import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
@@ -211,8 +212,9 @@ suspend fun startDanmakuFor(app: AppState, itemId: String) {
 }
 
 suspend fun loadDanmakuFor(app: AppState, itemId: String, loud: Boolean = false) {
-    val d = runCatching { app.call("emby.itemDetail", args("item_id" to itemId)) }
-        .getOrNull().obj() ?: return
+    val d = runCatching {
+        app.cachedBlock("detail_v1:$itemId", 300_000L, "emby.itemDetail", args("item_id" to itemId)).valueOrNull
+    }.getOrNull().obj() ?: return
     val title = d.str("series_name") ?: d.str("name") ?: return
     val input = buildMap<String, JsonElement> {
         put("title", JsonPrimitive(title))
@@ -236,8 +238,11 @@ suspend fun loadDanmakuFor(app: AppState, itemId: String, loud: Boolean = false)
         if (loud) app.toast("这一集没匹配到弹幕,可以手动搜一下")
         return
     }
+    // 万条级弹幕 JSON 序列化与灌库移出主线程，避免起播或开弹幕时主线程卡顿
     runCatching {
-        app.call("player.danmakuSet", JsonObject(mapOf("items" to items)))
+        withContext(Dispatchers.Default) {
+            app.call("player.danmakuSet", JsonObject(mapOf("items" to items)))
+        }
     }.onFailure { app.report(it); return }
     DanmakuStyle.reloadLayout(app)
     if (loud) app.toast("挂上 " + (items as? JsonArray)?.size + " 条弹幕", ToastKind.Ok)

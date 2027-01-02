@@ -1153,7 +1153,7 @@ export component SettingsPage inherits Rectangle {
                 }
             }
 
-            SmoothScroll {
+            settings-scroll := SmoothScroll {
                 vertical-stretch: 1;
                 width: 100%;
                 content-width: self.width;
@@ -3594,28 +3594,42 @@ export component SettingsPage inherits Rectangle {
                                     }
                                 }
 
-                                VerticalLayout {
-                                    spacing: 6px;
-                                    for h in root.watch-history: Rectangle {
+                                if root.watch-history.length > 0: hist-box := Rectangle {
+                                    property <int> first-vis: max(0, floor((settings-scroll.vis-top - 160px) / 54px) - 8);
+                                    property <int> last-vis: ceil((settings-scroll.vis-bottom) / 54px) + 8;
+                                    height: root.watch-history.length * 54px;
+                                    background: transparent;
+
+                                    for h[idx] in root.watch-history: Rectangle {
+                                        property <bool> in-window: idx >= hist-box.first-vis && idx <= hist-box.last-vis;
+                                        x: 0px;
+                                        y: idx * 54px;
+                                        width: parent.width;
                                         height: 48px;
-                                        border-radius: 8px;
-                                        background: Theme.surface;
-                                        border-width: 1px;
-                                        border-color: Theme.border-subtle;
-                                        HorizontalLayout {
-                                            padding-left: 12px;
-                                            padding-right: 10px;
-                                            spacing: 10px;
-                                            VerticalLayout {
-                                                horizontal-stretch: 1;
-                                                alignment: center;
-                                                spacing: 2px;
-                                                Text { text: h.title; color: Theme.text; font-size: 13.5px; font-weight: 600; overflow: elide; }
-                                                Text { text: h.server-name + " · " + h.progress-text; color: Theme.text-muted; font-size: 12px; overflow: elide; }
-                                            }
-                                            VerticalLayout {
-                                                alignment: center;
-                                                SettingActionBtn { label: "删除"; danger: true; btn-height: 28px; clicked => { root.delete-watch-history(h.id); } }
+                                        background: transparent;
+
+                                        if in-window: Rectangle {
+                                            width: 100%;
+                                            height: 100%;
+                                            border-radius: 8px;
+                                            background: Theme.surface;
+                                            border-width: 1px;
+                                            border-color: Theme.border-subtle;
+                                            HorizontalLayout {
+                                                padding-left: 12px;
+                                                padding-right: 10px;
+                                                spacing: 10px;
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    alignment: center;
+                                                    spacing: 2px;
+                                                    Text { text: h.title; color: Theme.text; font-size: 13.5px; font-weight: 600; overflow: elide; }
+                                                    Text { text: h.server-name + " · " + h.progress-text; color: Theme.text-muted; font-size: 12px; overflow: elide; }
+                                                }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    SettingActionBtn { label: "删除"; danger: true; btn-height: 28px; clicked => { root.delete-watch-history(h.id); } }
+                                                }
                                             }
                                         }
                                     }

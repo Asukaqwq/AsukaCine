@@ -821,6 +821,9 @@ fun AggregatePage(nav: NavController) {
                 // ── 展开态：某台服务器的全部继续观看（2–4 列网格，支持多选批量移除） ──
                 expandedResume != null -> {
                     val g = expandedResume!!
+                    val expResumeRows = remember(expandedResumeItems, resumeGridCols) {
+                        expandedResumeItems.chunked(resumeGridCols)
+                    }
                     LazyColumn(
                         Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = hPad, end = hPad, top = Sp.x8, bottom = expandedBottomPad),
@@ -834,7 +837,7 @@ fun AggregatePage(nav: NavController) {
                             }
                         } else {
                             items(
-                                items = expandedResumeItems.chunked(resumeGridCols),
+                                items = expResumeRows,
                                 key = { row -> "exp-res-row:${g.serverId}:${row.first().id}" },
                                 contentType = { "exp-res-row" },
                             ) { row ->
@@ -881,6 +884,9 @@ fun AggregatePage(nav: NavController) {
                 // ── 展开态：某台服务器的全部收藏（3–7 列海报网格） ──
                 expandedFav != null -> {
                     val fg = expandedFav!!
+                    val expFavRows = remember(fg.items, posterGridCols) {
+                        fg.items.chunked(posterGridCols)
+                    }
                     LazyColumn(
                         Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = hPad, end = hPad, top = Sp.x8, bottom = bottomPad),
@@ -892,7 +898,7 @@ fun AggregatePage(nav: NavController) {
                             }
                         } else {
                             items(
-                                items = fg.items.chunked(posterGridCols),
+                                items = expFavRows,
                                 key = { row -> "exp-fav-row:${fg.serverId}:${row.first().id}" },
                                 contentType = { "exp-fav-row" },
                             ) { row ->
@@ -931,7 +937,8 @@ fun AggregatePage(nav: NavController) {
                 // ── 展开态：夸克/网盘源的全部继续观看（支持多选批量删除） ──
                 expandedSourceHistServer != null -> {
                     val (sid, sname) = expandedSourceHistServer!!
-                    val listForSrv = sourceHistory.filter { it.serverId == sid }
+                    val listForSrv = remember(sourceHistory, sid) { sourceHistory.filter { it.serverId == sid } }
+                    val srcHistRows = remember(listForSrv, resumeGridCols) { listForSrv.chunked(resumeGridCols) }
                     LazyColumn(
                         Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = hPad, end = hPad, top = Sp.x8, bottom = expandedBottomPad),
@@ -943,7 +950,7 @@ fun AggregatePage(nav: NavController) {
                             }
                         } else {
                             items(
-                                items = listForSrv.chunked(resumeGridCols),
+                                items = srcHistRows,
                                 key = { row -> "exp-src-row:${sid}:${row.first().fileId}" },
                                 contentType = { "exp-src-row" },
                             ) { row ->

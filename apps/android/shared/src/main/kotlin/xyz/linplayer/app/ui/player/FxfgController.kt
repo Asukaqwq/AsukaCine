@@ -57,6 +57,13 @@ object FxfgController {
     @Volatile private var captureReader: ImageReader? = null
     @Volatile private var captureThread: HandlerThread? = null
     @Volatile private var currentKey: String = ""
+    @Volatile private var isActiveFlag = false
+    @Volatile private var nativeInitialized = false
+
+    private inline fun onMain(crossinline block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block()
+        else mainHandler.post { block() }
+    }
 
     // 最新可见 Surface 与尺寸，供异步 init 完成提交前校验（防止转屏途中提交过期 ImageReader）
     @Volatile private var latestSurface: Surface? = null
@@ -93,28 +100,34 @@ object FxfgController {
 
     fun setBypass(bypass: Boolean) {
         desiredBypass = bypass
-        if (!isSupported || !active.value) return
-        synchronized(nativeLock) {
-            if (lastBypass == bypass) return
-            lastBypass = bypass
-            runCatching { FxfgNativeHost.setBypass(bypass) }
+        if (!isSupported || !isActiveFlag) return
+        worker.execute {
+            if (!isActiveFlag) return@execute
+            synchronized(nativeLock) {
+                if (!nativeInitialized || lastBypass == desiredBypass) return@execute
+                val target = desiredBypass
+                lastBypass = target
+                runCatching { FxfgNativeHost.setBypass(target) }
+            }
         }
     }
 
     fun updateStats() {
-        if (!isSupported || !active.value) return
+        if (!isSupported || !isActiveFlag) return
         runCatching {
             val now = System.nanoTime()
             val gen = FxfgNativeHost.getGeneratedFrameCount()
             val posted = FxfgNativeHost.getPostedFrameCount()
             val unique = FxfgNativeHost.getUniqueCaptureCount()
+            var nextPostedFps: Double? = null
+            var nextInputFps: Double? = null
             if (lastStatAtNs > 0L && now > lastStatAtNs) {
                 val dt = (now - lastStatAtNs) / 1_000_000_000.0
                 if (dt >= 0.25) {
                     val dp = (posted - lastPostedCount).coerceAtLeast(0L)
                     val du = (unique - lastUniqueCount).coerceAtLeast(0L)
-                    postedFps.value = dp / dt
-                    inputFps.value = du / dt
+                    nextPostedFps = dp / dt
+                    nextInputFps = du / dt
                     lastStatAtNs = now
                     lastPostedCount = posted
                     lastUniqueCount = unique
@@ -124,9 +137,15 @@ object FxfgController {
                 lastPostedCount = posted
                 lastUniqueCount = unique
             }
-            generatedCount.value = gen
-            flowMs.value = FxfgNativeHost.getGpuFlowMs()
-            fusionMs.value = FxfgNativeHost.getGpuFusionMs()
+            val flow = FxfgNativeHost.getGpuFlowMs()
+            val fusion = FxfgNativeHost.getGpuFusionMs()
+            onMain {
+                if (nextPostedFps != null) postedFps.value = nextPostedFps
+                if (nextInputFps != null) inputFps.value = nextInputFps
+                generatedCount.value = gen
+                flowMs.value = flow
+                fusionMs.value = fusion
+            }
         }
     }
 
@@ -185,11 +204,15 @@ object FxfgController {
         val periodNs = if (displayHz > 1f) (1_000_000_000.0 / displayHz).roundToLong() else 0L
 
         // 同时对 active 与 starting 去重，避免旋转/重组期间重复取消正在初始化的 Vulkan 上下文
-        if ((active.value || starting.value) && key == currentKey) {
-            if (active.value) {
-                resolvedMult.value = multiplier
-                synchronized(nativeLock) {
-                    applyOutputParamsLocked(displaySurface, surfaceHash, displayW, displayH, periodNs, bypass)
+        if ((isActiveFlag || starting.value) && key == currentKey) {
+            if (isActiveFlag) {
+                onMain { resolvedMult.value = multiplier }
+                worker.execute {
+                    synchronized(nativeLock) {
+                        if (nativeInitialized) {
+                            applyOutputParamsLocked(displaySurface, surfaceHash, displayW, displayH, periodNs, desiredBypass)
+                        }
+                    }
                 }
             }
             return
@@ -197,8 +220,10 @@ object FxfgController {
 
         // 先让 mpv 保持在可见 Surface 上，等离屏捕获与 Vulkan 就绪后再热切，避免短暂黑屏或丢旋转
         val myToken = ++token
-        starting.value = true
-        lastError.value = null
+        onMain {
+            starting.value = true
+            lastError.value = null
+        }
         currentKey = key
         val appCtx = context.applicationContext
         worker.execute {
@@ -226,9 +251,7 @@ object FxfgController {
                     if (myToken != token) {
                         closeReaderAndThread(oldReader, oldThread)
                     } else {
-                        active.value = false
-                        starting.value = false
-                        lastError.value = msg
+                        isActiveFlag = false
                         currentKey = ""
                         if (displaySurface.isValid && latestSurface === displaySurface) {
                             core.switchSurface(displaySurface, displayW, displayH)
@@ -237,7 +260,14 @@ object FxfgController {
                         notify = true
                     }
                 }
-                if (notify) mainHandler.post { onFallbackDirect(msg) }
+                if (notify) {
+                    onMain {
+                        active.value = false
+                        starting.value = false
+                        lastError.value = msg
+                        onFallbackDirect(msg)
+                    }
+                }
             }
 
             val thread = HandlerThread("lp-fxfg-capture").apply { start() }
@@ -296,7 +326,9 @@ object FxfgController {
                 return@execute
             }
 
-            val rc = synchronized(nativeLock) {
+            // 耗时的 Vulkan 管线编译放在 nativeLock 之外执行（worker 单线程已保证不会并发 initContext），
+            // 防止退场/转屏时主线程 detachSync/stopAndAttachDirect 阻塞 ANR。
+            synchronized(nativeLock) {
                 if (myToken != token) {
                     stopCaptureListenerLocked(reader)
                     closeReaderAndThread(reader, thread)
@@ -305,17 +337,22 @@ object FxfgController {
                 }
                 captureReader = reader
                 captureThread = thread
-                runCatching {
-                    FxfgNativeHost.initContext(
-                        cw,
-                        ch,
-                        multiplier,
-                        halfFlow,
-                        performance,
-                        wideMotion,
-                        true,
-                    )
-                }.getOrDefault(-41)
+            }
+            val rc = runCatching {
+                FxfgNativeHost.initContext(
+                    cw,
+                    ch,
+                    multiplier,
+                    halfFlow,
+                    performance,
+                    wideMotion,
+                    true,
+                )
+            }.getOrDefault(-41)
+            if (rc == OK) {
+                synchronized(nativeLock) {
+                    nativeInitialized = true
+                }
             }
 
             if (rc != OK) {
@@ -342,6 +379,7 @@ object FxfgController {
                 curCh != ch
             if (staleTarget) {
                 Log.i(TAG, "FXFG 目标已变更，丢弃过期初始化 ${cw}x$ch -> ${curCw}x$curCh")
+                var resetUi = false
                 synchronized(nativeLock) {
                     stopCaptureListenerLocked(reader)
                     destroyNativeLocked()
@@ -350,9 +388,15 @@ object FxfgController {
                         captureThread = null
                     }
                     if (myToken == token) {
+                        isActiveFlag = false
+                        currentKey = ""
+                        resetUi = true
+                    }
+                }
+                if (resetUi) {
+                    onMain {
                         active.value = false
                         starting.value = false
-                        currentKey = ""
                     }
                 }
                 closeReaderAndThread(reader, thread)
@@ -390,11 +434,18 @@ object FxfgController {
                             periodNs,
                             desiredBypass,
                         )
+                        isActiveFlag = true
+                        lastStatAtNs = 0L
+                    }
+                }
+            }
+            if (!cancelled && swRc == 0) {
+                onMain {
+                    if (myToken == token) {
                         active.value = true
                         starting.value = false
                         resolvedMult.value = multiplier
                         lastError.value = null
-                        lastStatAtNs = 0L
                         postedFps.value = 0.0
                         inputFps.value = 0.0
                     }
@@ -419,8 +470,8 @@ object FxfgController {
     fun cancelPending() {
         token++
         captureSessionId++
-        starting.value = false
         currentKey = ""
+        onMain { starting.value = false }
     }
 
     /** 停掉 FXFG 并把 mpv 热切回可见 SurfaceView。 */
@@ -428,15 +479,18 @@ object FxfgController {
         token++
         captureSessionId++
         currentKey = ""
-        active.value = false
-        starting.value = false
-        resolvedMult.value = 0
+        isActiveFlag = false
+        onMain {
+            active.value = false
+            starting.value = false
+            resolvedMult.value = 0
+        }
         synchronized(nativeLock) {
             stopCaptureListenerLocked(captureReader)
-            // 必须先销毁 FXFG 并释放输出 Surface 上的 Vulkan Swapchain，
-            // 再让 mpv 接管 displaySurface 创建 EGLSurface；否则 Android BufferQueue
-            // 单生产者限制会导致 Could not create EGL surface，切回后只剩声音画面卡住。
-            destroyNativeLocked()
+            // 仅在 Vulkan 已接管输出 Surface 时才同步销毁；若仍在后台 initContext，由 worker 感知 token 失效自行回收，避免主线程 ANR
+            if (nativeInitialized) {
+                destroyNativeLocked()
+            }
             if (displaySurface != null && displaySurface.isValid && displayW > 0 && displayH > 0) {
                 core.switchSurface(displaySurface, displayW, displayH)
             } else {
@@ -455,13 +509,18 @@ object FxfgController {
         token++
         captureSessionId++
         currentKey = ""
-        active.value = false
-        starting.value = false
-        resolvedMult.value = 0
+        isActiveFlag = false
+        onMain {
+            active.value = false
+            starting.value = false
+            resolvedMult.value = 0
+        }
         synchronized(nativeLock) {
             stopCaptureListenerLocked(captureReader)
             core.setSurface(null, 0, 0)
-            destroyNativeLocked()
+            if (nativeInitialized) {
+                destroyNativeLocked()
+            }
             val r = captureReader
             val t = captureThread
             captureReader = null
@@ -505,6 +564,7 @@ object FxfgController {
 
     /** 严格按顺序销毁：先 destroyContext() 停并 join 渲染线程，再释放输出 Surface 与缓存状态。 */
     private fun destroyNativeLocked() {
+        nativeInitialized = false
         lastOutputSurfaceHash = 0
         lastOutputW = 0
         lastOutputH = 0

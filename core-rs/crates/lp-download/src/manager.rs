@@ -2,11 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::RANGE;
 use serde::{Deserialize, Serialize};
@@ -271,12 +271,32 @@ fn build_segments(it: &mut Item, threads: i32) {
 }
 
 fn assemble(it: &Item) -> Result<(), String> {
+    if it.segments.is_empty() {
+        return Err("无可合并分片".into());
+    }
     let _ = fs::remove_file(&it.file_path);
+    // 单分段下载直接原子 rename，避免 4GB 视频无谓整文件重拷
+    if it.segments.len() == 1 {
+        let part0 = it.part_path(0);
+        if !Path::new(&part0).is_file() {
+            return Err(format!("分片缺失: {part0}"));
+        }
+        if fs::rename(&part0, &it.file_path).is_ok() {
+            return Ok(());
+        }
+    }
     let mut out = fs::File::create(&it.file_path).map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; 1024 * 1024];
     for i in 0..it.segments.len() {
         let part = it.part_path(i);
-        if let Ok(mut f) = fs::File::open(&part) {
-            io::copy(&mut f, &mut out).map_err(|e| e.to_string())?;
+        let mut f = fs::File::open(&part)
+            .map_err(|e| format!("分片 #{i} 缺失或无法打开({part}): {e}"))?;
+        loop {
+            let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
         }
     }
     out.flush().map_err(|e| e.to_string())?;
@@ -381,29 +401,44 @@ impl Manager {
         None
     }
 
-    pub fn enqueue(self: &Arc<Self>, mut it: Item) -> String {
-        let id = {
+    pub fn enqueue(self: &Arc<Self>, it: Item) -> String {
+        self.enqueue_batch(vec![it])
+            .into_iter()
+            .next()
+            .unwrap_or_default()
+    }
+
+    pub fn enqueue_batch(self: &Arc<Self>, items: Vec<Item>) -> Vec<String> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let ids = {
             let mut g = self.st.lock().unwrap_or_else(|e| e.into_inner());
-            if it.id.is_empty() {
-                it.id = base36_id();
+            let mut ids = Vec::with_capacity(items.len());
+            let base_ts = now_millis();
+            for (idx, mut it) in items.into_iter().enumerate() {
+                if it.id.is_empty() {
+                    it.id = base36_id();
+                }
+                it.added_at = base_ts + idx as i64;
+                it.status = Status::Queued;
+                if it.container.is_empty() {
+                    it.container = "mkv".into();
+                }
+                it.file_path = g
+                    .dir
+                    .join(format!("{}.{}", safe_name(&file_base(&it)), it.container))
+                    .to_string_lossy()
+                    .to_string();
+                let id = it.id.clone();
+                g.items.insert(id.clone(), it);
+                ids.push(id);
             }
-            it.added_at = now_millis();
-            it.status = Status::Queued;
-            if it.container.is_empty() {
-                it.container = "mkv".into();
-            }
-            it.file_path = g
-                .dir
-                .join(format!("{}.{}", safe_name(&file_base(&it)), it.container))
-                .to_string_lossy()
-                .to_string();
-            let id = it.id.clone();
-            g.items.insert(id.clone(), it);
-            id
+            ids
         };
         self.persist();
         self.process_queue();
-        id
+        ids
     }
 
     pub fn pause(&self, id: &str) {
@@ -819,21 +854,68 @@ impl Manager {
             );
         }
 
-        let mut file = match OpenOptions::new().create(true).append(true).open(part) {
-            Ok(f) => f,
+        let part_open = PathBuf::from(part);
+        let file = match tokio::task::spawn_blocking(move || {
+            OpenOptions::new().create(true).append(true).open(part_open)
+        })
+        .await
+        {
+            Ok(Ok(f)) => Arc::new(Mutex::new(f)),
+            Ok(Err(e)) => return (0, Some(SegErr::perm(e.to_string()))),
             Err(e) => return (0, Some(SegErr::perm(e.to_string()))),
         };
+
+        const FLUSH_BYTES: usize = 256 * 1024;
+        const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+        async fn flush_chunk_buf(
+            file: &Arc<Mutex<fs::File>>,
+            buf: &mut Vec<u8>,
+        ) -> Result<(), String> {
+            if buf.is_empty() {
+                return Ok(());
+            }
+            let to_write = std::mem::replace(buf, Vec::with_capacity(FLUSH_BYTES * 2));
+            let f = Arc::clone(file);
+            tokio::task::spawn_blocking(move || {
+                let mut g = f.lock().unwrap_or_else(|e| e.into_inner());
+                g.write_all(&to_write).map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
 
         let mut resp = resp;
         let mut downloaded = existing;
         let mut wrote = 0i64;
+        let mut write_buf = Vec::with_capacity(FLUSH_BYTES * 2);
+        let mut last_progress_at = Instant::now();
+        let mut last_reported = downloaded;
         loop {
             if seg.end >= 0 && downloaded >= seg.length() {
+                if let Err(e) = flush_chunk_buf(&file, &mut write_buf).await {
+                    return (wrote, Some(SegErr::perm(e)));
+                }
+                if downloaded != last_reported {
+                    self.update_downloaded(id, index, downloaded);
+                }
                 return (wrote, None);
             }
             let chunk_res = tokio::select! {
-                _ = wait_true(&mut cancel_rx) => return (wrote, Some(SegErr::perm("已暂停"))),
-                _ = wait_true(&mut seg_rx) => return (wrote, Some(SegErr::perm("已取消"))),
+                _ = wait_true(&mut cancel_rx) => {
+                    let _ = flush_chunk_buf(&file, &mut write_buf).await;
+                    if downloaded != last_reported {
+                        self.update_downloaded(id, index, downloaded);
+                    }
+                    return (wrote, Some(SegErr::perm("已暂停")));
+                }
+                _ = wait_true(&mut seg_rx) => {
+                    let _ = flush_chunk_buf(&file, &mut write_buf).await;
+                    if downloaded != last_reported {
+                        self.update_downloaded(id, index, downloaded);
+                    }
+                    return (wrote, Some(SegErr::perm("已取消")));
+                }
                 c = resp.chunk() => c,
             };
             match chunk_res {
@@ -842,25 +924,52 @@ impl Manager {
                         let slice: &[u8] = if seg.end >= 0 {
                             let remain = (seg.length() - downloaded).max(0) as usize;
                             if remain == 0 {
+                                if let Err(e) = flush_chunk_buf(&file, &mut write_buf).await {
+                                    return (wrote, Some(SegErr::perm(e)));
+                                }
+                                if downloaded != last_reported {
+                                    self.update_downloaded(id, index, downloaded);
+                                }
                                 return (wrote, None);
                             }
                             &chunk[..chunk.len().min(remain)]
                         } else {
                             &chunk
                         };
-                        if let Err(e) = file.write_all(slice) {
-                            return (wrote, Some(SegErr::perm(e.to_string())));
-                        }
+                        write_buf.extend_from_slice(slice);
                         let n = slice.len() as i64;
                         downloaded += n;
                         wrote += n;
-                        self.update_downloaded(id, index, downloaded);
+                        if write_buf.len() >= FLUSH_BYTES {
+                            if let Err(e) = flush_chunk_buf(&file, &mut write_buf).await {
+                                return (wrote, Some(SegErr::perm(e)));
+                            }
+                        }
+                        if downloaded - last_reported >= FLUSH_BYTES as i64
+                            || last_progress_at.elapsed() >= PROGRESS_INTERVAL
+                        {
+                            self.update_downloaded(id, index, downloaded);
+                            last_reported = downloaded;
+                            last_progress_at = Instant::now();
+                        }
                         if seg.end >= 0 && downloaded >= seg.length() {
+                            if let Err(e) = flush_chunk_buf(&file, &mut write_buf).await {
+                                return (wrote, Some(SegErr::perm(e)));
+                            }
+                            if downloaded != last_reported {
+                                self.update_downloaded(id, index, downloaded);
+                            }
                             return (wrote, None);
                         }
                     }
                 }
                 Ok(None) => {
+                    if let Err(e) = flush_chunk_buf(&file, &mut write_buf).await {
+                        return (wrote, Some(SegErr::perm(e)));
+                    }
+                    if downloaded != last_reported {
+                        self.update_downloaded(id, index, downloaded);
+                    }
                     if seg.end >= 0 && downloaded < seg.length() {
                         return (
                             wrote,
@@ -873,6 +982,10 @@ impl Manager {
                     return (wrote, None);
                 }
                 Err(e) => {
+                    let _ = flush_chunk_buf(&file, &mut write_buf).await;
+                    if downloaded != last_reported {
+                        self.update_downloaded(id, index, downloaded);
+                    }
                     if e.is_timeout() {
                         return (wrote, Some(SegErr::retry("连接超时")));
                     }
@@ -930,4 +1043,64 @@ async fn probe_url(url: &str, mut cancel_rx: watch::Receiver<bool>) -> (i64, boo
         .map(|s| s.to_ascii_lowercase().contains("bytes"))
         .unwrap_or(false);
     (total, supports)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_item(file_path: String, segs: usize) -> Item {
+        Item {
+            id: "dl1".into(),
+            item_id: "item1".into(),
+            media_source_id: None,
+            type_: "Movie".into(),
+            title: "T".into(),
+            series_id: None,
+            series_name: None,
+            season_number: None,
+            episode_number: None,
+            poster_url: None,
+            container: "mkv".into(),
+            url: String::new(),
+            file_path,
+            total_bytes: 0,
+            status: Status::Downloading,
+            error: None,
+            added_at: 0,
+            supports_range: true,
+            segments: (0..segs)
+                .map(|i| Segment {
+                    start: i as i64 * 4,
+                    end: i as i64 * 4 + 3,
+                    downloaded: 4,
+                })
+                .collect(),
+            received_bytes: 0,
+            progress: 0.0,
+        }
+    }
+
+    #[test]
+    fn assemble_rejects_missing_part_and_fast_renames_single_segment() {
+        let dir = std::env::temp_dir().join(format!("lp_dl_asm_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1) 缺 .part1 必须返回 Err，绝不静默产出损坏文件
+        let target_missing = dir.join("missing.mkv");
+        let it_missing = dummy_item(target_missing.to_string_lossy().to_string(), 2);
+        fs::write(it_missing.part_path(0), b"aaaa").unwrap();
+        assert!(assemble(&it_missing).is_err());
+
+        // 2) 单分段应通过 rename 快速合并且删除原 .part0
+        let target_single = dir.join("single.mkv");
+        let it_single = dummy_item(target_single.to_string_lossy().to_string(), 1);
+        fs::write(it_single.part_path(0), b"hello-world").unwrap();
+        assemble(&it_single).unwrap();
+        assert_eq!(fs::read(&target_single).unwrap(), b"hello-world");
+        assert!(!Path::new(&it_single.part_path(0)).exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

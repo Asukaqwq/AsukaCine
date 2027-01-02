@@ -149,13 +149,16 @@ fn persist_rotated_quark(srv: &mut Server) {
         }
         srv.extra.insert(k, v);
     }
-    let mut c = lp_config::current();
-    if let Some(acc) = c.find_mut(&srv.id) {
-        if let Ok(val) = serde_json::to_value(&*srv) {
+    if let Ok(val) = serde_json::to_value(&*srv) {
+        let srv_id = srv.id.clone();
+        if let Err(e) = lp_config::try_update(false, |c| {
+            let Some(acc) = c.find_mut(&srv_id) else {
+                return Err(());
+            };
             acc.set_rest_value("source", val);
-            if let Err(e) = c.save() {
-                lp_bus::logf("warn", &format!("轮换凭据落盘失败(重启后可能要重新授权): {e}"));
-            }
+            Ok(())
+        }) {
+            lp_bus::logf("warn", &format!("轮换凭据落盘失败(重启后可能要重新授权): {e}"));
         }
     }
 }
@@ -240,7 +243,6 @@ fn do_login(a: &Args) -> Result<Value, BusError> {
     };
     check_res.map_err(classify_err)?;
 
-    let mut c = lp_config::current();
     let mut acc = Account {
         server: srv.id.clone(),
         user_name: if username.is_empty() {
@@ -257,8 +259,7 @@ fn do_login(a: &Args) -> Result<Value, BusError> {
     }
     let disp = acc.display_name();
     let uname = acc.user_name.clone();
-    c.upsert(acc);
-    c.save()
+    lp_config::update(|c| c.upsert(acc))
         .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
     if kind == KIND_QUARK {
         persist_rotated_quark(&mut srv);

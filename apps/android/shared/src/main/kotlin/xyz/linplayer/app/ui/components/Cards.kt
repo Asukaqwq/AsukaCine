@@ -98,10 +98,10 @@ fun NetImage(
     val successState = state as? AsyncImagePainter.State.Success
     val ready = successState != null
     val fromMemCache = successState?.result?.dataSource == coil3.decode.DataSource.MEMORY_CACHE
-    val animAlpha = animateFloatAsState(
+    // 命中内存缓存时跳过 animateFloatAsState 状态机与协程创建，滑屏复用零动画分配
+    val animAlpha = if (fromMemCache) null else animateFloatAsState(
         if (ready) 1f else 0f,
-        if (fromMemCache) androidx.compose.animation.core.snap()
-        else androidx.compose.animation.core.tween(T.T5, easing = LpEasing.standard),
+        androidx.compose.animation.core.tween(T.T5, easing = LpEasing.standard),
         label = "imgIn",
     )
     Box(m.clip(RoundedCornerShape(corner)).then(sizeResolver)) {
@@ -121,7 +121,7 @@ fun NetImage(
             painter = painter, contentDescription = desc, contentScale = scale,
             alignment = alignment,
             modifier = Modifier.fillMaxSize().graphicsLayer {
-                this.alpha = if (fromMemCache) 1f else animAlpha.value
+                this.alpha = animAlpha?.value ?: 1f
             },
         )
     }

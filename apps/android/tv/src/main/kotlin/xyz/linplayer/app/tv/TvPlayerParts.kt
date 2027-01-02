@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,6 +74,7 @@ import xyz.linplayer.app.data.UiPrefs
 import xyz.linplayer.app.data.arr
 import xyz.linplayer.app.data.bool
 import xyz.linplayer.app.data.boolOrNull
+import xyz.linplayer.app.data.fetchSeasonEpisodesCached
 import xyz.linplayer.app.data.long
 import xyz.linplayer.app.data.obj
 import xyz.linplayer.app.data.str
@@ -744,16 +746,22 @@ private fun BoxScope.EpisodesPanel(app: AppState, overlay: Overlay, ui: PlayerUi
     }
     LaunchedEffect(season) {
         if (season == ui.seasonId) { eps = ui.episodes; return@LaunchedEffect }
-        season?.let { s -> eps = Item.list(runCatching { app.call("emby.seasonEpisodes", args("parent_id" to s, "limit" to 40)) }.getOrNull()) }
-    }
-    TvSidePanel("选集", { overlay.close() }) {
-        if (seasons.size > 1) {
-            PanelGroup("季")
-            seasons.forEach { s -> PanelItem(s.name, selected = s.id == season, check = false, onClick = { season = s.id }) }
-            PanelGroup("集")
+        season?.let { s ->
+            eps = app.fetchSeasonEpisodesCached(s) { page -> eps = page }
         }
-        if (eps.isEmpty()) PanelItem("这一季没有别的集", enabled = false)
-        eps.forEach { ep -> ThumbRow(ep, current = ep.id == target.itemId) { overlay.close(); ctl.switchTo(TvRoute.Player(ep.id, cardTitleOf(ep))) } }
+    }
+    TvSidePanelLazy("选集", { overlay.close() }) {
+        if (seasons.size > 1) {
+            item(key = "grp-seasons") { PanelGroup("季") }
+            items(seasons, key = { "s:${it.id}" }) { s ->
+                PanelItem(s.name, selected = s.id == season, check = false, onClick = { season = s.id })
+            }
+            item(key = "grp-eps") { PanelGroup("集") }
+        }
+        if (eps.isEmpty()) item(key = "eps-empty") { PanelItem("这一季没有别的集", enabled = false) }
+        items(eps, key = { "ep:${it.id}" }, contentType = { "ep" }) { ep ->
+            ThumbRow(ep, current = ep.id == target.itemId) { overlay.close(); ctl.switchTo(TvRoute.Player(ep.id, cardTitleOf(ep))) }
+        }
     }
 }
 

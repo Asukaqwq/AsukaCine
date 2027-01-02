@@ -92,6 +92,52 @@ pub fn active_detail_season() -> String {
 }
 
 static ACTIVE_ROUTE_KIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static APP_SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TOAST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub fn mark_app_shutting_down() {
+    APP_SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Release);
+}
+
+pub fn is_app_shutting_down() -> bool {
+    APP_SHUTTING_DOWN.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn clear_media_model_posters(model: &ModelRc<MediaItemData>) {
+    if let Some(vm) = model.as_any().downcast_ref::<VecModel<MediaItemData>>() {
+        for i in 0..vm.row_count() {
+            if let Some(mut row) = vm.row_data(i) {
+                if row.has_poster {
+                    row.poster = Image::default();
+                    row.has_poster = false;
+                    vm.set_row_data(i, row);
+                }
+            }
+        }
+    }
+}
+
+/// 释放非当前活跃页面的 VecModel 已解码海报纹理（保留元数据与首页 0ms 秒切缓存；下次切入相关路由会自动从 L1/L2 秒重建）。
+pub fn release_inactive_page_posters(ui: &MainWindow, keep_route: &str) {
+    if keep_route != "library" {
+        clear_media_model_posters(&ui.get_library_items());
+    }
+    if keep_route != "favorites" {
+        clear_media_model_posters(&ui.get_favorites_items());
+    }
+    if keep_route != "discover" {
+        clear_media_model_posters(&ui.get_rankings_items());
+    }
+    if keep_route != "search" {
+        clear_media_model_posters(&ui.get_search_results());
+    }
+    if keep_route != "detail" {
+        clear_media_model_posters(&ui.get_detail_similar());
+        clear_media_model_posters(&ui.get_detail_collection_movies());
+        clear_media_model_posters(&ui.get_detail_collection_series());
+    }
+    clear_media_model_posters(&ui.get_quick_search_results());
+}
 
 pub fn set_active_route_kind(route: &str) {
     let k = match route {
@@ -367,9 +413,10 @@ impl AppCtx {
 
     pub fn toast(&self, msg: impl Into<String>, is_error: bool) {
         let msg = msg.into();
+        let ticket = TOAST_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let wait_ms = if is_error { 4600 } else { 2800 };
         let ui_weak = self.ui.clone();
         let ov_weak = self.overlay_ui.clone();
-        let msg_clear = msg.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_toast_message(msg.clone().into());
@@ -378,22 +425,17 @@ impl AppCtx {
                 ov.set_toast_is_error(is_error);
                 ov.set_toast_message(msg.into());
             }
-        });
-        let wait_ms = if is_error { 4600 } else { 2800 };
-        let ui_weak2 = self.ui.clone();
-        let ov_weak2 = self.overlay_ui.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(wait_ms));
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_weak2.upgrade() {
-                    if ui.get_toast_message().as_str() == msg_clear {
-                        ui.set_toast_message("".into());
-                    }
+            let ui_clear = ui_weak.clone();
+            let ov_clear = ov_weak.clone();
+            slint::Timer::single_shot(Duration::from_millis(wait_ms), move || {
+                if TOAST_SEQ.load(std::sync::atomic::Ordering::SeqCst) != ticket {
+                    return;
                 }
-                if let Some(ov) = ov_weak2.upgrade() {
-                    if ov.get_toast_message().as_str() == msg_clear {
-                        ov.set_toast_message("".into());
-                    }
+                if let Some(ui) = ui_clear.upgrade() {
+                    ui.set_toast_message("".into());
+                }
+                if let Some(ov) = ov_clear.upgrade() {
+                    ov.set_toast_message("".into());
                 }
             });
         });
@@ -1305,33 +1347,31 @@ pub fn patch_model_poster_scoped<F>(
             let getter = Arc::clone(&getter);
             let pending_flush = Arc::clone(&pending);
             let _ = slint::invoke_from_event_loop(move || {
-                slint::Timer::single_shot(Duration::from_millis(16), move || {
-                    let batch = {
-                        let Ok(mut guard) = pending_flush.lock() else {
-                            return;
-                        };
-                        guard.1 = false;
-                        std::mem::take(&mut guard.0)
-                    };
-                    if batch.is_empty() || images::current_generation(scope) != expected_gen {
+                let batch = {
+                    let Ok(mut guard) = pending_flush.lock() else {
                         return;
+                    };
+                    guard.1 = false;
+                    std::mem::take(&mut guard.0)
+                };
+                if batch.is_empty() || images::current_generation(scope) != expected_gen {
+                    return;
+                }
+                let Some(ui) = ui_weak.upgrade() else {
+                    return;
+                };
+                let model = getter(&ui);
+                let Some(vec_model) = model.as_any().downcast_ref::<VecModel<MediaItemData>>()
+                else {
+                    return;
+                };
+                for (row_idx, dec) in batch {
+                    if let Some(mut row) = vec_model.row_data(row_idx) {
+                        row.poster = dec.to_slint();
+                        row.has_poster = true;
+                        vec_model.set_row_data(row_idx, row);
                     }
-                    let Some(ui) = ui_weak.upgrade() else {
-                        return;
-                    };
-                    let model = getter(&ui);
-                    let Some(vec_model) = model.as_any().downcast_ref::<VecModel<MediaItemData>>()
-                    else {
-                        return;
-                    };
-                    for (row_idx, dec) in batch {
-                        if let Some(mut row) = vec_model.row_data(row_idx) {
-                            row.poster = dec.to_slint();
-                            row.has_poster = true;
-                            vec_model.set_row_data(row_idx, row);
-                        }
-                    }
-                });
+                }
             });
         },
     );

@@ -212,23 +212,40 @@ async fn fetch_range<F: Fn(i64) + Send + Sync>(
             continue;
         }
         let mut resp = resp;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .open(out)
-            .map_err(|e| format!("写入失败: {e}"))?;
-        if let Err(e) = file.seek(SeekFrom::Start((off + pos) as u64)) {
-            return Err(format!("写入定位失败: {e}"));
-        }
+        let out_path = out.to_path_buf();
+        let file = tokio::task::spawn_blocking(move || -> Result<fs::File, String> {
+            let mut f = OpenOptions::new()
+                .write(true)
+                .open(&out_path)
+                .map_err(|e| format!("写入失败: {e}"))?;
+            f.seek(SeekFrom::Start((off + pos) as u64))
+                .map_err(|e| format!("写入定位失败: {e}"))?;
+            Ok(f)
+        })
+        .await
+        .map_err(|e| format!("写入任务失败: {e}"))??;
+        let file = Arc::new(std::sync::Mutex::new(file));
+        const FLUSH_BYTES: usize = 256 * 1024;
+        let mut buf = Vec::with_capacity(FLUSH_BYTES * 2);
         while pos <= to {
             match resp.chunk().await {
                 Ok(Some(chunk)) => {
                     let remain = (to - pos + 1) as usize;
                     let take = chunk.len().min(remain);
-                    file.write_all(&chunk[..take])
-                        .map_err(|e| format!("写入失败: {e}"))?;
+                    buf.extend_from_slice(&chunk[..take]);
                     pos += take as i64;
                     let total_done = done.fetch_add(take as i64, Ordering::Relaxed) + take as i64;
-                    on_progress(total_done);
+                    if buf.len() >= FLUSH_BYTES {
+                        let to_write = std::mem::replace(&mut buf, Vec::with_capacity(FLUSH_BYTES * 2));
+                        let f = Arc::clone(&file);
+                        tokio::task::spawn_blocking(move || {
+                            let mut g = f.lock().unwrap_or_else(|e| e.into_inner());
+                            g.write_all(&to_write).map_err(|e| format!("写入失败: {e}"))
+                        })
+                        .await
+                        .map_err(|e| format!("写入任务失败: {e}"))??;
+                        on_progress(total_done);
+                    }
                 }
                 Ok(None) => break,
                 Err(e) => {
@@ -236,6 +253,16 @@ async fn fetch_range<F: Fn(i64) + Send + Sync>(
                     break;
                 }
             }
+        }
+        if !buf.is_empty() {
+            let f = Arc::clone(&file);
+            tokio::task::spawn_blocking(move || {
+                let mut g = f.lock().unwrap_or_else(|e| e.into_inner());
+                g.write_all(&buf).map_err(|e| format!("写入失败: {e}"))
+            })
+            .await
+            .map_err(|e| format!("写入任务失败: {e}"))??;
+            on_progress(done.load(Ordering::Relaxed));
         }
     }
     if pos <= to {

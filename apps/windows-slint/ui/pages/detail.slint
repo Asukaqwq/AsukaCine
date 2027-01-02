@@ -2595,7 +2595,10 @@ export component DetailPage inherits Rectangle {
                         vertical-alignment: center;
                     }
 
-                    if root.dl-episodes.length > 0: SmoothScroll {
+                    if root.dl-episodes.length > 0: dl-scroll := SmoothScroll {
+                        property <length> row-stride: max(1px, dl-dialog.pick-row-h + dl-dialog.pick-gap);
+                        property <int> first-vis-row: max(0, floor((self.vis-top - 10px) / self.row-stride) - 3);
+                        property <int> last-vis-row: ceil((self.vis-bottom - 10px) / self.row-stride) + 3;
                         x: 0;
                         y: 0;
                         width: parent.width;
@@ -2603,83 +2606,91 @@ export component DetailPage inherits Rectangle {
                         content-width: parent.width;
                         content-height: dl-dialog.pick-rows * (dl-dialog.pick-row-h + dl-dialog.pick-gap) + 16px;
 
-                        for ep[idx] in root.dl-episodes: pick-cell := Rectangle {
-                            property <bool> locked: ep.state != "";
+                        for ep[idx] in root.dl-episodes: Rectangle {
+                            property <int> row-i: floor(idx / dl-dialog.pick-cols);
+                            property <bool> in-window: row-i >= dl-scroll.first-vis-row && row-i <= dl-scroll.last-vis-row;
                             x: 10px + mod(idx, dl-dialog.pick-cols) * (dl-dialog.pick-cell-w + dl-dialog.pick-gap);
-                            y: 10px + floor(idx / dl-dialog.pick-cols) * (dl-dialog.pick-row-h + dl-dialog.pick-gap);
+                            y: 10px + row-i * (dl-dialog.pick-row-h + dl-dialog.pick-gap);
                             width: dl-dialog.pick-cell-w;
                             height: dl-dialog.pick-row-h;
-                            border-radius: 8px;
-                            background: self.locked
-                                ? Theme.surface-pill
-                                : (ep.selected
-                                    ? Theme.primary-bg
-                                    : (ep-pick-ta.has-hover ? Theme.surface-hover : Theme.surface-card));
-                            border-width: 1px;
-                            border-color: self.locked
-                                ? Theme.border
-                                : (ep.selected
-                                    ? Theme.primary-bg
-                                    : (ep-pick-ta.has-hover ? Theme.border-strong : Theme.border));
-                            animate background { duration: Theme.dur-fast; }
+                            background: transparent;
 
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                spacing: 7px;
+                            if in-window: pick-cell := Rectangle {
+                                property <bool> locked: ep.state != "";
+                                width: 100%;
+                                height: 100%;
+                                border-radius: 8px;
+                                background: self.locked
+                                    ? Theme.surface-pill
+                                    : (ep.selected
+                                        ? Theme.primary-bg
+                                        : (ep-pick-ta.has-hover ? Theme.surface-hover : Theme.surface-card));
+                                border-width: 1px;
+                                border-color: self.locked
+                                    ? Theme.border
+                                    : (ep.selected
+                                        ? Theme.primary-bg
+                                        : (ep-pick-ta.has-hover ? Theme.border-strong : Theme.border));
+                                animate background { duration: Theme.dur-fast; }
 
-                                Text {
-                                    text: ep.index-label != "" ? ep.index-label : ("E" + (idx + 1));
-                                    color: pick-cell.locked
-                                        ? Theme.text-muted
-                                        : (ep.selected ? Theme.primary-text : Theme.text);
-                                    font-size: 12.5px;
-                                    font-weight: 700;
-                                    vertical-alignment: center;
-                                }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 7px;
 
-                                Text {
-                                    horizontal-stretch: 1;
-                                    text: ep.name;
-                                    color: pick-cell.locked
-                                        ? Theme.text-muted
-                                        : (ep.selected ? Theme.primary-text : Theme.text-secondary);
-                                    font-size: 12px;
-                                    overflow: elide;
-                                    vertical-alignment: center;
-                                }
+                                    Text {
+                                        text: ep.index-label != "" ? ep.index-label : ("E" + (idx + 1));
+                                        color: pick-cell.locked
+                                            ? Theme.text-muted
+                                            : (ep.selected ? Theme.primary-text : Theme.text);
+                                        font-size: 12.5px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
 
-                                if ep.state == "completed": Text {
-                                    text: "已下载";
-                                    color: Theme.success;
-                                    font-size: 11px;
-                                    font-weight: 700;
-                                    vertical-alignment: center;
-                                }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: ep.name;
+                                        color: pick-cell.locked
+                                            ? Theme.text-muted
+                                            : (ep.selected ? Theme.primary-text : Theme.text-secondary);
+                                        font-size: 12px;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
 
-                                if ep.state != "" && ep.state != "completed": Text {
-                                    text: "队列中";
-                                    color: Theme.gold;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                }
+                                    if ep.state == "completed": Text {
+                                        text: "已下载";
+                                        color: Theme.success;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
 
-                                if ep.state == "" && ep.selected: VerticalLayout {
-                                    alignment: center;
-                                    Image {
-                                        source: @image-url("../icons/check.svg");
-                                        width: 13px;
-                                        height: 13px;
-                                        colorize: Theme.primary-text;
+                                    if ep.state != "" && ep.state != "completed": Text {
+                                        text: "队列中";
+                                        color: Theme.gold;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+
+                                    if ep.state == "" && ep.selected: VerticalLayout {
+                                        alignment: center;
+                                        Image {
+                                            source: @image-url("../icons/check.svg");
+                                            width: 13px;
+                                            height: 13px;
+                                            colorize: Theme.primary-text;
+                                        }
                                     }
                                 }
-                            }
 
-                            ep-pick-ta := TouchArea {
-                                enabled: ep.state == "";
-                                mouse-cursor: ep.state == "" ? pointer : default;
-                                clicked => { root.dl-toggle-episode(ep.id); }
+                                ep-pick-ta := TouchArea {
+                                    enabled: ep.state == "";
+                                    mouse-cursor: ep.state == "" ? pointer : default;
+                                    clicked => { root.dl-toggle-episode(ep.id); }
+                                }
                             }
                         }
                     }

@@ -32,11 +32,16 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -537,60 +542,157 @@ fun ProgressBar(
     preview: Float? = null, previewLabel: String = "",
     previewThumb: (@Composable BoxScope.() -> Unit)? = null,
 ) {
+    ProgressBar(
+        playedProvider = { played },
+        bufferedProvider = { buffered },
+        focused = focused,
+        width = width,
+        chapters = chapters,
+        intro = intro,
+        heat = heat,
+        preview = preview,
+        previewLabel = previewLabel,
+        previewThumb = previewThumb,
+    )
+}
+
+@Composable
+fun ProgressBar(
+    playedProvider: () -> Float,
+    bufferedProvider: () -> Float,
+    focused: Boolean,
+    width: Dp,
+    chapters: List<Float> = emptyList(),
+    intro: ClosedFloatingPointRange<Float>? = null,
+    heat: List<Float> = emptyList(),
+    preview: Float? = null,
+    previewLabel: String = "",
+    previewThumb: (@Composable BoxScope.() -> Unit)? = null,
+) {
     // Lucian UX/UI Prompt #017 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#017
-    val barH by animateDpAsState(if (focused) 7.dp else 4.dp, tween(220, easing = LpEasing.uxEase), label = "tvBarH")
-    val knob by animateDpAsState(if (focused) 20.dp else 13.dp, tween(280, easing = LpEasing.uxSpring), label = "tvKnob")
+    val barHState = animateDpAsState(if (focused) 7.dp else 4.dp, tween(220, easing = LpEasing.uxEase), label = "tvBarH")
+    val knobState = animateDpAsState(if (focused) 20.dp else 13.dp, tween(280, easing = LpEasing.uxSpring), label = "tvKnob")
     val tall = preview != null && previewThumb != null
     val hasHeat = heat.size >= 2
     val baseH = if (hasHeat) 38.dp else 24.dp
+    val acc = TvC.acc
+    val focusColor = TvC.focus
+    val fgColor = TvC.fg
+    val bgColor = TvC.bg
+    val warnColor = TvC.warn
     Box(Modifier.width(width).height(if (tall) 110.dp else if (preview != null) 54.dp else baseH)) {
         if (hasHeat) {
-            val acc = TvC.acc
-            androidx.compose.foundation.Canvas(
-                Modifier.align(Alignment.BottomStart).padding(bottom = 16.dp).fillMaxWidth().height(20.dp)
-            ) {
-                val maxV = heat.maxOrNull()?.coerceAtLeast(0.01f) ?: 1f
-                val step = size.width / (heat.size - 1).coerceAtLeast(1)
-                val path = androidx.compose.ui.graphics.Path().apply {
-                    moveTo(0f, size.height)
-                    heat.forEachIndexed { idx, v ->
-                        val x = idx * step
-                        val y = size.height * (1f - (v / maxV).coerceIn(0f, 1f) * 0.92f)
-                        lineTo(x, y)
+            Box(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(bottom = 16.dp)
+                    .fillMaxWidth()
+                    .height(20.dp)
+                    .drawWithCache {
+                        val maxV = heat.maxOrNull()?.coerceAtLeast(0.01f) ?: 1f
+                        val step = size.width / (heat.size - 1).coerceAtLeast(1)
+                        val path = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(0f, size.height)
+                            heat.forEachIndexed { idx, v ->
+                                val x = idx * step
+                                val y = size.height * (1f - (v / maxV).coerceIn(0f, 1f) * 0.92f)
+                                lineTo(x, y)
+                            }
+                            lineTo(size.width, size.height)
+                            close()
+                        }
+                        val brush = Brush.verticalGradient(listOf(acc.copy(alpha = 0.42f), acc.copy(alpha = 0.04f)))
+                        onDrawBehind { drawPath(path = path, brush = brush) }
                     }
-                    lineTo(size.width, size.height)
-                    close()
-                }
-                drawPath(
-                    path = path,
-                    brush = Brush.verticalGradient(listOf(acc.copy(alpha = 0.42f), acc.copy(alpha = 0.04f))),
+            )
+        }
+        // 单一 Canvas 绘制阶段读取 played/buffered/barH/knob，4Hz 进度推进零重组、零子 Box 重排
+        androidx.compose.foundation.Canvas(
+            Modifier.align(Alignment.BottomStart).fillMaxWidth().height(24.dp)
+        ) {
+            val played = playedProvider().coerceIn(0f, 1f)
+            val buffered = bufferedProvider().coerceIn(played, 1f)
+            val barH = barHState.value.toPx()
+            val knobD = knobState.value.toPx()
+            val cy = size.height * 0.5f
+            val trackTop = cy - barH * 0.5f
+            val radius = CornerRadius(barH * 0.5f, barH * 0.5f)
+
+            // 片头区间细条（轨道上方 4dp）
+            if (intro != null) {
+                val introX = size.width * intro.start.coerceIn(0f, 1f)
+                val introW = (size.width * (intro.endInclusive - intro.start)).coerceAtLeast(0f)
+                val introH = 2.dp.toPx()
+                val introY = trackTop - 4.dp.toPx() - introH
+                drawRoundRect(
+                    color = warnColor,
+                    topLeft = Offset(introX, introY),
+                    size = Size(introW, introH),
+                    cornerRadius = CornerRadius(introH * 0.5f, introH * 0.5f),
                 )
             }
-        }
-        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(24.dp)) {
-            // 片头区间画在轨道**上方**一条 2dp 细条:画在轨道里的话,播过去之后被琥珀色的已播段盖住就看不见了
-            if (intro != null) Box(
-                Modifier.align(Alignment.CenterStart).offset(x = width * intro.start, y = -(barH / 2 + 4.dp))
-                    .width(width * (intro.endInclusive - intro.start)).height(2.dp).clip(TvR.pill).background(TvC.warn),
+
+            // 轨道底色
+            drawRoundRect(
+                color = Color(0x38FFFFFF),
+                topLeft = Offset(0f, trackTop),
+                size = Size(size.width, barH),
+                cornerRadius = radius,
             )
-            Box(Modifier.align(Alignment.CenterStart).fillMaxWidth().height(barH).clip(TvR.pill).background(Color(0x38FFFFFF))) {
-                // 缓冲段从播放头画到缓冲末端:demuxer 缓存只往前存,从 0 画是假的
-                Box(Modifier.offset(x = width * played).width(width * (buffered - played).coerceAtLeast(0f))
-                    .fillMaxHeight().background(Color(0x66FFFFFF)))
-                Box(Modifier.fillMaxWidth(played).fillMaxHeight().background(TvC.focus))
+            // 缓冲段
+            if (buffered > played) {
+                drawRoundRect(
+                    color = Color(0x66FFFFFF),
+                    topLeft = Offset(size.width * played, trackTop),
+                    size = Size(size.width * (buffered - played), barH),
+                    cornerRadius = radius,
+                )
             }
+            // 已播段
+            if (played > 0f) {
+                drawRoundRect(
+                    color = focusColor,
+                    topLeft = Offset(0f, trackTop),
+                    size = Size(size.width * played, barH),
+                    cornerRadius = radius,
+                )
+            }
+            // 章节刻度
+            val chapW = 2.dp.toPx()
+            val chapH = barH + 4.dp.toPx()
+            val chapTop = cy - chapH * 0.5f
+            val chapColor = fgColor.copy(alpha = 0.55f)
             chapters.forEach { c ->
-                Box(Modifier.align(Alignment.CenterStart).offset(x = width * c).width(2.dp).height(barH + 4.dp)
-                    .background(TvC.fg.copy(alpha = .55f)))
+                drawRect(
+                    color = chapColor,
+                    topLeft = Offset(size.width * c, chapTop),
+                    size = Size(chapW, chapH),
+                )
             }
-            Box(
-                Modifier.align(Alignment.CenterStart).offset(x = width * played - knob / 2).size(knob)
-                    .then(if (focused) Modifier.border(3.dp, TvC.bg, TvR.pill) else Modifier)
-                    .clip(TvR.pill).background(TvC.fg),
-            )
-            if (preview != null) Box(
-                Modifier.align(Alignment.CenterStart).offset(x = width * preview - 1.dp).width(2.dp).height(18.dp).background(TvC.focus),
-            )
+            // 播放头圆点
+            val knobR = knobD * 0.5f
+            val knobX = size.width * played
+            drawCircle(color = fgColor, radius = knobR, center = Offset(knobX, cy))
+            if (focused) {
+                val strokeW = 3.dp.toPx()
+                drawCircle(
+                    color = bgColor,
+                    radius = (knobR - strokeW * 0.5f).coerceAtLeast(1f),
+                    center = Offset(knobX, cy),
+                    style = Stroke(width = strokeW),
+                )
+            }
+            // 预览游标线
+            if (preview != null) {
+                val px = size.width * preview.coerceIn(0f, 1f)
+                val lineW = 2.dp.toPx()
+                val lineH = 18.dp.toPx()
+                drawRect(
+                    color = focusColor,
+                    topLeft = Offset(px - lineW * 0.5f, cy - lineH * 0.5f),
+                    size = Size(lineW, lineH),
+                )
+            }
         }
         if (preview != null) {
             // 预览游标:不立即 seek,松手 700ms 或按确认才发(§8.3)。没有缩略图就只显示时间

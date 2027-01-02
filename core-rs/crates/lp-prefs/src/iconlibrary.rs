@@ -218,13 +218,10 @@ pub(crate) fn register_icon_library_commands() {
                 }
             }
         }
-        let mut c = lp_config::current();
-        let mut p = c.prefs_of();
-        p.icon_sources_extra = list.clone();
-        c.set_prefs(p)
-            .map_err(|e| BusError::new(E_INTERNAL, e.to_string()))?;
-        c.save()
-            .map_err(|e| BusError::new(E_INTERNAL, e.to_string()))?;
+        lp_config::update_prefs(false, |p| {
+            p.icon_sources_extra = list.clone();
+        })
+        .map_err(|e| BusError::new(E_INTERNAL, e.to_string()))?;
         let _ = fs::remove_file(icon_cache_path());
         Ok(json!({ "sources": list }))
     });

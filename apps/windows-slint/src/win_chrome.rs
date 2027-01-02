@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Win32::Foundation::{BOOL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    BOOL, GlobalFree, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWINDOWATTRIBUTE,
@@ -100,11 +102,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_CYDOUBLECLK, SM_CYICON, SM_CYSMICON, SPI_GETWHEELSCROLLLINES, SW_HIDE, SW_SHOWNOACTIVATE,
     SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SendMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
-    ShowWindow, SystemParametersInfoW, WA_INACTIVE, WM_ACTIVATE, WM_DROPFILES, WM_EXITSIZEMOVE,
-    WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN,
-    WM_NCPAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETICON, WM_SIZE, WM_SYSCOMMAND,
-    WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN, WNDPROC, WS_SYSMENU,
+    ShowWindow, SystemParametersInfoW, WA_INACTIVE, WM_ACTIVATE, WM_DISPLAYCHANGE, WM_DROPFILES,
+    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCPAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETICON,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN, WNDPROC,
+    WS_SYSMENU,
 };
 use windows::core::{PCWSTR, w};
 
@@ -188,6 +191,50 @@ static LAST_DARK_THEME: AtomicBool = AtomicBool::new(true);
 static PLAYER_OVERLAY_LINKS: OnceLock<Mutex<HashMap<isize, (isize, isize)>>> = OnceLock::new();
 /// 播放浮层 HWND -> 主窗口 HWND，用于把浮层边缘拖拽缩放与窗口拖动转发到主窗口。
 static OVERLAY_OWNERS: OnceLock<Mutex<HashMap<isize, isize>>> = OnceLock::new();
+/// 缓存每窗口是否全屏，在 WM_SIZE / WM_WINDOWPOSCHANGED / WM_DISPLAYCHANGE 时刷新，避免 WM_NCHITTEST 高频系统调用。
+static FULLSCREEN_CACHE: OnceLock<Mutex<HashMap<isize, bool>>> = OnceLock::new();
+static CACHED_WHEEL_LINES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn cleanup_hwnd_state(key: isize) {
+    if let Some(m) = ORIG_WNDPROCS.get() { if let Ok(mut g) = m.lock() { g.remove(&key); } }
+    if let Some(m) = MAX_CALLBACKS.get() { if let Ok(mut g) = m.lock() { g.remove(&key); } }
+    if let Some(m) = LAST_ZOOMED.get() { if let Ok(mut g) = m.lock() { g.remove(&key); } }
+    if let Some(m) = DROP_CALLBACKS.get() { if let Ok(mut g) = m.lock() { g.remove(&key); } }
+    if let Some(m) = BACK_NAV_CALLBACKS.get() { if let Ok(mut g) = m.lock() { g.remove(&key); } }
+    if let Some(m) = OVERLAY_FOCUS_CALLBACKS.get() { if let Ok(mut g) = m.lock() { g.remove(&key); } }
+    if let Some(m) = OVERLAY_DEACTIVATE_CALLBACKS.get() { if let Ok(mut g) = m.lock() { g.remove(&key); } }
+    if let Some(m) = OVERLAY_ACTIVATING_CLICK.get() { if let Ok(mut g) = m.lock() { g.remove(&key); } }
+    if let Some(m) = OVERLAY_CURSOR_STATE.get() { if let Ok(mut g) = m.lock() { g.remove(&key); } }
+    if let Some(m) = WAS_MAX_BEFORE_FS.get() { if let Ok(mut g) = m.lock() { g.remove(&key); } }
+    if let Some(m) = LAST_DRAG_CLICK.get() { if let Ok(mut g) = m.lock() { g.remove(&key); } }
+    if let Some(m) = CAPTION_DRAG_ACTIVE.get() { if let Ok(mut g) = m.lock() { g.remove(&key); } }
+    if let Some(m) = PLAYER_OVERLAY_LINKS.get() { if let Ok(mut g) = m.lock() { g.remove(&key); } }
+    if let Some(m) = OVERLAY_OWNERS.get() { if let Ok(mut g) = m.lock() { g.remove(&key); } }
+    if let Some(m) = FULLSCREEN_CACHE.get() { if let Ok(mut g) = m.lock() { g.remove(&key); } }
+}
+
+fn refresh_fullscreen_cache(hwnd: HWND) -> bool {
+    let fs = is_rect_fullscreen(hwnd);
+    if let Ok(mut g) = FULLSCREEN_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        g.insert(hwnd.0 as isize, fs);
+    }
+    fs
+}
+
+fn is_rect_fullscreen_cached(hwnd: HWND) -> bool {
+    let key = hwnd.0 as isize;
+    if let Some(cached) = FULLSCREEN_CACHE
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|g| g.get(&key).copied())
+    {
+        return cached;
+    }
+    refresh_fullscreen_cache(hwnd)
+}
 
 /// 把播放覆盖窗绑定为主窗口的 Win32 Owned Popup（非全局 TOPMOST）：
 /// - 系统保证覆盖窗始终位于主窗口与视频子窗上方；
@@ -796,7 +843,7 @@ pub fn scale_wheel_wparam(wparam_raw: usize, scroll_lines: u32) -> usize {
     (scaled << 16) | lo
 }
 
-fn system_wheel_scroll_lines() -> u32 {
+fn refresh_wheel_scroll_lines() -> u32 {
     let mut lines: u32 = 3;
     unsafe {
         let _ = SystemParametersInfoW(
@@ -806,11 +853,17 @@ fn system_wheel_scroll_lines() -> u32 {
             windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         );
     }
-    if lines == 0 || lines == u32::MAX {
-        3
-    } else {
-        lines
+    let eff = if lines == 0 || lines == u32::MAX { 3 } else { lines };
+    CACHED_WHEEL_LINES.store(eff, std::sync::atomic::Ordering::Relaxed);
+    eff
+}
+
+fn system_wheel_scroll_lines() -> u32 {
+    let cached = CACHED_WHEEL_LINES.load(std::sync::atomic::Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
     }
+    refresh_wheel_scroll_lines()
 }
 
 unsafe fn finish_caption_drag(hwnd: HWND) {
@@ -1016,7 +1069,7 @@ unsafe extern "system" fn frameless_wndproc(
         return LRESULT(0);
     } else if msg == WM_NCHITTEST
         && unsafe { !IsZoomed(hwnd).as_bool() }
-        && !is_rect_fullscreen(hwnd)
+        && !is_rect_fullscreen_cached(hwnd)
     {
         let x = (lparam.0 & 0xFFFF) as i16 as i32;
         let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
@@ -1101,6 +1154,7 @@ unsafe extern "system" fn frameless_wndproc(
             MAIN_MINIMIZED.store(minimized, std::sync::atomic::Ordering::Release);
             apply_high_res_timer();
             sync_zoomed_state(hwnd);
+            refresh_fullscreen_cache(hwnd);
             sync_linked_overlay(hwnd);
         }
     } else if msg == WM_MOVE || msg == WM_WINDOWPOSCHANGED {
@@ -1110,7 +1164,23 @@ unsafe extern "system" fn frameless_wndproc(
         } else {
             LRESULT(0)
         };
+        if msg == WM_WINDOWPOSCHANGED {
+            refresh_fullscreen_cache(hwnd);
+        }
         unsafe { sync_linked_overlay(hwnd) };
+        return res;
+    } else if msg == WM_DISPLAYCHANGE {
+        refresh_fullscreen_cache(hwnd);
+    } else if msg == WM_SETTINGCHANGE {
+        refresh_wheel_scroll_lines();
+    } else if msg == WM_NCDESTROY {
+        let res = if orig != 0 {
+            let proc: WNDPROC = unsafe { std::mem::transmute(orig) };
+            unsafe { CallWindowProcW(proc, hwnd, msg, wparam, lparam) }
+        } else {
+            LRESULT(0)
+        };
+        cleanup_hwnd_state(hwnd.0 as isize);
         return res;
     } else if msg == WM_ACTIVATE {
         let res = if orig != 0 {
@@ -1266,7 +1336,7 @@ unsafe extern "system" fn drop_only_wndproc(
             .unwrap_or(0);
         if owner_raw != 0 {
             let owner = HWND(owner_raw as *mut std::ffi::c_void);
-            if unsafe { !IsZoomed(owner).as_bool() } && !is_rect_fullscreen(owner) {
+            if unsafe { !IsZoomed(owner).as_bool() } && !is_rect_fullscreen_cached(owner) {
                 let x = (lparam.0 & 0xFFFF) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
                 let mut rect = RECT::default();
@@ -1425,6 +1495,21 @@ unsafe extern "system" fn drop_only_wndproc(
             }
         }
         return LRESULT(0);
+    }
+    if msg == WM_NCDESTROY {
+        let orig = ORIG_WNDPROCS
+            .get()
+            .and_then(|m| m.lock().ok())
+            .and_then(|g| g.get(&(hwnd.0 as isize)).copied())
+            .unwrap_or(0);
+        let res = if orig != 0 {
+            let proc: WNDPROC = unsafe { std::mem::transmute(orig) };
+            unsafe { CallWindowProcW(proc, hwnd, msg, wparam, lparam) }
+        } else {
+            LRESULT(0)
+        };
+        cleanup_hwnd_state(hwnd.0 as isize);
+        return res;
     }
     let orig = ORIG_WNDPROCS
         .get()
@@ -1988,12 +2073,16 @@ pub fn copy_to_clipboard(text: &str) -> bool {
         };
         let ptr = GlobalLock(hmem);
         if ptr.is_null() {
+            let _ = GlobalFree(hmem);
             let _ = CloseClipboard();
             return false;
         }
         std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast::<u16>(), wide.len());
         let _ = GlobalUnlock(hmem);
         let ok = SetClipboardData(13, HANDLE(hmem.0)).is_ok();
+        if !ok {
+            let _ = GlobalFree(hmem);
+        }
         let _ = CloseClipboard();
         ok
     }

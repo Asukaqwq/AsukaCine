@@ -436,49 +436,53 @@ pub fn register_aggregate_commands(version: &str) {
             .map(|a| a.server.clone())
             .unwrap_or_default();
 
-        let mut handles = Vec::with_capacity(c.accounts.len());
-        for (idx, acc) in c.accounts.iter().cloned().enumerate() {
-            let cl = client.clone();
-            let is_active = acc.server == active_server;
-            let sess = session_of(&c, &acc);
-            handles.push(std::thread::spawn(move || {
-                let mut ov = SourceOverview {
-                    server_id: acc.server.clone(),
-                    server_url: acc.active_line_url(),
-                    server_name: acc.display_name(),
-                    source_kind: acc.source_kind(),
-                    is_file_browse: acc.is_file_browse(),
-                    active: is_active,
-                    counts: Counts::default(),
-                    resume: Vec::new(),
-                    error: None,
-                };
-                if acc.is_file_browse() || !acc.allow_aggregate() {
-                    return (idx, ov);
-                }
-                let cl_c = cl.clone();
-                let s_c = sess.clone();
-                let hc = std::thread::spawn(move || cl_c.counts_of(&s_c).ok());
-                let hr = std::thread::spawn(move || cl.resume(&sess, 12));
-                if let Ok(Some(cnt)) = hc.join() {
-                    ov.counts = cnt;
-                }
-                if let Ok(res) = hr.join() {
-                    match res {
-                        Ok(items) => ov.resume = items,
-                        Err(e) => ov.error = Some(e.to_string()),
+        // 使用共享 Tokio blocking 线程池有界并发替代 3N 嵌套 OS 线程风暴
+        let mut pairs = lp_httpx::runtime().block_on(async {
+            let mut tasks = Vec::with_capacity(c.accounts.len());
+            for (idx, acc) in c.accounts.iter().cloned().enumerate() {
+                let cl = client.clone();
+                let is_active = acc.server == active_server;
+                let sess = session_of(&c, &acc);
+                tasks.push(tokio::spawn(async move {
+                    let mut ov = SourceOverview {
+                        server_id: acc.server.clone(),
+                        server_url: acc.active_line_url(),
+                        server_name: acc.display_name(),
+                        source_kind: acc.source_kind(),
+                        is_file_browse: acc.is_file_browse(),
+                        active: is_active,
+                        counts: Counts::default(),
+                        resume: Vec::new(),
+                        error: None,
+                    };
+                    if acc.is_file_browse() || !acc.allow_aggregate() {
+                        return (idx, ov);
                     }
-                }
-                (idx, ov)
-            }));
-        }
-
-        let mut pairs = Vec::with_capacity(handles.len());
-        for h in handles {
-            if let Ok(p) = h.join() {
-                pairs.push(p);
+                    let cl_c = cl.clone();
+                    let s_c = sess.clone();
+                    let hc = tokio::task::spawn_blocking(move || cl_c.counts_of(&s_c).ok());
+                    let hr = tokio::task::spawn_blocking(move || cl.resume(&sess, 12));
+                    let (rc, rr) = tokio::join!(hc, hr);
+                    if let Ok(Some(cnt)) = rc {
+                        ov.counts = cnt;
+                    }
+                    if let Ok(res) = rr {
+                        match res {
+                            Ok(items) => ov.resume = items,
+                            Err(e) => ov.error = Some(e.to_string()),
+                        }
+                    }
+                    (idx, ov)
+                }));
             }
-        }
+            let mut out = Vec::with_capacity(tasks.len());
+            for t in tasks {
+                if let Ok(p) = t.await {
+                    out.push(p);
+                }
+            }
+            out
+        });
         pairs.sort_by_key(|(idx, _)| *idx);
         let out: Vec<SourceOverview> = pairs.into_iter().map(|(_, o)| o).collect();
         Ok(serde_json::to_value(out).unwrap())

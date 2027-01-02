@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import xyz.linplayer.app.core.Logs
 import xyz.linplayer.app.core.Native
+import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
  * ExoPlayer 内核的**特效字幕**(U1.6b)。
@@ -57,7 +58,11 @@ object Libass {
 
     private const val TAG = "lp-libass-kt"
 
+    private class PendingChunk(val body: ByteArray, val startMs: Long, val durMs: Long)
+
     private val lock = Any()
+    /** 主线程 onCues 无锁投递待喂事件，后台 changed/render 持锁排空，消除主线程争抢 Libass.lock。 */
+    private val pendingChunks = ConcurrentLinkedQueue<PendingChunk>()
     /** 每条轨的 ASS 头。解封装时就到了,比切轨请求早 —— 所以先存下来。 */
     private val heads = LinkedHashMap<String, ByteArray?>()
     private var active: String? = null
@@ -103,12 +108,21 @@ object Libass {
     /**
      * 一条事件。**时间由调用方给**,因为解析器那一侧根本拿不到 —— 见 [assCarrier]。
      *
-     * libass 按 ReadOrder 去重,所以同一条重复喂(seek、cue 反复派发)不会画两遍。
+     * 主线程 onCues 仅做无锁入队，由后台渲染线程在持锁周期内顺序排空喂给 libass，
+     * 避免复杂特效软渲染期间阻塞主线程掉帧。
      */
-    fun chunk(body: ByteArray, startMs: Long, durMs: Long): Unit = synchronized(lock) {
-        if (!opened) return
-        Native.assChunk(body, startMs, durMs)
-        if (fed++ == 0) Logs.d(TAG, "第一条事件进 libass @${startMs}ms ${body.size} 字节")
+    fun chunk(body: ByteArray, startMs: Long, durMs: Long) {
+        if (!_activeFlow.value) return
+        pendingChunks.offer(PendingChunk(body, startMs, durMs))
+    }
+
+    private fun drainChunksLocked() {
+        while (true) {
+            val c = pendingChunks.poll() ?: break
+            if (!opened) continue
+            Native.assChunk(c.body, c.startMs, c.durMs)
+            if (fed++ == 0) Logs.d(TAG, "第一条事件进 libass @${c.startMs}ms ${c.body.size} 字节")
+        }
     }
 
     // ------------------------------------------------------------ 切轨
@@ -134,6 +148,7 @@ object Libass {
             return false
         }
         fed = 0; drawn = 0
+        pendingChunks.clear()
         active = id
         opened = true
         _activeFlow.value = true
@@ -158,11 +173,13 @@ object Libass {
         opened = true
         _activeFlow.value = true
         fed = 0; drawn = 0
+        pendingChunks.clear()
         applySizeLocked()
         return true
     }
 
     fun deactivate() = synchronized(lock) {
+        pendingChunks.clear()
         if (opened) Native.assClose()
         opened = false
         _activeFlow.value = false
@@ -172,6 +189,7 @@ object Libass {
 
     /** 换一部片:连缓存与内嵌字体缓冲一起清（保留 ASS_Library 避免重扫系统字体）。 */
     fun reset() = synchronized(lock) {
+        pendingChunks.clear()
         if (opened) Native.assClose()
         opened = false
         _activeFlow.value = false
@@ -233,12 +251,15 @@ object Libass {
      *   对白字幕那点省电全没了。先问一句、变了才画。
      */
     fun changed(posMs: Long): Boolean = synchronized(lock) {
-        opened && (pendingForce || Native.assChanged(posMs))
+        if (!opened) return false
+        drainChunksLocked()
+        pendingForce || Native.assChanged(posMs)
     }
 
     /** -1 出错 / 0 和上一帧一样 / 1 位图已更新。 */
     fun render(bmp: Bitmap, posMs: Long, force: Boolean): Int = synchronized(lock) {
         if (!opened) return -1
+        drainChunksLocked()
         val f = force || pendingForce
         pendingForce = false
         val rc = Native.assRender(bmp, posMs, f)

@@ -623,6 +623,8 @@ fn refresh_inner(ctx: &AppCtx, fetch_threads: bool) {
         if !missing_poster_urls.is_empty() {
             let ui_weak = ctx.ui.clone();
             let keys = std::sync::Arc::new(missing_group_keys);
+            let pending: std::sync::Arc<Mutex<(Vec<(String, images::DecodedImage)>, bool)>> =
+                std::sync::Arc::new(Mutex::new((Vec::new(), false)));
             images::batch_load_for_indices_scoped(
                 &ctx.core,
                 Scope::Global,
@@ -633,8 +635,34 @@ fn refresh_inner(ctx: &AppCtx, fetch_threads: bool) {
                     let Some(target_key) = keys.get(k_idx).cloned() else {
                         return;
                     };
+                    let need_schedule = {
+                        let Ok(mut g) = pending.lock() else {
+                            return;
+                        };
+                        g.0.push((target_key, decoded));
+                        if !g.1 {
+                            g.1 = true;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if !need_schedule {
+                        return;
+                    }
                     let ui_weak = ui_weak.clone();
+                    let pending_flush = std::sync::Arc::clone(&pending);
                     let _ = slint::invoke_from_event_loop(move || {
+                        let batch = {
+                            let Ok(mut g) = pending_flush.lock() else {
+                                return;
+                            };
+                            g.1 = false;
+                            std::mem::take(&mut g.0)
+                        };
+                        if batch.is_empty() {
+                            return;
+                        }
                         let Some(ui) = ui_weak.upgrade() else {
                             return;
                         };
@@ -644,13 +672,16 @@ fn refresh_inner(ctx: &AppCtx, fetch_threads: bool) {
                         else {
                             return;
                         };
-                        for i in 0..vec_model.row_count() {
-                            if let Some(mut row) = vec_model.row_data(i) {
-                                if row.group_key.as_str() == target_key.as_str() {
-                                    row.poster = decoded.to_slint();
-                                    row.has_poster = true;
-                                    vec_model.set_row_data(i, row);
-                                    break;
+                        let count = vec_model.row_count();
+                        for (target_key, decoded) in batch {
+                            for i in 0..count {
+                                if let Some(mut row) = vec_model.row_data(i) {
+                                    if row.group_key.as_str() == target_key.as_str() {
+                                        row.poster = decoded.to_slint();
+                                        row.has_poster = true;
+                                        vec_model.set_row_data(i, row);
+                                        break;
+                                    }
                                 }
                             }
                         }

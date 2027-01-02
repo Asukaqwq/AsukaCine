@@ -28,7 +28,13 @@ import xyz.linplayer.app.core.CorePort
  *   再养一份缓存等于把失效时机在 UI 抄一遍,抄错还不报错。
  *   这里只把事件转成一条 Flow,页面订阅了就重取。
  */
-class AppState(val core: CorePort, scope: CoroutineScope) {
+class AppState(
+    val core: CorePort,
+    scope: CoroutineScope,
+    processScope: CoroutineScope = CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+    ),
+) {
 
     /**
      * 收尾用的作用域。**寿命跟进程,不跟 composition。**
@@ -39,9 +45,16 @@ class AppState(val core: CorePort, scope: CoroutineScope) {
      * 和 PlaySessionId 那条老故障长得一模一样,但根因完全不同。
      * 实测:假 Emby 只收到 `POST /Sessions/Playing`,收不到 `/Sessions/Playing/Stopped`。
      */
-    val bg: CoroutineScope =
-        kotlinx.coroutines.CoroutineScope(
-            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate)
+    val bg: CoroutineScope = processScope
+
+    private val swrJob = kotlinx.coroutines.SupervisorJob()
+
+    /** 页面级后台 SWR 刷新作用域：在 Dispatchers.Default 上跑对比与解析，Activity 销毁时随 close() 取消避免泄露。 */
+    val swrScope: CoroutineScope = CoroutineScope(swrJob + kotlinx.coroutines.Dispatchers.Default)
+
+    fun close() {
+        swrJob.cancel()
+    }
 
     private val _session = MutableStateFlow<Session?>(null)
     val session: StateFlow<Session?> = _session.asStateFlow()
@@ -484,12 +497,16 @@ suspend fun AppState.cachedBlock(
         val hit = MetaCache.get(fullKey, freshMs)
         if (hit != null) {
             if (!hit.isFresh) {
-                MetaCache.scheduleBgRefresh(bg, fullKey) {
+                MetaCache.scheduleBgRefresh(swrScope, fullKey) {
                     if (cacheScope() != sc) return@scheduleBgRefresh
                     val fresh = runCatching { call(command, args) }.getOrNull() ?: return@scheduleBgRefresh
                     if (cacheScope() != sc) return@scheduleBgRefresh
                     MetaCache.put(fullKey, fresh)
-                    if (fresh != hit.value) onFresh?.invoke(fresh)
+                    if (fresh != hit.value && onFresh != null) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                            onFresh(fresh)
+                        }
+                    }
                 }
             }
             return Block.Ok(hit.value)

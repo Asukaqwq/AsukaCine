@@ -180,7 +180,7 @@ pub fn effective_hwdec(
 pub fn restore_playback_hwdec() {
     let (hw, _) = effective_hwdec(
         lp_interp::IS_ANDROID,
-        &lp_config::current().prefs_of(),
+        &lp_config::current_prefs(),
         CUR_PLAY_DV.load(Ordering::Relaxed),
         CUR_PLAY_HDR.load(Ordering::Relaxed),
     );
@@ -341,7 +341,7 @@ fn play_inner(
     media_source_id: &str,
     use_mpv: bool,
 ) -> Result<PlayResult, String> {
-    let prefs = lp_config::current().prefs_of();
+    let prefs = lp_config::current_prefs();
 
     // 并发获取观看记录上下文与取流地址，消除起播路径上的串行网络往返
     let s_bg = s.clone();
@@ -483,7 +483,7 @@ pub fn capture_history(pos_secs: f64, force: bool) {
             }
         }
     }
-    let threshold = lp_config::current().prefs_of().watched_threshold_percent;
+    let threshold = lp_config::current_prefs().watched_threshold_percent;
     lp_history::shared().capture(CaptureOpts {
         scope_key: ctx.scope,
         candidate: ctx.candidate,
@@ -504,7 +504,7 @@ fn watched_now(ctx: Option<&HistoryContext>, pos: f64) -> bool {
         return false;
     };
     let runtime = rt as f64 / TICKS_PER_SEC as f64;
-    lp_config::current().prefs_of().watched_at(pos, runtime)
+    lp_config::current_prefs().watched_at(pos, runtime)
 }
 
 pub fn stop_with_options(s: &Session, pos: f64, fast_exit: bool) {
@@ -591,7 +591,7 @@ pub fn play_source_with_proxy(
             "视频通道未就绪:UI 还没调 lp_gl_init。起播必须排在它之后(SPEC §7.2 约束 6)",
         ));
     }
-    let prefs = lp_config::current().prefs_of();
+    let prefs = lp_config::current_prefs();
     set_shader_scope("");
     apply_playback_defaults(&prefs, false, false);
 

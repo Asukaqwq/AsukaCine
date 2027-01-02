@@ -52,7 +52,7 @@ jobs:
           VER="${INPUT_VERSION}"
           if [ -z "$VER" ]; then
             BASE="$(sed -n 's/^version = "\([^"]*\)"/\1/p' apps/windows-slint/Cargo.toml | head -n 1)"
-            VER="${BASE:-2.2.0}-custom.${{ github.run_number }}"
+            VER="${BASE:-2.2.1}-custom.${{ github.run_number }}"
           fi
 
           BUILD_ANDROID="false"

@@ -1,6 +1,6 @@
 //! 封面/剧照两层缓存（L1 内存 LRU + L2 磁盘 SHA-256 持久化，对齐 core/imgcache）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -32,6 +32,8 @@ struct MemEntry {
 #[derive(Default)]
 struct MemState {
     map: HashMap<String, MemEntry>,
+    /// 惰性 LRU 访问队列：(key, tick)，淘汰时跳过已过期 tick，均摊 O(1) 且免全表排序。
+    order: VecDeque<(String, u64)>,
     total: i64,
     tick: u64,
 }
@@ -62,9 +64,23 @@ pub fn mem_get(key: &str) -> Option<Arc<[u8]>> {
     let mut g = mem_lock().lock().unwrap_or_else(|e| e.into_inner());
     g.tick = g.tick.wrapping_add(1);
     let tick = g.tick;
-    let e = g.map.get_mut(key)?;
-    e.used = tick;
-    Some(Arc::clone(&e.bytes))
+    let out = {
+        let e = g.map.get_mut(key)?;
+        e.used = tick;
+        Arc::clone(&e.bytes)
+    };
+    g.order.push_back((key.to_string(), tick));
+    compact_order_if_bloated(&mut g);
+    Some(out)
+}
+
+fn compact_order_if_bloated(g: &mut MemState) {
+    let cap = g.map.len().saturating_mul(4).max(64);
+    if g.order.len() > cap {
+        let map = &g.map;
+        g.order
+            .retain(|(k, t)| map.get(k).is_some_and(|e| e.used == *t));
+    }
 }
 
 pub fn mem_put(key: &str, bytes: Arc<[u8]>) {
@@ -80,19 +96,22 @@ pub fn mem_put(key: &str, bytes: Arc<[u8]>) {
         g.total -= old.bytes.len() as i64;
     }
     g.total += len;
-    g.map.insert(key.to_string(), MemEntry { bytes, used: tick });
+    let k_owned = key.to_string();
+    g.map.insert(k_owned.clone(), MemEntry { bytes, used: tick });
+    g.order.push_back((k_owned, tick));
+    compact_order_if_bloated(&mut g);
     if g.total <= limit {
         return;
     }
     let target = limit / 10 * 9;
-    let mut order: Vec<(String, u64)> = g.map.iter().map(|(k, e)| (k.clone(), e.used)).collect();
-    order.sort_by_key(|&(_, u)| u);
-    for (k, _) in order {
-        if g.total <= target {
+    while g.total > target {
+        let Some((k, t)) = g.order.pop_front() else {
             break;
-        }
-        if let Some(e) = g.map.remove(&k) {
-            g.total -= e.bytes.len() as i64;
+        };
+        if g.map.get(&k).is_some_and(|e| e.used == t) {
+            if let Some(e) = g.map.remove(&k) {
+                g.total -= e.bytes.len() as i64;
+            }
         }
     }
 }
@@ -104,7 +123,19 @@ pub fn mem_bytes() -> i64 {
 pub fn mem_clear() {
     let mut g = mem_lock().lock().unwrap_or_else(|e| e.into_inner());
     g.map.clear();
+    g.order.clear();
     g.total = 0;
+}
+
+pub fn mem_remove(key: &str) {
+    let mut g = mem_lock().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(old) = g.map.remove(key) {
+        g.total -= old.bytes.len() as i64;
+    }
+}
+
+pub fn remove_disk(key: &str) {
+    let _ = fs::remove_file(file_of(key));
 }
 
 pub fn get_2l(key: &str) -> Option<Arc<[u8]>> {
@@ -314,5 +345,27 @@ mod tests {
         assert_eq!(get_2l("https://emby.test/poster").unwrap().as_ref(), jpg.as_ref());
         assert!(mem_bytes() > 0);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mem_lru_evicts_oldest_respecting_get_refresh() {
+        let _g = TEST_MU.lock().unwrap();
+        let prev = MEM_MAX_LIMIT.load(Ordering::Relaxed);
+        set_mem_limit(100);
+        mem_clear();
+
+        // 每条 10 字节（<= limit/8 = 12），插 10 条恰好满 100 字节
+        for i in 0..10 {
+            mem_put(&format!("k{i}"), Arc::from([i as u8; 10]));
+        }
+        // 访问 k0 刷新其活跃度，再插入 k10 触发淘汰应先淘汰 k1 而不是 k0
+        assert!(mem_get("k0").is_some());
+        mem_put("k10", Arc::from([10u8; 10]));
+        assert!(mem_bytes() <= 100);
+        assert!(mem_get("k0").is_some());
+        assert!(mem_get("k1").is_none());
+
+        mem_clear();
+        set_mem_limit(prev);
     }
 }

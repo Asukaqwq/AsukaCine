@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use lp_bus::{Args, BusError, E_AUTH, E_INTERNAL, E_INVALID, E_NOTFOUND};
 use lp_config::{
-    AppConfig, Prefs, SkipRange,
+    Prefs, SkipRange,
     prefs::{SPEED_MAX, SPEED_MIN, WATCHED_MIN_PERCENT},
 };
 use lp_emby::{ChapterInfo, Item, Range as EmbyRange, Session, provider_of};
@@ -249,13 +249,14 @@ fn set_cur_shader(lv: &str) {
 
 fn remember_shader(level: &str) {
     set_cur_shader(level);
-    let mut c = lp_config::current();
-    let mut p = c.prefs_of();
-    if !remember_scoped(&mut p.shader_level, &mut p.shader_by_series, &current_scope(), level) {
-        return;
-    }
-    if let Err(e) = save_prefs(&mut c, p) {
-        lp_bus::logf("warn", &format!("画面增强档位没记住: {}", e.msg));
+    let scope = current_scope();
+    if let Err(e) = lp_config::try_update_prefs(false, |_, p| {
+        if !remember_scoped(&mut p.shader_level, &mut p.shader_by_series, &scope, level) {
+            return Err(());
+        }
+        Ok(())
+    }) {
+        lp_bus::logf("warn", &format!("画面增强档位没记住: {e}"));
     }
 }
 
@@ -534,14 +535,6 @@ fn fill_skip(
 
 // ---------------------------------------------------------------- 公用配置 & 会话提取
 
-pub fn save_prefs(c: &mut AppConfig, p: Prefs) -> Result<(), BusError> {
-    c.set_prefs(p)
-        .map_err(|e| BusError::new(E_INTERNAL, format!("偏好序列化失败: {e}")))?;
-    c.save()
-        .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
-    Ok(())
-}
-
 pub fn session_from(a: &Args) -> Result<Session, BusError> {
     let get = |k: &str| {
         a.get(k)
@@ -636,12 +629,14 @@ pub fn register_prefs_commands() {
                     ));
                 }
                 let norm = lp_shaders::parse_tier(&t).as_str().to_string();
-                let mut c = lp_config::current();
-                let mut pf = c.prefs_of();
-                if pf.shader_tier != norm {
+                let _ = lp_config::try_update_prefs(false, |_, pf| {
+                    if pf.shader_tier == norm {
+                        return Err(());
+                    }
                     pf.shader_tier = norm;
-                    save_prefs(&mut c, pf)?;
-                }
+                    Ok(())
+                })
+                .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
             }
         }
         let tier = current_shader_tier();
@@ -718,12 +713,13 @@ pub fn register_prefs_commands() {
             lp_emby::media::validate_track_regex(p)
                 .map_err(|e| BusError::new(E_INVALID, format!("正则不合法({p}): {e}")))?;
         }
-        let mut c = lp_config::current();
-        let mut pf = c.prefs_of();
-        pf.version_regex = ver;
-        pf.sub_regex = sub;
-        pf.audio_regex = aud;
-        save_prefs(&mut c, pf.clone())?;
+        let pf = lp_config::update_prefs(false, |pf| {
+            pf.version_regex = ver;
+            pf.sub_regex = sub;
+            pf.audio_regex = aud;
+            pf.clone()
+        })
+        .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
         Ok(serde_json::to_value(pf).unwrap_or(Value::Null))
     });
 
@@ -759,138 +755,141 @@ pub fn register_prefs_commands() {
 
     lp_bus::register("player.setPlaybackPrefs", |_ctx, _seq, a| {
         let s = settings_of(&a);
-        let mut c = lp_config::current();
-        let mut p = c.prefs_of();
-
-        if let Some(v) = s.get("hwdec").and_then(Value::as_str) {
-            if !matches!(
-                v,
-                "auto-safe" | "mediacodec,mediacodec-copy" | "mediacodec-copy" | "no"
-            ) {
-                return Err(BusError::new(E_INVALID, format!("未知的解码方式: {v}")));
-            }
-            p.hwdec = v.to_string();
-        }
         let mut shader_tier_changed = false;
-        if let Some(v) = s.get("shader_tier").and_then(Value::as_str) {
-            let t = v.trim().to_ascii_lowercase();
-            if t != "high" && t != "medium" {
-                return Err(BusError::new(
-                    E_INVALID,
-                    format!("未知的超分模型档位: {v}(仅支持 high / medium)"),
-                ));
+        let mut interp_eco_changed = false;
+        let mut clear_segments = false;
+        let p = lp_config::try_update_prefs(false, |_, p| {
+            if let Some(v) = s.get("hwdec").and_then(Value::as_str) {
+                if !matches!(
+                    v,
+                    "auto-safe" | "mediacodec,mediacodec-copy" | "mediacodec-copy" | "no"
+                ) {
+                    return Err(BusError::new(E_INVALID, format!("未知的解码方式: {v}")));
+                }
+                p.hwdec = v.to_string();
             }
-            let norm = lp_shaders::parse_tier(&t).as_str().to_string();
-            if lp_shaders::parse_tier(&p.shader_tier).as_str() != norm {
-                shader_tier_changed = true;
+            if let Some(v) = s.get("shader_tier").and_then(Value::as_str) {
+                let t = v.trim().to_ascii_lowercase();
+                if t != "high" && t != "medium" {
+                    return Err(BusError::new(
+                        E_INVALID,
+                        format!("未知的超分模型档位: {v}(仅支持 high / medium)"),
+                    ));
+                }
+                let norm = lp_shaders::parse_tier(&t).as_str().to_string();
+                if lp_shaders::parse_tier(&p.shader_tier).as_str() != norm {
+                    shader_tier_changed = true;
+                }
+                p.shader_tier = norm;
             }
-            p.shader_tier = norm;
-        }
-        if let Some(v) = s.get("video_renderer").and_then(Value::as_str) {
-            if v != "gpu" && v != "gpu-next" {
-                return Err(BusError::new(
-                    E_INVALID,
-                    format!("未知的渲染后端: {v}(仅支持 gpu / gpu-next)"),
-                ));
+            if let Some(v) = s.get("video_renderer").and_then(Value::as_str) {
+                if v != "gpu" && v != "gpu-next" {
+                    return Err(BusError::new(
+                        E_INVALID,
+                        format!("未知的渲染后端: {v}(仅支持 gpu / gpu-next)"),
+                    ));
+                }
+                p.video_renderer = v.to_string();
             }
-            p.video_renderer = v.to_string();
-        }
-        if let Some(v) = s
-            .get("default_speed")
-            .and_then(|x| x.as_f64().or_else(|| x.as_i64().map(|n| n as f64)))
-        {
-            if !(SPEED_MIN..=SPEED_MAX).contains(&v) {
-                return Err(BusError::new(
-                    E_INVALID,
-                    format!("默认倍速只支持 {SPEED_MIN:.2}~{SPEED_MAX:.2}×,实得 {v}"),
-                ));
+            if let Some(v) = s
+                .get("default_speed")
+                .and_then(|x| x.as_f64().or_else(|| x.as_i64().map(|n| n as f64)))
+            {
+                if !(SPEED_MIN..=SPEED_MAX).contains(&v) {
+                    return Err(BusError::new(
+                        E_INVALID,
+                        format!("默认倍速只支持 {SPEED_MIN:.2}~{SPEED_MAX:.2}×,实得 {v}"),
+                    ));
+                }
+                p.default_speed = v;
             }
-            p.default_speed = v;
-        }
-        if let Some(v) = s.get("external_player").and_then(Value::as_str) {
-            let ext = v.trim().to_string();
-            if !ext.is_empty() && !Path::new(&ext).is_file() {
-                return Err(BusError::new(E_INVALID, format!("找不到外部播放器: {ext}")));
-            }
-            p.external_player = ext.clone();
-            if ext.is_empty() {
-                p.external_player_default = false;
-            }
-        }
-        if let Some(v) = s.get("external_player_default").and_then(Value::as_bool) {
-            p.external_player_default = v && !p.external_player.trim().is_empty();
-        }
-        if let Some(v) = s.get("skip_intro").and_then(Value::as_bool) {
-            p.skip_intro = v;
-        }
-        if let Some(v) = s.get("skip_outro").and_then(Value::as_bool) {
-            p.skip_outro = v;
-        }
-        if let Some(v) = s.get("skip_auto").and_then(Value::as_bool) {
-            p.skip_auto = v;
-        }
-        if let Some(v) = s.get("skip_use_online").and_then(Value::as_bool) {
-            p.skip_use_online = v;
-            lp_segments::clear();
-        }
-        if let Some(m) = s.get("shortcuts").and_then(Value::as_object) {
-            let mut next = HashMap::new();
-            for (k, val) in m {
-                if let Some(sv) = val.as_str().filter(|x| !x.is_empty()) {
-                    next.insert(k.clone(), sv.to_string());
+            if let Some(v) = s.get("external_player").and_then(Value::as_str) {
+                let ext = v.trim().to_string();
+                if !ext.is_empty() && !Path::new(&ext).is_file() {
+                    return Err(BusError::new(E_INVALID, format!("找不到外部播放器: {ext}")));
+                }
+                p.external_player = ext.clone();
+                if ext.is_empty() {
+                    p.external_player_default = false;
                 }
             }
-            p.shortcuts = next;
-        }
-        if let Some(v) = s.get("preview_thumbs").and_then(Value::as_bool) {
-            p.preview_thumbs = v;
-        }
-        if let Some(v) = s.get("dolby_auto_sw").and_then(Value::as_bool) {
-            p.dolby_auto_sw = v;
-        }
-        if let Some(v) = s.get("fast_seek").and_then(Value::as_bool) {
-            p.fast_seek = v;
-        }
-        let mut interp_eco_changed = false;
-        if let Some(v) = s.get("interp_eco_mode").and_then(Value::as_str) {
-            let m = v.trim().to_ascii_lowercase();
-            if !matches!(m.as_str(), "ultra" | "balanced" | "quality") {
-                return Err(BusError::new(
-                    E_INVALID,
-                    format!("未知的补帧功耗档位: {v}(仅支持 ultra / balanced / quality)"),
-                ));
+            if let Some(v) = s.get("external_player_default").and_then(Value::as_bool) {
+                p.external_player_default = v && !p.external_player.trim().is_empty();
             }
-            if lp_interp::normalize_eco_mode(&p.interp_eco_mode) != m {
-                interp_eco_changed = true;
+            if let Some(v) = s.get("skip_intro").and_then(Value::as_bool) {
+                p.skip_intro = v;
             }
-            p.interp_eco_mode = m;
-        }
-        if let Some(v) = s.get("interp_skip_4k").and_then(Value::as_bool) {
-            if p.interp_skip_4k != v {
-                interp_eco_changed = true;
+            if let Some(v) = s.get("skip_outro").and_then(Value::as_bool) {
+                p.skip_outro = v;
             }
-            p.interp_skip_4k = v;
-        }
-        if let Some(v) = s.get("interp_pause_shader").and_then(Value::as_bool) {
-            if p.interp_pause_shader != v {
-                interp_eco_changed = true;
+            if let Some(v) = s.get("skip_auto").and_then(Value::as_bool) {
+                p.skip_auto = v;
             }
-            p.interp_pause_shader = v;
-        }
-        if let Some(v) = s
-            .get("watched_threshold_percent")
-            .and_then(|x| x.as_i64().or_else(|| x.as_f64().map(|f| f as i64)))
-        {
-            if !(WATCHED_MIN_PERCENT..=100).contains(&v) {
-                return Err(BusError::new(
-                    E_INVALID,
-                    format!("观看阈值只支持 {WATCHED_MIN_PERCENT}~100%,实得 {v}"),
-                ));
+            if let Some(v) = s.get("skip_use_online").and_then(Value::as_bool) {
+                p.skip_use_online = v;
+                clear_segments = true;
             }
-            p.watched_threshold_percent = v;
+            if let Some(m) = s.get("shortcuts").and_then(Value::as_object) {
+                let mut next = HashMap::new();
+                for (k, val) in m {
+                    if let Some(sv) = val.as_str().filter(|x| !x.is_empty()) {
+                        next.insert(k.clone(), sv.to_string());
+                    }
+                }
+                p.shortcuts = next;
+            }
+            if let Some(v) = s.get("preview_thumbs").and_then(Value::as_bool) {
+                p.preview_thumbs = v;
+            }
+            if let Some(v) = s.get("dolby_auto_sw").and_then(Value::as_bool) {
+                p.dolby_auto_sw = v;
+            }
+            if let Some(v) = s.get("fast_seek").and_then(Value::as_bool) {
+                p.fast_seek = v;
+            }
+            if let Some(v) = s.get("interp_eco_mode").and_then(Value::as_str) {
+                let m = v.trim().to_ascii_lowercase();
+                if !matches!(m.as_str(), "ultra" | "balanced" | "quality") {
+                    return Err(BusError::new(
+                        E_INVALID,
+                        format!("未知的补帧功耗档位: {v}(仅支持 ultra / balanced / quality)"),
+                    ));
+                }
+                if lp_interp::normalize_eco_mode(&p.interp_eco_mode) != m {
+                    interp_eco_changed = true;
+                }
+                p.interp_eco_mode = m;
+            }
+            if let Some(v) = s.get("interp_skip_4k").and_then(Value::as_bool) {
+                if p.interp_skip_4k != v {
+                    interp_eco_changed = true;
+                }
+                p.interp_skip_4k = v;
+            }
+            if let Some(v) = s.get("interp_pause_shader").and_then(Value::as_bool) {
+                if p.interp_pause_shader != v {
+                    interp_eco_changed = true;
+                }
+                p.interp_pause_shader = v;
+            }
+            if let Some(v) = s
+                .get("watched_threshold_percent")
+                .and_then(|x| x.as_i64().or_else(|| x.as_f64().map(|f| f as i64)))
+            {
+                if !(WATCHED_MIN_PERCENT..=100).contains(&v) {
+                    return Err(BusError::new(
+                        E_INVALID,
+                        format!("观看阈值只支持 {WATCHED_MIN_PERCENT}~100%,实得 {v}"),
+                    ));
+                }
+                p.watched_threshold_percent = v;
+            }
+            Ok(p.clone())
+        })
+        .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))??;
+        if clear_segments {
+            lp_segments::clear();
         }
-
-        save_prefs(&mut c, p.clone())?;
         if shader_tier_changed && has_active_mpv() {
             let cur = current_shader_level();
             if !cur.is_empty() && cur != "off" {
@@ -978,14 +977,14 @@ pub fn register_prefs_commands() {
                 "取不到这一集所属的剧,先确认服务器连得上",
             ));
         }
-        let mut c = lp_config::reload_if_disk_exists();
-        let mut pf = c.prefs_of();
-        if r == SkipRange::default() {
-            pf.skip_overrides.remove(&key);
-        } else {
-            pf.skip_overrides.insert(key.clone(), r.clone());
-        }
-        save_prefs(&mut c, pf)?;
+        lp_config::update_prefs(true, |pf| {
+            if r == SkipRange::default() {
+                pf.skip_overrides.remove(&key);
+            } else {
+                pf.skip_overrides.insert(key.clone(), r.clone());
+            }
+        })
+        .map_err(|e| BusError::new(E_INTERNAL, format!("配置保存失败: {e}")))?;
         Ok(json!({"key": key, "range": r}))
     });
 

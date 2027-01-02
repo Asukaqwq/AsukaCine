@@ -3,7 +3,7 @@
 use std::ffi::c_void;
 use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
@@ -29,6 +29,8 @@ struct MpvState {
 }
 
 static MPV: OnceLock<Mutex<MpvState>> = OnceLock::new();
+static HANDLE_RW: OnceLock<RwLock<Option<MpvHandle>>> = OnceLock::new();
+static RCTX_RW: OnceLock<RwLock<Option<RenderCtxHandle>>> = OnceLock::new();
 static RCTX_SET: AtomicBool = AtomicBool::new(false);
 static SURF_READY: AtomicBool = AtomicBool::new(false);
 pub(crate) static MPV_PLAYING: AtomicBool = AtomicBool::new(false);
@@ -51,6 +53,26 @@ fn mpv_lock() -> &'static Mutex<MpvState> {
     })
 }
 
+fn handle_rw() -> &'static RwLock<Option<MpvHandle>> {
+    HANDLE_RW.get_or_init(|| RwLock::new(None))
+}
+
+fn rctx_rw() -> &'static RwLock<Option<RenderCtxHandle>> {
+    RCTX_RW.get_or_init(|| RwLock::new(None))
+}
+
+fn with_mpv_handle<R>(f: impl FnOnce(MpvHandle) -> R) -> Option<R> {
+    let g = handle_rw().read().unwrap_or_else(|e| e.into_inner());
+    let h = (*g)?;
+    Some(f(h))
+}
+
+fn with_rctx<R>(f: impl FnOnce(RenderCtxHandle) -> R) -> Option<R> {
+    let g = rctx_rw().read().unwrap_or_else(|e| e.into_inner());
+    let rc = (*g)?;
+    Some(f(rc))
+}
+
 fn status_wake() -> &'static (Mutex<u64>, Condvar) {
     STATUS_WAKE.get_or_init(|| (Mutex::new(0), Condvar::new()))
 }
@@ -68,15 +90,10 @@ pub fn video_out_ready() -> bool {
 }
 
 pub fn has_active_mpv() -> bool {
-    mpv_lock()
-        .lock()
+    handle_rw()
+        .read()
         .unwrap_or_else(|e| e.into_inner())
-        .h
         .is_some()
-}
-
-pub(crate) fn mpv_handle() -> Option<MpvHandle> {
-    mpv_lock().lock().unwrap_or_else(|e| e.into_inner()).h
 }
 
 pub fn base_options(hwdec: &str, shader_cache_dir: &str, conf_dir: &str) -> Vec<(String, String)> {
@@ -153,6 +170,7 @@ pub fn ensure_mpv() -> i32 {
     let _ = mpv.request_log_messages(h, "error");
     DRAIN_STOP.store(false, Ordering::Release);
     g.h = Some(h);
+    *handle_rw().write().unwrap_or_else(|e| e.into_inner()) = Some(h);
     g.drain_thread = std::thread::Builder::new()
         .name("lp-mpv-events".into())
         .spawn(move || drain_events(h))
@@ -299,13 +317,10 @@ fn pump_status() {
 }
 
 pub fn prop(name: &str) -> String {
-    let Some(h) = mpv_handle() else {
-        return String::new();
-    };
     let Ok(mpv) = api() else {
         return String::new();
     };
-    mpv.get_property_string(h, name).unwrap_or_default()
+    with_mpv_handle(|h| mpv.get_property_string(h, name).unwrap_or_default()).unwrap_or_default()
 }
 
 pub fn prop_f(name: &str) -> f64 {
@@ -321,22 +336,21 @@ pub fn prop_f(name: &str) -> f64 {
 }
 
 pub fn set_prop(name: &str, value: &str) {
-    let Some(h) = mpv_handle() else { return };
     let Ok(mpv) = api() else { return };
-    if mpv.set_property_string(h, name, value) < 0 {
-        lp_bus::logf(
-            "debug",
-            &format!("mpv 属性设不上 {name}={value}(没在播时是正常的)"),
-        );
-    }
+    with_mpv_handle(|h| {
+        if mpv.set_property_string(h, name, value) < 0 {
+            lp_bus::logf(
+                "debug",
+                &format!("mpv 属性设不上 {name}={value}(没在播时是正常的)"),
+            );
+        }
+    });
 }
 
 pub fn command(args: &[&str]) -> Result<(), String> {
-    let Some(h) = mpv_handle() else {
-        return Err("mpv 未就绪".into());
-    };
     let mpv = api()?;
-    if mpv.command(h, args) < 0 {
+    let rc = with_mpv_handle(|h| mpv.command(h, args)).ok_or_else(|| "mpv 未就绪".to_string())?;
+    if rc < 0 {
         return Err(format!("mpv 命令失败: {args:?}"));
     }
     Ok(())
@@ -374,34 +388,40 @@ pub fn close() {
     MPV_PLAYING.store(false, Ordering::Release);
     DRAIN_STOP.store(true, Ordering::Release);
     wake_status();
-    let (h, rc, drain_th, status_th) = {
+    let (h_wake, drain_th, status_th) = {
         let mut g = mpv_lock().lock().unwrap_or_else(|e| e.into_inner());
         RCTX_SET.store(false, Ordering::Release);
-        (
-            g.h.take(),
-            g.rctx.take(),
-            g.drain_thread.take(),
-            g.status_thread.take(),
-        )
+        SURF_READY.store(false, Ordering::Release);
+        g.rctx = None;
+        (g.h.take(), g.drain_thread.take(), g.status_thread.take())
     };
-    if let Ok(mpv) = api() {
-        // 按 libmpv C API 契约：先释放 render context，再唤醒并等待事件线程退出，最后销毁 mpv handle。
-        if let Some(rc) = rc {
-            mpv.rc_free(rc);
-        }
-        if let Some(h) = h {
-            mpv.wakeup(h);
-            if let Some(th) = drain_th {
-                if th.thread().id() != std::thread::current().id() {
-                    let _ = th.join();
-                }
-            }
-            mpv.terminate_destroy(h);
+    // 先唤醒并等待后台事件/状态线程彻底退出（此时 HANDLE_RW 仍活跃，避免回调 prop() 死锁）
+    if let (Some(h), Ok(mpv)) = (h_wake, api()) {
+        mpv.wakeup(h);
+    }
+    if let Some(th) = drain_th {
+        if th.thread().id() != std::thread::current().id() {
+            let _ = th.join();
         }
     }
     if let Some(th) = status_th {
         if th.thread().id() != std::thread::current().id() {
             let _ = th.join();
+        }
+    }
+    // 再持写锁排空所有外部在途 GL/FFI 调用，按 libmpv C API 契约先释放 render context 再销毁 mpv handle
+    if let Ok(mpv) = api() {
+        {
+            let mut rw = rctx_rw().write().unwrap_or_else(|e| e.into_inner());
+            if let Some(rc) = rw.take() {
+                mpv.rc_free(rc);
+            }
+        }
+        {
+            let mut hw = handle_rw().write().unwrap_or_else(|e| e.into_inner());
+            if let Some(h) = hw.take() {
+                mpv.terminate_destroy(h);
+            }
         }
     }
 }
@@ -425,6 +445,7 @@ pub fn gl_init(get_proc_address: *mut c_void, ctx: *mut c_void) -> i32 {
     match mpv.rc_create(h, get_proc_address, ctx) {
         Ok(rc) => {
             g.rctx = Some(rc);
+            *rctx_rw().write().unwrap_or_else(|e| e.into_inner()) = Some(rc);
             RCTX_SET.store(true, Ordering::Release);
             drop(g);
             wake_status();
@@ -445,56 +466,54 @@ pub fn gl_init(get_proc_address: *mut c_void, ctx: *mut c_void) -> i32 {
 }
 
 pub fn gl_wants_redraw() -> i32 {
-    let rc = mpv_lock().lock().unwrap_or_else(|e| e.into_inner()).rctx;
-    let Some(rc) = rc else { return 0 };
     let Ok(mpv) = api() else { return 0 };
-    if (mpv.rc_update(rc) & 1) != 0 { 1 } else { 0 }
+    with_rctx(|rc| if (mpv.rc_update(rc) & 1) != 0 { 1 } else { 0 }).unwrap_or(0)
 }
 
 pub fn gl_render(fbo: u32, w: i32, h: i32, flip_y: i32) -> i32 {
-    let (rc, mh) = {
-        let g = mpv_lock().lock().unwrap_or_else(|e| e.into_inner());
-        (g.rctx, g.h)
-    };
-    let Some(rc) = rc else { return -1 };
     let Ok(mpv) = api() else { return -1 };
-    let block = if std::env::var("LP_BLOCK_FOR_TARGET_TIME").as_deref() == Ok("0") {
-        0
-    } else {
-        1
-    };
-    let advance = (mpv.rc_update(rc) & 1) != 0;
-    if advance {
-        if let Some(mh) = mh {
-            note_lead(rc, mh);
+    static BLOCK_TARGET_TIME: OnceLock<i32> = OnceLock::new();
+    let block = *BLOCK_TARGET_TIME.get_or_init(|| {
+        if std::env::var("LP_BLOCK_FOR_TARGET_TIME").as_deref() == Ok("0") {
+            0
+        } else {
+            1
         }
-    }
-    let t0 = Instant::now();
-    let r = mpv.rc_render(rc, fbo, w, h, flip_y, block);
-    note_render_cost(t0.elapsed().as_secs_f64() * 1000.0);
-    RENDER_CALLS.fetch_add(1, Ordering::Relaxed);
-    if advance {
-        ADVANCE_CALLS.fetch_add(1, Ordering::Relaxed);
-        note_cadence();
-    }
-    if r < 0 { -99 } else { 0 }
+    });
+    with_rctx(|rc| {
+        let advance = (mpv.rc_update(rc) & 1) != 0;
+        if advance {
+            with_mpv_handle(|mh| note_lead(rc, mh));
+        }
+        let t0 = Instant::now();
+        let r = mpv.rc_render(rc, fbo, w, h, flip_y, block);
+        note_render_cost(t0.elapsed().as_secs_f64() * 1000.0);
+        RENDER_CALLS.fetch_add(1, Ordering::Relaxed);
+        if advance {
+            ADVANCE_CALLS.fetch_add(1, Ordering::Relaxed);
+            note_cadence();
+        }
+        if r < 0 { -99 } else { 0 }
+    })
+    .unwrap_or(-1)
 }
 
 pub fn gl_swapped() {
-    let rc = mpv_lock().lock().unwrap_or_else(|e| e.into_inner()).rctx;
-    if let (Some(rc), Ok(mpv)) = (rc, api()) {
+    let Ok(mpv) = api() else { return };
+    with_rctx(|rc| {
         mpv.rc_report_swap(rc);
         SWAP_CALLS.fetch_add(1, Ordering::Relaxed);
-    }
+    });
 }
 
 pub fn gl_uninit() {
-    let rc = {
+    {
         let mut g = mpv_lock().lock().unwrap_or_else(|e| e.into_inner());
         RCTX_SET.store(false, Ordering::Release);
-        g.rctx.take()
-    };
-    if let (Some(rc), Ok(mpv)) = (rc, api()) {
+        g.rctx = None;
+    }
+    let mut rw = rctx_rw().write().unwrap_or_else(|e| e.into_inner());
+    if let (Some(rc), Ok(mpv)) = (rw.take(), api()) {
         mpv.rc_free(rc);
     }
 }
@@ -721,15 +740,13 @@ mod surface {
         if kind == 0 {
             PENDING_WID.store(0, Ordering::Release);
             SURF_READY.store(false, Ordering::Release);
-            if let Some(h) = mpv_handle() {
-                detach_locked(&mut surf_wid, h);
-            }
+            with_mpv_handle(|h| detach_locked(&mut surf_wid, h));
             return 0;
         }
         if handle == *surf_wid && SURF_READY.load(Ordering::Acquire) {
             return 0;
         }
-        if mpv_handle().is_none() {
+        if !has_active_mpv() {
             let mut vo = preferred_win_vo();
             PENDING_WID.store(handle, Ordering::Release);
             *pending_vo().lock().unwrap_or_else(|e| e.into_inner()) = vo.clone();
@@ -753,42 +770,44 @@ mod surface {
             );
             return 0;
         }
-        let Some(h) = mpv_handle() else { return -1 };
         let Ok(mpv) = api() else { return -1 };
-        detach_locked(&mut surf_wid, h);
-        for (k, v) in [
-            ("wid", handle.to_string()),
-            ("force-window", "yes".into()),
-            ("gpu-api", "d3d11".into()),
-            ("gpu-context", "d3d11".into()),
-        ] {
-            let rc = mpv.set_option_string(h, k, &v);
-            if rc < 0 {
-                lp_bus::logf("error", &format!("mpv {k}={v} 没设上(错误码 {rc})"));
-                return -1;
-            }
-        }
-        let mut vo = preferred_win_vo();
-        let rc = mpv.set_property_string(h, "vo", &vo);
-        if rc < 0 {
-            if vo == "gpu-next" {
-                lp_bus::logf("warn", &format!("mpv vo=gpu-next 失败({rc}),回落 vo=gpu"));
-                if mpv.set_property_string(h, "vo", "gpu") < 0 {
+        with_mpv_handle(|h| {
+            detach_locked(&mut surf_wid, h);
+            for (k, v) in [
+                ("wid", handle.to_string()),
+                ("force-window", "yes".into()),
+                ("gpu-api", "d3d11".into()),
+                ("gpu-context", "d3d11".into()),
+            ] {
+                let rc = mpv.set_option_string(h, k, &v);
+                if rc < 0 {
+                    lp_bus::logf("error", &format!("mpv {k}={v} 没设上(错误码 {rc})"));
                     return -1;
                 }
-                vo = "gpu".into();
-            } else {
-                return -1;
             }
-        }
-        *surf_wid = handle;
-        SURF_READY.store(true, Ordering::Release);
-        wake_status();
-        lp_bus::logf(
-            "info",
-            &format!("Windows 原生表面已绑定 hwnd={handle} ({width}x{height}, vo={vo})"),
-        );
-        0
+            let mut vo = preferred_win_vo();
+            let rc = mpv.set_property_string(h, "vo", &vo);
+            if rc < 0 {
+                if vo == "gpu-next" {
+                    lp_bus::logf("warn", &format!("mpv vo=gpu-next 失败({rc}),回落 vo=gpu"));
+                    if mpv.set_property_string(h, "vo", "gpu") < 0 {
+                        return -1;
+                    }
+                    vo = "gpu".into();
+                } else {
+                    return -1;
+                }
+            }
+            *surf_wid = handle;
+            SURF_READY.store(true, Ordering::Release);
+            wake_status();
+            lp_bus::logf(
+                "info",
+                &format!("Windows 原生表面已绑定 hwnd={handle} ({width}x{height}, vo={vo})"),
+            );
+            0
+        })
+        .unwrap_or(-1)
     }
 }
 
@@ -863,67 +882,69 @@ mod surface {
         if rc != 0 {
             return rc;
         }
-        let Some(h) = mpv_handle() else { return -1 };
         let Ok(mpv) = api() else { return -1 };
         let mut st = surf_mu().lock().unwrap_or_else(|e| e.into_inner());
-        if kind == 0 {
-            SURF_READY.store(false, Ordering::Release);
+        with_mpv_handle(|h| {
+            if kind == 0 {
+                SURF_READY.store(false, Ordering::Release);
+                detach_locked(&mut st, h);
+                return 0;
+            }
+            let size_s = format!("{width}x{height}");
+            if handle == st.wid {
+                let _ = mpv.set_property_string(h, "android-surface-size", &size_s);
+                return 0;
+            }
+            if kind == 3 && st.wid != 0 {
+                let r = mpv.set_option_string(h, "wid", &handle.to_string());
+                if r < 0 {
+                    lp_bus::logf("error", &format!("mpv 热切 wid 失败(错误码 {r})"));
+                    return -1;
+                }
+                let _ = mpv.set_property_string(h, "android-surface-size", &size_s);
+                st.vo_alt = !st.vo_alt;
+                let next_vo = if st.vo_alt {
+                    "gpu-next,gpu"
+                } else {
+                    ANDROID_DEFAULT_VO
+                };
+                let r2 = mpv.set_property_string(h, "vo", next_vo);
+                if r2 < 0 {
+                    lp_bus::logf("error", &format!("mpv 热切 vo={next_vo} 失败(错误码 {r2})"));
+                    return -1;
+                }
+                let _ = mpv.set_property_string(h, "force-window", "yes");
+                let _ = mpv.get_property_string(h, "vo");
+                st.wid = handle;
+                SURF_READY.store(true, Ordering::Release);
+                wake_status();
+                lp_bus::logf("info", &format!("surface 已热切 {size_s} (vo={next_vo})"));
+                return 0;
+            }
             detach_locked(&mut st, h);
-            return 0;
-        }
-        let size_s = format!("{width}x{height}");
-        if handle == st.wid {
-            let _ = mpv.set_property_string(h, "android-surface-size", &size_s);
-            return 0;
-        }
-        if kind == 3 && st.wid != 0 {
             let r = mpv.set_option_string(h, "wid", &handle.to_string());
             if r < 0 {
-                lp_bus::logf("error", &format!("mpv 热切 wid 失败(错误码 {r})"));
+                lp_bus::logf("error", &format!("mpv wid 没设上(错误码 {r})—— 这次不会有画面"));
                 return -1;
             }
+            let _ = mpv.set_option_string(h, "force-window", "yes");
             let _ = mpv.set_property_string(h, "android-surface-size", &size_s);
-            st.vo_alt = !st.vo_alt;
-            let next_vo = if st.vo_alt {
-                "gpu-next,gpu"
-            } else {
-                ANDROID_DEFAULT_VO
-            };
-            let r2 = mpv.set_property_string(h, "vo", next_vo);
+            let mut vo_name = ANDROID_DEFAULT_VO;
+            let r2 = mpv.set_property_string(h, "vo", vo_name);
             if r2 < 0 {
-                lp_bus::logf("error", &format!("mpv 热切 vo={next_vo} 失败(错误码 {r2})"));
-                return -1;
+                lp_bus::logf("error", &format!("mpv vo={vo_name} 没设上(错误码 {r2}),回退 gpu"));
+                if mpv.set_property_string(h, "vo", "gpu") < 0 {
+                    return -1;
+                }
+                vo_name = "gpu";
             }
-            let _ = mpv.set_property_string(h, "force-window", "yes");
-            let _ = mpv.get_property_string(h, "vo");
             st.wid = handle;
             SURF_READY.store(true, Ordering::Release);
             wake_status();
-            lp_bus::logf("info", &format!("surface 已热切 {size_s} (vo={next_vo})"));
-            return 0;
-        }
-        detach_locked(&mut st, h);
-        let r = mpv.set_option_string(h, "wid", &handle.to_string());
-        if r < 0 {
-            lp_bus::logf("error", &format!("mpv wid 没设上(错误码 {r})—— 这次不会有画面"));
-            return -1;
-        }
-        let _ = mpv.set_option_string(h, "force-window", "yes");
-        let _ = mpv.set_property_string(h, "android-surface-size", &size_s);
-        let mut vo_name = ANDROID_DEFAULT_VO;
-        let r2 = mpv.set_property_string(h, "vo", vo_name);
-        if r2 < 0 {
-            lp_bus::logf("error", &format!("mpv vo={vo_name} 没设上(错误码 {r2}),回退 gpu"));
-            if mpv.set_property_string(h, "vo", "gpu") < 0 {
-                return -1;
-            }
-            vo_name = "gpu";
-        }
-        st.wid = handle;
-        SURF_READY.store(true, Ordering::Release);
-        wake_status();
-        lp_bus::logf("info", &format!("surface 已绑定 {size_s} (vo={vo_name})"));
-        0
+            lp_bus::logf("info", &format!("surface 已绑定 {size_s} (vo={vo_name})"));
+            0
+        })
+        .unwrap_or(-1)
     }
 }
 
@@ -943,4 +964,50 @@ pub fn platform_options() -> Vec<(String, String)> {
 
 pub fn set_surface(kind: i32, handle: i64, width: i32, height: i32) -> i32 {
     surface::set_surface(kind, handle, width, height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn handle_and_rctx_rwlock_barriers_drain_inflight_before_destroy() {
+        let lock = Arc::new(RwLock::new(Some(MpvHandle(0x1234 as *mut c_void))));
+        let inflight = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut readers = Vec::new();
+        for _ in 0..6 {
+            let l = Arc::clone(&lock);
+            let c = Arc::clone(&inflight);
+            let s = Arc::clone(&stop);
+            readers.push(std::thread::spawn(move || {
+                while !s.load(Ordering::Acquire) {
+                    let g = l.read().unwrap();
+                    if g.is_some() {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        std::hint::spin_loop();
+                        c.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+            }));
+        }
+        for i in 0..200usize {
+            let mut w = lock.write().unwrap();
+            let _taken = w.take();
+            assert_eq!(
+                inflight.load(Ordering::SeqCst),
+                0,
+                "destroy while inflight FFI active at round {i}"
+            );
+            *w = Some(MpvHandle((0x2000 + i) as *mut c_void));
+            drop(w);
+            std::thread::yield_now();
+        }
+        stop.store(true, Ordering::Release);
+        for r in readers {
+            r.join().unwrap();
+        }
+    }
 }

@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -394,34 +394,35 @@ pub fn register_commands() {
     });
 
     lp_bus::register("player.restyleTranslatedSub", |_ctx, _seq, a| {
-        let mut c = lp_config::current();
-        let mut p = c.prefs_of();
-        let mut ai = p.ai_translate_of();
+        let ai = lp_config::update_prefs(false, |p| {
+            let mut ai = p.ai_translate_of();
 
-        if let Some(v) = a
-            .get("style_preset")
-            .and_then(|x| x.as_i64().or_else(|| x.as_f64().map(|f| f as i64)))
-        {
-            if (1..=4).contains(&v) {
-                ai.style_preset = v as i32;
+            if let Some(v) = a
+                .get("style_preset")
+                .and_then(|x| x.as_i64().or_else(|| x.as_f64().map(|f| f as i64)))
+            {
+                if (1..=4).contains(&v) {
+                    ai.style_preset = v as i32;
+                }
             }
-        }
-        if let Some(v) = a.get("layout_order").and_then(Value::as_str) {
-            if v == LAYOUT_TRANS_BOTTOM || v == LAYOUT_TRANS_TOP {
-                ai.layout_order = v.to_string();
+            if let Some(v) = a.get("layout_order").and_then(Value::as_str) {
+                if v == LAYOUT_TRANS_BOTTOM || v == LAYOUT_TRANS_TOP {
+                    ai.layout_order = v.to_string();
+                }
             }
-        }
-        if let Some(v) = a.get("bilingual_mode").and_then(Value::as_str) {
-            if v == MODE_BILINGUAL || v == MODE_TARGET_ONLY {
-                ai.bilingual_mode = v.to_string();
+            if let Some(v) = a.get("bilingual_mode").and_then(Value::as_str) {
+                if v == MODE_BILINGUAL || v == MODE_TARGET_ONLY {
+                    ai.bilingual_mode = v.to_string();
+                }
             }
-        }
-        if let Some(v) = a.get("force_style").and_then(Value::as_bool) {
-            ai.force_style = v;
-        }
-        ai = ai.clamped();
-        p.ai_translate = Some(ai.clone());
-        let _ = lp_player::save_prefs(&mut c, p);
+            if let Some(v) = a.get("force_style").and_then(Value::as_bool) {
+                ai.force_style = v;
+            }
+            ai = ai.clamped();
+            p.ai_translate = Some(ai.clone());
+            ai
+        })
+        .unwrap_or_else(|_| lp_config::current().prefs_of().ai_translate_of());
 
         let (doc_opt, trans, track_lang, media_name, mut out_path, mut sub_id) = {
             let mut g = session().lock().unwrap_or_else(|e| e.into_inner());
@@ -761,10 +762,13 @@ fn run_translation_job(
     }
     emit_status();
 
+    // 串行化并发翻译批次对 .ass 文件的写盘与 mpv 重载，并按单调进度做 1.5s 节流（首批与终批立即生效），防乱序覆写与磁盘/sub-reload 抖动
+    let write_gate = Arc::new(Mutex::new((0usize, Option::<Instant>::None)));
     let mount_or_reload = {
         let track_lang = ext.track_lang.clone();
         let media_name = media_name.clone();
         let out_path = out_path.clone();
+        let write_gate = Arc::clone(&write_gate);
         Arc::new(
             move |cur_doc: &Document,
                   snap: &HashMap<i32, String>,
@@ -772,9 +776,14 @@ fn run_translation_job(
                   total: usize,
                   partial: bool,
                   cached_end: f64| {
+                let _write_guard = write_gate.lock().unwrap_or_else(|e| e.into_inner());
                 let (style_preset, layout_order, bilingual_mode, force_style, mut cur_sub_id) = {
                     let g = session().lock().unwrap_or_else(|e| e.into_inner());
                     if g.epoch != my_gen {
+                        return;
+                    }
+                    // 忽略并发早批迟到的旧进度快照，禁止回退覆盖更新结果
+                    if done < g.status.done && done < total {
                         return;
                     }
                     (
@@ -787,7 +796,7 @@ fn run_translation_job(
                 };
 
                 let cur_apply_preset = should_apply_preset_style(cur_doc, &track_lang, force_style);
-                let live_ai = lp_config::current().prefs_of().ai_translate_of();
+                let live_ai = lp_config::current_prefs().ai_translate_of();
                 let cs = CustomStyle::from_prefs(&live_ai);
                 let ass_text = render_ass(
                     cur_doc,
@@ -878,6 +887,7 @@ fn run_translation_job(
         let flush_cb = Arc::clone(&flush_media_cache);
         let partial0 = ext.partial;
         let cached_end0 = ext.cached_end_sec;
+        let throttle_st = Arc::new(Mutex::new((0usize, Option::<Instant>::None)));
         match run_schedule(
             &ctx,
             ScheduleOptions {
@@ -890,9 +900,26 @@ fn run_translation_job(
                 initial_trans,
                 batch: BatchConfig::default(),
                 client: Client::new(),
-                on_batch_done: Some(Arc::new(move |snap, done, total, _first| {
-                    mount_cb(&doc_cb, &snap, done, total, partial0, cached_end0);
-                    flush_cb(&doc_cb, &snap);
+                on_batch_done: Some(Arc::new(move |snap, done, total, first| {
+                    let should_flush = {
+                        let mut g = throttle_st.lock().unwrap_or_else(|e| e.into_inner());
+                        if done < g.0 && done < total {
+                            false
+                        } else if first
+                            || done >= total
+                            || g.1.map(|t| t.elapsed() >= Duration::from_millis(1500)).unwrap_or(true)
+                        {
+                            g.0 = g.0.max(done);
+                            g.1 = Some(Instant::now());
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if should_flush {
+                        mount_cb(&doc_cb, &snap, done, total, partial0, cached_end0);
+                        flush_cb(&doc_cb, &snap);
+                    }
                 })),
             },
         ) {
