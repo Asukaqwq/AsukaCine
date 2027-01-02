@@ -117,7 +117,7 @@ fn clear_media_model_posters(model: &ModelRc<MediaItemData>) {
     }
 }
 
-/// 释放非当前活跃页面的 VecModel 已解码海报纹理（保留元数据与首页 0ms 秒切缓存；下次切入相关路由会自动从 L1/L2 秒重建）。
+/// 释放非当前活跃页面的 VecModel 已解码海报纹理（保留元数据、poster_url 与首页 0ms 秒切缓存；下次切入或退播恢复时由 `restore_route_posters` 从 L1/L2 秒重建）。
 pub fn release_inactive_page_posters(ui: &MainWindow, keep_route: &str) {
     if keep_route != "library" {
         clear_media_model_posters(&ui.get_library_items());
@@ -137,6 +137,135 @@ pub fn release_inactive_page_posters(ui: &MainWindow, keep_route: &str) {
         clear_media_model_posters(&ui.get_detail_collection_series());
     }
     clear_media_model_posters(&ui.get_quick_search_results());
+}
+
+fn restore_media_model_posters<F>(
+    ctx: &AppCtx,
+    ui: &MainWindow,
+    scope: images::Scope,
+    priority: images::Priority,
+    max_height: u32,
+    get_model: F,
+) where
+    F: Fn(&MainWindow) -> ModelRc<MediaItemData> + Send + Sync + 'static,
+{
+    let model = get_model(ui);
+    let Some(vm) = model.as_any().downcast_ref::<VecModel<MediaItemData>>() else {
+        return;
+    };
+    let mut missing: Vec<(usize, String)> = Vec::new();
+    for i in 0..vm.row_count() {
+        let Some(mut row) = vm.row_data(i) else {
+            continue;
+        };
+        if row.has_poster || row.poster_url.is_empty() {
+            continue;
+        }
+        let url = row.poster_url.to_string();
+        match images::try_cached_best(&url, max_height) {
+            Some(images::CachedMatch::Exact(dec)) => {
+                row.poster = dec.to_slint();
+                row.has_poster = true;
+                vm.set_row_data(i, row);
+            }
+            Some(images::CachedMatch::Preview(dec)) => {
+                row.poster = dec.to_slint();
+                row.has_poster = true;
+                vm.set_row_data(i, row);
+                missing.push((i, url));
+            }
+            None => {
+                missing.push((i, url));
+            }
+        }
+    }
+    if !missing.is_empty() {
+        patch_model_poster_scoped(
+            ctx.ui.clone(),
+            scope,
+            priority,
+            missing,
+            &ctx.core,
+            max_height,
+            get_model,
+        );
+    }
+}
+
+/// 恢复目标路由下被 `release_inactive_page_posters` 回收的海报纹理：
+/// 命中 L1 内存解码缓存的卡片 0ms 同步回填（零闪烁），未命中项立即按原作用域入队从 L2 磁盘/网络合批补齐。
+pub fn restore_route_posters(ctx: &AppCtx, ui: &MainWindow, route: &str) {
+    match route {
+        "library" => {
+            if !ui.get_library_active_view().is_empty() && ui.get_library_local_dir().is_empty() {
+                restore_media_model_posters(
+                    ctx,
+                    ui,
+                    images::Scope::Library,
+                    images::Priority::Primary,
+                    450,
+                    |u| u.get_library_items(),
+                );
+            }
+        }
+        "favorites" => {
+            restore_media_model_posters(
+                ctx,
+                ui,
+                images::Scope::Favorites,
+                images::Priority::Primary,
+                330,
+                |u| u.get_favorites_items(),
+            );
+        }
+        "discover" => {
+            restore_media_model_posters(
+                ctx,
+                ui,
+                images::Scope::Favorites,
+                images::Priority::Primary,
+                330,
+                |u| u.get_rankings_items(),
+            );
+        }
+        "search" => {
+            restore_media_model_posters(
+                ctx,
+                ui,
+                images::Scope::Search,
+                images::Priority::Primary,
+                330,
+                |u| u.get_search_results(),
+            );
+        }
+        "detail" => {
+            restore_media_model_posters(
+                ctx,
+                ui,
+                images::Scope::Detail,
+                images::Priority::Normal,
+                330,
+                |u| u.get_detail_collection_movies(),
+            );
+            restore_media_model_posters(
+                ctx,
+                ui,
+                images::Scope::Detail,
+                images::Priority::Low,
+                330,
+                |u| u.get_detail_collection_series(),
+            );
+            restore_media_model_posters(
+                ctx,
+                ui,
+                images::Scope::Detail,
+                images::Priority::Low,
+                330,
+                |u| u.get_detail_similar(),
+            );
+        }
+        _ => {}
+    }
 }
 
 pub fn set_active_route_kind(route: &str) {
@@ -446,6 +575,7 @@ impl AppCtx {
         set_active_route_kind(route);
         images::set_active_route(route);
         let route = route.to_string();
+        let ctx_restore = self.clone();
         let ui_weak = self.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
@@ -455,9 +585,10 @@ impl AppCtx {
                     ui.set_nav_anim_flip(!ui.get_nav_anim_flip());
                 }
                 if route_changed {
-                    ui.set_current_route(route.into());
+                    ui.set_current_route(route.clone().into());
                     // 切页后主动归位主 FocusScope，防止卸载旧页面输入框导致快捷键失焦
                     ui.invoke_focus_root();
+                    restore_route_posters(&ctx_restore, &ui, &route);
                 }
             }
         });
@@ -910,6 +1041,7 @@ pub struct MediaCardDto {
     pub progress: f32,
     pub played: bool,
     pub unplayed_count: i32,
+    pub poster_url: String,
 }
 
 impl MediaCardDto {
@@ -926,6 +1058,7 @@ impl MediaCardDto {
             progress: self.progress,
             played: self.played,
             unplayed_count: self.unplayed_count,
+            poster_url: SharedString::from(self.poster_url),
             poster: Image::default(),
             has_poster: false,
         }
@@ -1187,6 +1320,7 @@ pub fn media_item_from_json(v: &Value, server: &str, landscape: bool) -> (MediaC
         progress,
         played,
         unplayed_count,
+        poster_url: img_url.clone(),
     };
     (dto, img_url)
 }
@@ -1264,8 +1398,11 @@ pub fn split_prefilled_posters(
     let url_map: HashMap<usize, String> = urls.into_iter().collect();
     let mut rows = Vec::with_capacity(items.len());
     let mut missing = Vec::new();
-    for (idx, dto) in items.into_iter().enumerate() {
+    for (idx, mut dto) in items.into_iter().enumerate() {
         let cached = if let Some(u) = url_map.get(&idx) {
+            if dto.poster_url.is_empty() {
+                dto.poster_url = u.clone();
+            }
             match images::try_cached_best(u, max_height) {
                 Some(images::CachedMatch::Exact(dec)) => Some(dec),
                 Some(images::CachedMatch::Preview(dec)) => {
@@ -1423,5 +1560,31 @@ mod tests {
         let parsed2 = parse_external_ratings_value(&bare);
         assert_eq!(parsed2.len(), 1);
         assert_eq!(parsed2[0].source, "trakt");
+    }
+
+    #[test]
+    fn clear_media_model_posters_preserves_poster_url_for_restore() {
+        let url = "https://example.test/emby/Items/42/Images/Primary".to_string();
+        let dto = MediaCardDto {
+            id: "42".into(),
+            title: "Test Movie".into(),
+            ..Default::default()
+        };
+        let (prefilled, _) = split_prefilled_posters(vec![dto], vec![(0, url.clone())], 450);
+        let model = build_prefilled_model(prefilled);
+        let vm = model
+            .as_any()
+            .downcast_ref::<VecModel<MediaItemData>>()
+            .expect("VecModel");
+        let mut row = vm.row_data(0).unwrap();
+        assert_eq!(row.poster_url.as_str(), url);
+        row.has_poster = true;
+        vm.set_row_data(0, row);
+
+        clear_media_model_posters(&model);
+
+        let cleared = vm.row_data(0).unwrap();
+        assert!(!cleared.has_poster);
+        assert_eq!(cleared.poster_url.as_str(), url);
     }
 }

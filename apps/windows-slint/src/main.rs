@@ -620,7 +620,9 @@ fn main() -> Result<()> {
                     if let Some(ui) = ui_w.upgrade() {
                         c_show.main_visible.store(true, std::sync::atomic::Ordering::Relaxed);
                         win_chrome::set_high_res_timer(true);
-                        crate::core::images::set_active_route(ui.get_current_route().as_str());
+                        let active_route = ui.get_current_route().to_string();
+                        crate::core::images::set_active_route(&active_route);
+                        pages::restore_route_posters(&c_show, &ui, &active_route);
                         let _ = ui.show();
                         win_chrome::restore_and_focus(ui.window());
                     }

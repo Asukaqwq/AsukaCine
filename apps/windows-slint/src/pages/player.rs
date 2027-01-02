@@ -500,7 +500,9 @@ fn spawn_player_window(ctx: &AppCtx, spec: &PlayerLaunchSpec) -> anyhow::Result<
                 if remaining == 0 {
                     c2.main_visible.store(true, std::sync::atomic::Ordering::Relaxed);
                     win_chrome::set_high_res_timer(true);
-                    crate::core::images::set_active_route(ui.get_current_route().as_str());
+                    let active_route = ui.get_current_route().to_string();
+                    crate::core::images::set_active_route(&active_route);
+                    crate::pages::restore_route_posters(&c2, &ui, &active_route);
                     let _ = ui.show();
                     win_chrome::restore_and_focus(ui.window());
                     if let Some(ref err_msg) = exit_error_toast {
